@@ -1409,9 +1409,11 @@ def visible_window(settings=None):
     """Ventana Qt sin pantalla (QT_QPA_PLATFORM=offscreen), con su tamaño: la lista calcula posiciones.
     settings: ajustes.json ya escrito, para probar lo que la ventana hace con él."""
     import app
+    import editor
+    import sidefiles
 
-    app.SETTINGS = settings or TMP / f"ajustes-{time_ns()}.json"  # cada ventana sin preferencias de otra prueba
-    app._start_spell_process = lambda: None  # sin el proceso de ortografía del editor (su prueba pone uno falso)
+    sidefiles.SETTINGS = settings or TMP / f"ajustes-{time_ns()}.json"  # cada ventana sin preferencias de otra prueba
+    editor.start_spell_process = lambda: None  # sin el proceso de ortografía del editor (su prueba pone uno falso)
     app._start_thumbs = lambda jobs: None  # ni el de las miniaturas de recientes (su prueba llama a _render_thumbs)
     app.STANDBY = False  # ni el de trabajo preparado (su prueba lo enciende)
     window = app.App(app.Window())
@@ -1669,8 +1671,9 @@ def test_window_bottom_bar_stays_visible_with_previews():
 def test_window_fits_the_free_screen_area():
     """Al abrir, la ventana cabe en la pantalla sin la barra de tareas (1366×768: «Generar EPUB» a la vista)."""
     import app
+    import sidefiles
 
-    app.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
+    sidefiles.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
     window = app.App(app.Window())
     area = window.root.screen().availableGeometry()
     inside = area.contains(window.root.geometry())
@@ -1845,13 +1848,14 @@ def test_log_records_each_part_of_the_app():
     import logging
     import queue as queue_
     import app
+    import sidefiles
     import registro
     folder = TMP / f"registro-{time_ns()}"
     registro.setup(folder)
     handler = next(h for h in logging.getLogger().handlers if isinstance(h, logging.handlers.RotatingFileHandler))
     try:
         convert.analyze(make_novel())
-        app._log("Fallo de prueba")
+        sidefiles.log_error("Fallo de prueba")
         events = queue_.Queue()
         sent = logging.LogRecord("trabajo", logging.INFO, "", 0, "analyze terminó en %.1f s", (1.5,), None)
         registro.ToQueue(events).emit(sent)
@@ -2030,12 +2034,13 @@ def test_log_keeps_library_debug_out_and_crash_variables_in():
     qué acción."""
     import logging
     import app
+    import sidefiles
     import registro
     folder = TMP / f"registro-ruido-{time_ns()}"
     registro.setup(folder)
     handler = next(h for h in logging.getLogger().handlers if isinstance(h, logging.handlers.RotatingFileHandler))
-    saved = app.SETTINGS
-    app.SETTINGS = folder / "ajustes.json"
+    saved = sidefiles.SETTINGS
+    sidefiles.SETTINGS = folder / "ajustes.json"
     try:
         logging.getLogger("PIL.TiffImagePlugin").debug("tag: ImageWidth")
         logging.getLogger("PIL.Image").warning("Imagen rara")
@@ -2047,12 +2052,12 @@ def test_log_keeps_library_debug_out_and_crash_variables_in():
         try:
             broken(None)
         except AttributeError:
-            app._log(traceback.format_exc())
+            sidefiles.log_error(traceback.format_exc())
         handler.flush()
         text = registro.path(folder).read_text(encoding="utf-8")
         errors = (folder / "errores.log").read_text(encoding="utf-8")
     finally:
-        app.SETTINGS = saved
+        sidefiles.SETTINGS = saved
         registro.LAST_ACTION = ""
         logging.getLogger().removeHandler(handler)
         handler.close()
@@ -2679,6 +2684,7 @@ def test_options_editor_page_shapes_the_editor():
     """Opciones → La aplicación → «Editor»: lo elegido se guarda en los ajustes al aceptar y el editor lo usa al
     abrir: tamaño de la hoja, Mostrar cambios, sin «Lo dejaste en…», sin corrector y la pestaña EPUB del panel."""
     import app
+    import editor
     root, window = visible_window()
     editor_book(window)
     window.open_options("Editor")
@@ -2698,7 +2704,7 @@ def test_options_editor_page_shapes_the_editor():
                                                  "editor_side", "editor_undo")}
     window.editor_at = 6  # «Lo dejaste en…» saldría
     started = []
-    real, app._start_spell_process = app._start_spell_process, lambda: started.append(1)
+    real, editor.start_spell_process = editor.start_spell_process, lambda: started.append(1)
     try:
         ed = app.TextEditor(window, "0", *window.section_bounds(0))
         root.update()
@@ -2706,7 +2712,7 @@ def test_options_editor_page_shapes_the_editor():
                 ed.side_tabs.currentIndex(), ed.book_wide())
         ed.win.done(0)
     finally:
-        app._start_spell_process = real
+        editor.start_spell_process = real
         window.close()
     assert {"editor_undo", "editor_side", "editor_zoom", "editor_changes", "editor_nav", "editor_dark",
             "editor_spell", "editor_resume"} <= set(shown), shown
@@ -4621,8 +4627,9 @@ def review_volume_one(folder):
 def test_series_data_is_inherited_from_another_folder():
     """El tomo 2 en otra carpeta que el 1: hereda reemplazos y datos de la serie guardados al revisar el 1."""
     import app
+    import sidefiles
 
-    app.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
+    sidefiles.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
     other = TMP / f"otra-{time_ns()}"
     other.mkdir()
     assert app._inherited(other / "Saga X - Volumen 2.pdf", "Saga X") == {}
@@ -5257,6 +5264,7 @@ def test_review_from_before_dropped_illustration_titles_is_carried_over():
     import json
 
     import app
+    import sidefiles
 
     doc = pymupdf.open(make_novel())
     doc.set_toc([[1, "Insert", 2], [1, "Capitulo 1: Inicio", 3], [1, "Capitulo 2: Final", 4]])
@@ -5271,7 +5279,7 @@ def test_review_from_before_dropped_illustration_titles_is_carried_over():
     old = {"pdf": app._fingerprint(pdf), "blocks": len(raw), "edits": [[para, para + 1, "Ella penso que era pronto."]],
            "rows": {str(mark): [app.ON, "Insert"], str(second): [app.ON, "Capítulo 2: El final"]},
            "editor_at": para, "title": "Mi libro revisado"}
-    app._write_json(app._review_path(pdf), old)
+    sidefiles.write_json(app._review_path(pdf), old)
     root, window = visible_window()
     window.pdf = pdf
     window.show_book(convert.analyze(pdf))
@@ -5296,6 +5304,7 @@ def test_review_from_before_credit_pages_is_carried_over():
     import json
 
     import app
+    import sidefiles
 
     doc = pymupdf.open()
     add_page(doc, 1, [(200, 100, "Creditos", 20, "helv"), (200, 140, "Visitanos en http://grupo.net/", 11, "helv")])
@@ -5313,7 +5322,7 @@ def test_review_from_before_credit_pages_is_carried_over():
     old = {"pdf": app._fingerprint(pdf), "blocks": len(raw), "edits": [[para, para + 1, "Otro parrafo, corregido."]],
            "rows": {str(final): [app.ON, "Capítulo 2: El final"], str(thanks): [app.CUT, "Gracias por Leer!"]},
            "editor_at": para, "title": "Mi libro revisado"}
-    app._write_json(app._review_path(pdf), old)
+    sidefiles.write_json(app._review_path(pdf), old)
     book, chapters, removed, state = app._prepare(pdf, {})
     texts = [convert._plain(b) for b in book.blocks]
     assert "Otro parrafo, corregido." in texts and "Otro parrafo del capitulo." not in texts, texts
@@ -5333,7 +5342,7 @@ def test_review_from_before_credit_pages_is_carried_over():
     # que la revisión entera siga valiendo
     touching = {**old, "edits": [[thanks, thanks + 1, "Gracias."]]}
     assert app._migrate_review(touching, convert.analyze(pdf)) is None
-    app._write_json(app._review_path(pdf), touching)
+    sidefiles.write_json(app._review_path(pdf), touching)
     book, chapters, removed, state = app._prepare(pdf, {})
     texts = [convert._plain(b) for b in book.blocks]
     assert "Gracias." in texts and book.blocks[-1].kind != "image" and state["blocks"] == len(raw), texts[-4:]
@@ -9345,7 +9354,7 @@ def test_dropdowns_join_their_button():
     sheet = q.styleSheet()
     menu = QMenu()
     menu.addAction("Una opción bastante más larga que el botón")
-    button = app._menu_button("Herramientas", menu)
+    button = qtk.menu_button("Herramientas", menu)
     button.resize(110, 30)
     menu.popup(button.mapToGlobal(button.rect().bottomLeft()))
     q.processEvents()
@@ -10116,11 +10125,12 @@ def test_text_editor_live_spelling():
     import queue
 
     import app
+    import editor as editor_mod
     requests, replies, proc = queue.Queue(), queue.Queue(), FakeSpellProcess()
     B = convert.Block
-    original = app._start_spell_process
+    original = editor_mod.start_spell_process
     root, window = visible_window()
-    app._start_spell_process = lambda: (requests, replies, proc)
+    editor_mod.start_spell_process = lambda: (requests, replies, proc)
     try:
         doc = pymupdf.open()
         add_page(doc, 1, [(72, 100, "Pagina", 11, "helv")])
@@ -10130,7 +10140,7 @@ def test_text_editor_live_spelling():
                                                           B("p", 1, "La palabrq rara y Subaru.")], [0]))
         editor = app.TextEditor(window, "0", *window.section_bounds(0))
     finally:
-        app._start_spell_process = original
+        editor_mod.start_spell_process = original
     sent = requests.get_nowait()
     replies.put(("unknown", ["palabrq"]))
     editor.poll_spelling()
@@ -10197,13 +10207,14 @@ def test_text_editor_many_unknown_words_do_not_freeze():
     from time import perf_counter
 
     import app
+    import editor as editor_mod
     requests, replies, proc = queue.Queue(), queue.Queue(), FakeSpellProcess()
     B = convert.Block
     words = [f"pal{chr(97 + n % 26)}{chr(97 + n // 26 % 26)}{chr(97 + n // 676)}x" for n in range(4000)]
     paragraphs = [B("p", 1, " ".join(words[n:n + 8]) + ". Fin del Párrafo.") for n in range(0, 4000, 8)]
-    original = app._start_spell_process
+    original = editor_mod.start_spell_process
     root, window = visible_window()
-    app._start_spell_process = lambda: (requests, replies, proc)
+    editor_mod.start_spell_process = lambda: (requests, replies, proc)
     try:
         doc = pymupdf.open()
         add_page(doc, 1, [(72, 100, "Pagina", 11, "helv")])
@@ -10212,7 +10223,7 @@ def test_text_editor_many_unknown_words_do_not_freeze():
         window.show_book(convert.Book("Libro", "", b"", [B("heading", 1, "Capítulo 1")] + paragraphs, [0]))
         editor = app.TextEditor(window, "0", *window.section_bounds(0))
     finally:
-        app._start_spell_process = original
+        editor_mod.start_spell_process = original
     while not requests.empty():
         requests.get_nowait()
     replies.put(("unknown", words + ["fin", "otra"]))  # «Fin» con mayúscula también se subraya; «otra» no está
@@ -10236,8 +10247,9 @@ def test_spell_server_answers_checks_before_suggestions():
     import threading
 
     import app
+    import editor
     requests, replies = queue.Queue(), queue.Queue()
-    worker = threading.Thread(target=app._spell_server, args=(requests, replies), daemon=True)
+    worker = threading.Thread(target=editor._spell_server, args=(requests, replies), daemon=True)
     worker.start()
     requests.put(("check", ["casa", "tambien"]))
     unknown = replies.get(timeout=60)
@@ -10248,7 +10260,7 @@ def test_spell_server_answers_checks_before_suggestions():
     requests.put(("suggest", "caballeroz"))
     requests.put(("first", "tambien"))
     requests.put(("suggest", "caballeroz"))  # repetida: una sola respuesta
-    worker = threading.Thread(target=app._spell_server, args=(requests, replies), daemon=True)
+    worker = threading.Thread(target=editor._spell_server, args=(requests, replies), daemon=True)
     worker.start()
     suggestions = [replies.get(timeout=60), replies.get(timeout=60)]
     requests.put(None)
@@ -10266,9 +10278,10 @@ def test_spell_server_forgets_closed_editor_after_reset():
     import threading
 
     import app
+    import editor
     requests, replies = queue.Queue(), queue.Queue()
     requests.put(("suggest", "tambien"))
-    worker = threading.Thread(target=app._spell_server, args=(requests, replies), daemon=True)
+    worker = threading.Thread(target=editor._spell_server, args=(requests, replies), daemon=True)
     worker.start()
     first = replies.get(timeout=60)
     requests.put(("reset",))
@@ -10286,11 +10299,12 @@ def test_text_editor_reuses_spell_process_between_openings():
     import queue
 
     import app
+    import editor as editor_mod
     requests, replies, proc = queue.Queue(), queue.Queue(), FakeSpellProcess()
     B = convert.Block
-    original, started = app._start_spell_process, []
+    original, started = editor_mod.start_spell_process, []
     root, window = visible_window()
-    app._start_spell_process = lambda: started.append(1) or (requests, replies, proc)
+    editor_mod.start_spell_process = lambda: started.append(1) or (requests, replies, proc)
     try:
         doc = pymupdf.open()
         add_page(doc, 1, [(72, 100, "Pagina", 11, "helv")])
@@ -10311,7 +10325,7 @@ def test_text_editor_reuses_spell_process_between_openings():
         editor = app.TextEditor(window, "0", *window.section_bounds(0))
         editor.win.done(0)
     finally:
-        app._start_spell_process = original
+        editor_mod.start_spell_process = original
     window.close()
     assert sent[0][0] == "check" and sent[-1] == ("reset",), sent
     assert stale and len(started) == 2, (stale, started)
@@ -10322,9 +10336,9 @@ def test_app_ends_after_stopping_spell_server_with_words_pending():
     (se quedaba colgado al salir, esperando a mandar lo que ya nadie iba a leer)."""
     import subprocess
 
-    code = ("import multiprocessing, sys\nsys.path.insert(0, %r)\nimport app\n"
+    code = ("import multiprocessing, sys\nsys.path.insert(0, %r)\nimport editor\n"
             "if __name__ == '__main__':\n"
-            "    requests, replies, proc = app._start_spell_process()\n"
+            "    requests, replies, proc = editor.start_spell_process()\n"
             "    proc.terminate(); proc.join()\n"
             "    requests.put(('check', ['palabra'] * 400000))\n") % str(Path(__file__).parent)
     script = TMP / "ortografia_al_salir.py"
@@ -10736,6 +10750,7 @@ def test_window_options_new_books_without_book():
     solo al Aceptar."""
     import json
     import app
+    import sidefiles
     root, window = visible_window()
     visible_before = window.options_action.isVisible()
     no_book_dialog = window.open_options()
@@ -10750,7 +10765,7 @@ def test_window_options_new_books_without_book():
     try:
         window.watch_folder()
         watching_after = window.watch
-        saved_watch = json.loads(app.SETTINGS.read_text(encoding="utf-8")).get("watch")
+        saved_watch = json.loads(sidefiles.SETTINGS.read_text(encoding="utf-8")).get("watch")
         window.watch_folder()
         stopped_watch = window.watch
     finally:
@@ -10765,7 +10780,7 @@ def test_window_options_new_books_without_book():
     dialog = window.open_options("Ilustraciones", "new")
     dialog.parts["put"]("gray", True)
     dialog.parts["accept"]()
-    stored = json.loads(app.SETTINGS.read_text(encoding="utf-8"))["defaults"]["gray"]
+    stored = json.loads(sidefiles.SETTINGS.read_text(encoding="utf-8"))["defaults"]["gray"]
     window.close()
     assert visible_before and no_book_state == ("new", "Apariencia", False), (visible_before, no_book_state)
     assert watching_after == str(folder) and saved_watch == str(folder) and stopped_watch == "", (
@@ -10836,6 +10851,7 @@ def test_window_options_app_pages():
     """Tema: se ve al momento y Cancelar lo devuelve. Aceptar guarda dispositivo, modo oscuro y ecos, que la ventana
     usa al abrir la próxima vez. Carpeta vigilada: elegir y aceptar la vigila; una que ya no existe avisa en rojo."""
     import app
+    import sidefiles
     from PySide6.QtWidgets import QPushButton
     root, window = visible_window()
     window.show_book(convert.Book("Libro", "", b"", [convert.Block("p", 1, "Texto.")], []))
@@ -10869,7 +10885,7 @@ def test_window_options_app_pages():
     dialog.parts["cancel"]()
     window.set_watch("")  # que la ventana siguiente no vigile una carpeta borrada
     window.save_settings()
-    settings = app.SETTINGS
+    settings = sidefiles.SETTINGS
     window.close()
     root, again = visible_window(settings)
     reopened = (again.device_var.get(), again.dark_var.get(), again.echoes_var.get())
@@ -11393,9 +11409,10 @@ def test_window_remembers_settings_and_recent_pdfs():
     import time
 
     import app
+    import sidefiles
 
     root, window = visible_window()
-    settings = app.SETTINGS
+    settings = sidefiles.SETTINGS
     window.settings["defaults"].update(style="Moderno", gray=True)  # «Libros nuevos», no lo del último libro
     pdf = make_novel()
     window.open_path(str(pdf))  # como un PDF arrastrado sobre el .exe
@@ -11406,7 +11423,7 @@ def test_window_remembers_settings_and_recent_pdfs():
     loaded = window.book is not None
     window.theme_var.set("Oscuro")
     window.close()
-    app.SETTINGS = settings
+    sidefiles.SETTINGS = settings
     window = app.App(app.Window())
     got = (window.style_var.get(), window.gray_var.get(), window.recent_menu.actions()[0].text(),
            window.settings["folder"], window.theme_var.get(), window.dark)
@@ -13264,9 +13281,10 @@ def test_window_lists_scene_breaks():
 def test_window_starts_maximized():
     """La ventana se abre maximizada, no en una ventana más pequeña que la pantalla."""
     import app
+    import sidefiles
     from PySide6.QtCore import Qt
 
-    app.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
+    sidefiles.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
     root = app.Window()
     window = app.App(root)
     root.show()
@@ -13458,13 +13476,14 @@ def test_reviews_of_others_do_not_open_network_paths():
     import pathlib
 
     import app
+    import sidefiles
 
     unc, looked = r"\\192.168.1.50\s\x.ttf", []
     assert app._font_file(r"C:\Fuentes\Mia.TTF") and app._font_file("C:/Fuentes/mia.otf")
     assert not [p for p in (unc, "//192.168.1.50/s/x.ttf", r"\\?\UNC\srv\s\x.ttf", "mia.ttf", r"C:\x\mia.exe", "")
                 if app._font_file(p)]
-    assert app._stored_image(app.SETTINGS.parent / "ilustraciones" / "a.png")
-    assert not app._stored_image(app.SETTINGS.parent / "ilustraciones" / ".." / "a.png")
+    assert app._stored_image(sidefiles.SETTINGS.parent / "ilustraciones" / "a.png")
+    assert not app._stored_image(sidefiles.SETTINGS.parent / "ilustraciones" / ".." / "a.png")
     assert not app._stored_image(r"\\192.168.1.50\s\x.png") and not app._stored_image(TMP / "a.png")
     is_file, read_bytes = pathlib.Path.is_file, pathlib.Path.read_bytes
     pathlib.Path.is_file = lambda self: looked.append(str(self)) or is_file(self)
@@ -13907,6 +13926,7 @@ def test_window_omnibus_result_stays_out_of_the_open_book():
 
 def test_worker_error_is_logged():
     import app
+    import sidefiles
 
     events = multiprocessing_queue()
 
@@ -13927,8 +13947,8 @@ def test_worker_error_is_logged():
     first = events.get(timeout=5)
     assert first[0] == "error" and "no tiene texto" in first[1], first
     assert events.empty(), events.get(timeout=1)
-    path = app._log(second[1])
-    assert path.parent == app.SETTINGS.parent and "ValueError: roto" in path.read_text(encoding="utf-8")
+    path = sidefiles.log_error(second[1])
+    assert path.parent == sidefiles.SETTINGS.parent and "ValueError: roto" in path.read_text(encoding="utf-8")
 
 
 def multiprocessing_queue():
@@ -14345,6 +14365,7 @@ def test_text_cover():
 
 def test_window_error_is_logged_and_shown():
     import app
+    import sidefiles
 
     root, window = visible_window()
     shown = []
@@ -14358,7 +14379,7 @@ def test_window_error_is_logged_and_shown():
     finally:
         app.messagebox.showerror = original
         root.destroy()
-    log = (app.SETTINGS.parent / "errores.log").read_text(encoding="utf-8")
+    log = (sidefiles.SETTINGS.parent / "errores.log").read_text(encoding="utf-8")
     assert shown and "fallo de prueba" in shown[0] and "errores.log" in shown[0], shown
     assert "RuntimeError: fallo de prueba" in log
 
@@ -14366,7 +14387,7 @@ def test_window_error_is_logged_and_shown():
 def test_portable_exe_keeps_data_next_to_it():
     """El zip portable trae «datos» junto al .exe: las preferencias van ahí y no a %APPDATA%. Sin esa
     carpeta, o desde Python, siguen en %APPDATA%."""
-    import app
+    import sidefiles
 
     folder = TMP / "portable"
     exe = folder / "PDF a EPUB.exe"
@@ -14374,11 +14395,11 @@ def test_portable_exe_keeps_data_next_to_it():
     saved = sys.executable, getattr(sys, "frozen", None)
     try:
         sys.executable = str(exe)
-        assert "datos" not in app._data_dir().parts, app._data_dir()  # desde Python no es portable
+        assert "datos" not in sidefiles.data_dir().parts, sidefiles.data_dir()  # desde Python no es portable
         sys.frozen = True
-        assert app._data_dir().name == "PDF a EPUB", app._data_dir()  # .exe sin «datos»: %APPDATA%
+        assert sidefiles.data_dir().name == "PDF a EPUB", sidefiles.data_dir()  # .exe sin «datos»: %APPDATA%
         (folder / "datos").mkdir()
-        assert app._data_dir() == folder / "datos", app._data_dir()
+        assert sidefiles.data_dir() == folder / "datos", sidefiles.data_dir()
     finally:
         sys.executable = saved[0]
         if saved[1] is None:
@@ -14836,7 +14857,7 @@ def test_theme_controls_check_marks_and_attached_popups():
     combo.close()
     menu = QMenu()
     menu.addAction("Corto")
-    button = app._menu_button("Herramientas largas", menu)
+    button = qtk.menu_button("Herramientas largas", menu)
     button.resize(220, 30)
     menu.aboutToShow.emit()
     wide = menu.minimumWidth()
@@ -17200,6 +17221,7 @@ def test_window_epub_ignores_review_from_the_old_reading():
     el autor «橘 公司(Koushi Tachibana)» sobre el libro fiel. Ahora se aparta (también si por casualidad tiene los mismos
     bloques) y solo pasan el glosario y los reemplazos; una revisión del libro fiel sí se recupera."""
     import app
+    import sidefiles
 
     src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
     count = len(convert.analyze(src).blocks)
@@ -17210,7 +17232,7 @@ def test_window_epub_ignores_review_from_the_old_reading():
             old = {"pdf": app._fingerprint(src), "blocks": blocks, "rows": {}, "edits": [], "style": "Novela ligera",
                    "typography": True, "author": "橘 公司(Koushi Tachibana)", "glossary": ["Tohka"],
                    "replacements": [["Shidou", "Shido"]]}
-            app._write_json(app._review_path(src), old)
+            sidefiles.write_json(app._review_path(src), old)
             window.pdf = src
             window.show_book(convert.analyze(src))
             seen.append((window.style_var.get(), window.typography_var.get(), window.author_var.get(), window.glossary,
@@ -18426,11 +18448,12 @@ def test_window_translate_apply_and_undo():
     con una versión de antes, los títulos siguen con su tipo y el idioma pasa al destino; Ctrl+Z lo deshace. La
     clave queda cifrada en las preferencias y lo traducido, guardado para la próxima vez."""
     import app
+    import translation
     import translate
     import versions
 
     root, window = versioned_window()
-    app._translation_path(window.pdf).unlink(missing_ok=True)
+    translation.path(window.pdf).unlink(missing_ok=True)
     kinds = [window.tree.set(i, "inc") for i in window.tree.get_children()]
     original = translate._post
     translate._post = fake = FakeAI()
@@ -18461,7 +18484,7 @@ def test_window_translate_apply_and_undo():
         assert window.tree.set(first_title(window), "title").startswith("ES:"), "el título de la lista no cambió"
         assert window.lang_var.get() == "en" and versions.load(window.pdf)[0][-1]["name"] == "Antes de traducir"
         assert {table.set(i, "state") for i in table.get_children()} == {"Aplicado"}
-        saved = app._read_translation(window.pdf)
+        saved = translation.read(window.pdf)
         assert saved["dst"] == "en" and any(v["hand"] and "a mano" in v["text"] for v in saved["done"].values())
         window.undo()
         assert "fin del primer parrafo" in book_text(window) and "ES:" not in book_text(window)
@@ -18485,10 +18508,11 @@ def test_window_glossary_proposal_updates_known_characters():
     import json
     import time
     import app
+    import translation
     import translate
 
     root, window = versioned_window()
-    app._translation_path(window.pdf).unlink(missing_ok=True)
+    translation.path(window.pdf).unlink(missing_ok=True)
     original, asked = translate._post, []
     reply = {"glossary": {}, "characters": {"Teto": "chica alegre; en este tomo se vuelve la escolta de la bruja",
                                             "Beretta": "sirvienta, formal", "Liriel": "diosa, de tú"}}
@@ -18533,10 +18557,11 @@ def test_window_translate_chapters_style_and_doubts():
     from PySide6.QtWidgets import QPushButton
     import time
     import app
+    import translation
     import translate
 
     root, window = versioned_window()
-    app._translation_path(window.pdf).unlink(missing_ok=True)
+    translation.path(window.pdf).unlink(missing_ok=True)
     original = translate._post
     translate._post = fake = FakeAI()
     try:
@@ -18652,10 +18677,11 @@ def test_window_translate_coherence():
     """«Coherencia…»: un término traducido de dos formas sale con ellas; al elegir una entra en el glosario de la
     serie y la lista deja a la vista, elegidos, los párrafos con la otra. Sin nada incoherente, lo dice."""
     import app
+    import translation
     import translate
 
     root, window = versioned_window()
-    app._translation_path(window.pdf).unlink(missing_ok=True)
+    translation.path(window.pdf).unlink(missing_ok=True)
     texts = {f"Then the Witch Cult attacked village {n}.": f"Entonces el Culto de la Bruja atacó la aldea {n}."
              for n in range(5)}
     texts |= {f"Nobody saw the Witch Cult near gate {n}.": f"Nadie vio a la Secta de la Bruja junto al portón {n}."
@@ -18703,14 +18729,16 @@ def test_window_translate_spanish_warnings():
     añadida al diccionario de la serie deja de avisar. Con otro destino no hay avisos."""
     import time
     import app
+    import editor
+    import translation
     import translate
 
     root, window = versioned_window()
-    app._translation_path(window.pdf).unlink(missing_ok=True)
+    translation.path(window.pdf).unlink(missing_ok=True)
     window.book.blocks += [convert.Block("p", 1, "He opened the door and did not close it."),
                            convert.Block("p", 1, "She wrote a single wrong word in the letter.")]
-    started, saved_spell = [], app._start_spell_process
-    app._start_spell_process = lambda: started.append(1)  # sin el proceso real: lo que diría se pone a mano
+    started, saved_spell = [], editor.start_spell_process
+    editor.start_spell_process = lambda: started.append(1)  # sin el proceso real: lo que diría se pone a mano
     try:
         win = window.translate_book()
         parts = win.parts
@@ -18721,7 +18749,7 @@ def test_window_translate_spanish_warnings():
                         translate.key(table.set(typo, "orig")): "Escribió una sola palbra mal en la carta."})
         parts["check"](later=False)
         assert started, "con traducciones al español, la ortografía arranca"
-        assert table.rows[bad].data(2, app.WARN_ROLE) == 1 and table.rows[typo].data(2, app.WARN_ROLE) is None
+        assert table.rows[bad].data(2, translation.WARN_ROLE) == 1 and table.rows[typo].data(2, translation.WARN_ROLE) is None
         assert chips["warn"].text() == "Con avisos (1)", chips["warn"].text()
         chips["warn"].click()
         assert [i for i in table.get_children() if not table.rows[i].isHidden()] == [bad]
@@ -18732,20 +18760,20 @@ def test_window_translate_spanish_warnings():
         # Lo que dice el proceso de ortografía: la palabra se subraya y la fila avisa
         parts["spell"]["unknown"].add("palbra")
         parts["check"](later=False)
-        assert parts["look"].unknown == {"palbra"} and table.rows[typo].data(2, app.WARN_ROLE) == 1
+        assert parts["look"].unknown == {"palbra"} and table.rows[typo].data(2, translation.WARN_ROLE) == 1
         assert parts["warnings"][translate.key(table.set(typo, "orig"))] == ["No está en el diccionario: «palbra»"]
         assert chips["warn"].text() == "Con avisos (2)"
         parts["add_word"]("palbra")
-        assert "palbra" in window.words and table.rows[typo].data(2, app.WARN_ROLE) is None
+        assert "palbra" in window.words and table.rows[typo].data(2, translation.WARN_ROLE) is None
         assert parts["look"].unknown == set() and chips["warn"].text() == "Con avisos (1)"
         # Corregida a mano, el aviso se va (el informe nuevo llega del hilo)
         parts["translation"].setPlainText("Abrió la puerta y no la cerró.")
         table.selection_set(typo)
         end = time.time() + 5
-        while table.rows[bad].data(2, app.WARN_ROLE) and time.time() < end:
+        while table.rows[bad].data(2, translation.WARN_ROLE) and time.time() < end:
             root.update()
             time.sleep(0.02)
-        assert table.rows[bad].data(2, app.WARN_ROLE) is None and chips["warn"].text() == "Con avisos (0)"
+        assert table.rows[bad].data(2, translation.WARN_ROLE) is None and chips["warn"].text() == "Con avisos (0)"
         # A otro idioma, el español no opina
         parts["translation"].setPlainText("Escribió (una sola palabra mal en la carta.")
         parts["dst"].setCurrentIndex(parts["dst"].findData("en"))
@@ -18753,7 +18781,7 @@ def test_window_translate_spanish_warnings():
         assert not parts["warnings"] and chips["warn"].text() == "Con avisos (0)"
         parts["close"]()
     finally:
-        app._start_spell_process = saved_spell
+        editor.start_spell_process = saved_spell
         window.close()
 
 
@@ -18775,10 +18803,12 @@ def test_translation_memory_of_series():
     import os
     from time import time_ns
     import app
+    import sidefiles
+    import translation
     import translate
 
-    saved_settings = app.SETTINGS
-    app.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
+    saved_settings = sidefiles.SETTINGS
+    sidefiles.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
     try:
         here, there = TMP / f"memoria-{time_ns()}", TMP / f"memoria-otra-{time_ns()}"
         entry = lambda text, hand=False: {"text": text, "hand": hand, "source": "Original of " + text}
@@ -18790,22 +18820,22 @@ def test_translation_memory_of_series():
         far = write_volume(there, "Serie 02", "Mi Serie", "2", {"k2": entry("dos nueva"), "k3": entry("tres")})
         os.utime(far.with_name("Serie 02.lnepub.traduccion.json"), (2_000_000_000, 2_000_000_000))  # el más reciente
 
-        memory = app._series_memory(own, "Mi Serie")
+        memory = translation.series_memory(own, "Mi Serie")
         assert {k: (v["text"], v["volume"]) for k, v in memory.items()} == {"k1": ("uno", "1"), "k2": ("dos a mano", "1")}
         assert memory["k1"]["source"] == "Original of uno" and memory["k1"]["dst"] == "es"
-        app._remember_translation(far, "Mi Serie")
-        app._remember_translation(far, "Mi Serie")  # dos veces, una sola ruta
-        assert len(app._memory_index()["mi serie"]) == 1
-        memory = app._series_memory(own, " mi serie ")
+        translation.remember_series(far, "Mi Serie")
+        translation.remember_series(far, "Mi Serie")  # dos veces, una sola ruta
+        assert len(translation.memory_index()["mi serie"]) == 1
+        memory = translation.series_memory(own, " mi serie ")
         assert {k: (v["text"], v["volume"]) for k, v in memory.items()} == {
             "k1": ("uno", "1"), "k2": ("dos a mano", "1"), "k3": ("tres", "2")}, memory
         far.with_name("Serie 02.lnepub.traduccion.json").unlink()
-        assert set(app._series_memory(own, "Mi Serie")) == {"k1", "k2"} and app._memory_index()["mi serie"] == []
-        assert app._series_memory(own, "") == {} and app._series_memory(own, "Nadie") == {}
-        app._remember_translation(own, "  ")
-        assert "" not in app._memory_index()
+        assert set(translation.series_memory(own, "Mi Serie")) == {"k1", "k2"} and translation.memory_index()["mi serie"] == []
+        assert translation.series_memory(own, "") == {} and translation.series_memory(own, "Nadie") == {}
+        translation.remember_series(own, "  ")
+        assert "" not in translation.memory_index()
     finally:
-        app.SETTINGS = saved_settings
+        sidefiles.SETTINGS = saved_settings
 
     old = "The knight drew his sword and looked at the dragon without any fear."
     sources = [old, "Something completely different that shares almost nothing with it.", "Short."]
@@ -18821,10 +18851,12 @@ def test_window_translate_series_memory():
     tomo lo dice, y «Usar esta» pone esa traducción para corregirla."""
     from time import time_ns
     import app
+    import editor
+    import translation
     import translate
 
     root, window = versioned_window()
-    app._translation_path(window.pdf).unlink(missing_ok=True)
+    translation.path(window.pdf).unlink(missing_ok=True)
     window.book.blocks += [convert.Block("p", 1, "The knight drew his sword and looked at the dragon without any fear."),
                            convert.Block("p", 1, "The princess opened the old gate and walked slowly into the garden.")]
     same, near = (b.html for b in window.book.blocks[-2:])
@@ -18834,10 +18866,10 @@ def test_window_translate_series_memory():
                               "source": same},
         translate.key(older): {"text": "La princesa abrió el viejo portón y entró deprisa en el jardín.", "hand": True,
                                "source": older}})
-    app._remember_translation(next((TMP).glob("memoria-ventana-*/")) / "Tomo 5.pdf", "Serie de prueba")
+    translation.remember_series(next((TMP).glob("memoria-ventana-*/")) / "Tomo 5.pdf", "Serie de prueba")
     window.series_var.set("Serie de prueba")
-    saved_spell = app._start_spell_process
-    app._start_spell_process = lambda: None
+    saved_spell = editor.start_spell_process
+    editor.start_spell_process = lambda: None
     try:
         win = window.translate_book()
         parts = win.parts
@@ -18845,9 +18877,9 @@ def test_window_translate_series_memory():
         row, other = (next(i for i in table.get_children() if table.set(i, "orig") == text) for text in (same, near))
         assert table.set(row, "state") == "De la serie" and "desenvainó" in table.set(row, "trans")
         assert chips["De la serie"].text() == "De la serie (1)" and "ya traducido" in parts["status"].text()
-        saved = app._read_translation(window.pdf)["done"][translate.key(same)]
+        saved = translation.read(window.pdf)["done"][translate.key(same)]
         assert saved["memory"] and saved["source"] == same and not saved["hand"], saved
-        assert str(app._translation_path(window.pdf).resolve()) in app._memory_index()["serie de prueba"]
+        assert str(translation.path(window.pdf).resolve()) in translation.memory_index()["serie de prueba"]
         table.selection_set(other)
         root.update()
         assert table.set(other, "state") == "Pendiente" and not parts["similar_row"].isHidden()
@@ -18861,10 +18893,10 @@ def test_window_translate_series_memory():
         table.selection_set(other)
         root.update()
         assert table.set(row, "state") == "A mano" and chips["De la serie"].text() == "De la serie (0)"
-        assert "memory" not in app._read_translation(window.pdf)["done"][translate.key(same)]
+        assert "memory" not in translation.read(window.pdf)["done"][translate.key(same)]
         parts["close"]()
     finally:
-        app._start_spell_process = saved_spell
+        editor.start_spell_process = saved_spell
         window.close()
 
 
@@ -18874,10 +18906,11 @@ def test_window_translate_accept_all_review_fixes():
     nada cambia."""
     import json
     import app
+    import translation
     import translate
 
     root, window = versioned_window()
-    app._translation_path(window.pdf).unlink(missing_ok=True)
+    translation.path(window.pdf).unlink(missing_ok=True)
     original, saved_ask = translate._post, app.messagebox.askyesno
     translate._post = FakeAI()
     asked, answer, flagged = [], [False], []
@@ -18931,10 +18964,11 @@ def test_window_translate_review():
     import threading
     import time
     import app
+    import translation
     import translate
 
     root, window = versioned_window()
-    app._translation_path(window.pdf).unlink(missing_ok=True)
+    translation.path(window.pdf).unlink(missing_ok=True)
     original = translate._post
     translate._post = FakeAI()
     flagged, gate, asked = [], threading.Event(), []
@@ -19039,10 +19073,11 @@ def test_window_translate_languages_per_paragraph():
     archivo."""
     import json
     import app
+    import translation
     import translate
 
     root, window = versioned_window()
-    path = app._translation_path(window.pdf)
+    path = translation.path(window.pdf)
     path.unlink(missing_ok=True)
     original, asked = translate._post, []
     translate._post = fake = FakeAI()
@@ -19069,8 +19104,8 @@ def test_window_translate_languages_per_paragraph():
         wait_translation(root, win)
         done = parts["done"]
         assert {(v["src"], v["dst"]) for v in done.values()} == {("es", "ja"), ("es", "en")}, done
-        assert table.rows[first[0]].data(2, app.LANG_ROLE) == ("ES → JA", True)
-        assert table.rows[table.get_children()[3]].data(2, app.LANG_ROLE) == ("ES → EN", False)
+        assert table.rows[first[0]].data(2, translation.LANG_ROLE) == ("ES → JA", True)
+        assert table.rows[table.get_children()[3]].data(2, translation.LANG_ROLE) == ("ES → EN", False)
         combo = parts["langs"]
         labels = [combo.itemText(n) for n in range(combo.count())]
         assert labels[0] == "Todos los idiomas" and "Español → Japonés (2)" in labels, labels
@@ -19095,7 +19130,7 @@ def test_window_translate_languages_per_paragraph():
         data = json.loads(path.read_text(encoding="utf-8"))
         data["done"] = {k: {"text": v["text"]} for k, v in data["done"].items()}  # como los guardados antes
         path.write_text(json.dumps(data), encoding="utf-8")
-        assert {(v["src"], v["dst"]) for v in app._read_translation(window.pdf)["done"].values()} == {
+        assert {(v["src"], v["dst"]) for v in translation.read(window.pdf)["done"].values()} == {
             (data["src"], data["dst"])}
     finally:
         translate._post = original
@@ -19110,10 +19145,11 @@ def test_window_translate_close_mid_batch():
     import time
     import shiboken6
     import app
+    import translation
     import translate
 
     root, window = versioned_window()
-    app._translation_path(window.pdf).unlink(missing_ok=True)
+    translation.path(window.pdf).unlink(missing_ok=True)
     gate, fake, original, sent = threading.Event(), FakeAI(), translate._post, []
     translate._post = lambda url, headers, body: sent.append(1) or gate.wait(10) and fake(url, headers, body)
     groups = sum(bool(translate.units(window.book, a, b)) for a, b, _ in window.translation_sections())
@@ -19143,7 +19179,7 @@ def test_window_translate_close_mid_batch():
         gate.set()
         wait_translation(root, win)
         root.update()
-        done = app._read_translation(window.pdf)["done"]
+        done = translation.read(window.pdf)["done"]
         assert len(done) == total > 3, (len(done), total)
         assert not window.translations_running() and not shiboken6.isValid(win), "la ventana no se cerró"
     finally:
@@ -19159,6 +19195,7 @@ def test_window_translate_models_and_book_language():
     «Ortografía…» lo dice y el editor no revisa la ortografía."""
     import time
     import app
+    import editor as editor_mod
     import translate
 
     root, window = versioned_window()
@@ -19201,8 +19238,8 @@ def test_window_translate_models_and_book_language():
     saved_info = app.messagebox.showinfo
     app.messagebox.showinfo = lambda title, message, **kwargs: infos.append(message)
     started = []
-    saved_spell = app._start_spell_process
-    app._start_spell_process = lambda: started.append(1)
+    saved_spell = editor_mod.start_spell_process
+    editor_mod.start_spell_process = lambda: started.append(1)
     try:
         window.spelling()
         editor = window.edit_text()
@@ -19210,7 +19247,7 @@ def test_window_translate_models_and_book_language():
         editor.win.done(0)
     finally:
         app.messagebox.showinfo = saved_info
-        app._start_spell_process = saved_spell
+        editor_mod.start_spell_process = saved_spell
         window.close()
 
 
@@ -19615,6 +19652,7 @@ def test_window_improve_small_illustrations():
     las que no llegan al tamaño del perfil, enseña el antes y el después y lo aceptado se deshace con un Ctrl+Z. La
     nueva queda guardada en la carpeta de ilustraciones (la revisión apunta ahí)."""
     import app
+    import sidefiles
     import illustrations
     import upscale
 
@@ -19637,8 +19675,8 @@ def test_window_improve_small_illustrations():
         actions["Las pequeñas…"].trigger()
         no_download = (list(asked), list(ran))
         for name in upscale.KEEP:  # instalado
-            (upscale.folder(app.SETTINGS.parent) / name).parent.mkdir(parents=True, exist_ok=True)
-            (upscale.folder(app.SETTINGS.parent) / name).write_bytes(b"x")
+            (upscale.folder(sidefiles.SETTINGS.parent) / name).parent.mkdir(parents=True, exist_ok=True)
+            (upscale.folder(sidefiles.SETTINGS.parent) / name).write_bytes(b"x")
         upscale.subprocess.run = _fake_esrgan(calls)
         window.run = lambda work, args, done, report=False, **options: done(
             work(*args, progress=lambda *_: None) if report else work(*args)) or True
@@ -21896,7 +21934,8 @@ def _run_tests(part, parts):
         # La vista previa de MuPDF (síncrona) en las pruebas de siempre; las de Chromium lo encienden (with_chromium)
         os.environ["LNC_SIN_CHROMIUM"] = "1"
         import app
-        app.SETTINGS = TMP / "ajustes.json"  # nunca las preferencias reales del usuario
+        import sidefiles
+        sidefiles.SETTINGS = TMP / "ajustes.json"  # nunca las preferencias reales del usuario
         tests = [(name, fn) for name, fn in list(globals().items()) if name.startswith("test_")]
         for name, fn in tests[part::parts]:
             try:

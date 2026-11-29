@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QLabel, 
 import shiboken6
 
 import convert
-import editor
 import qtk
 import theme
 from qtk import filedialog, messagebox
@@ -106,7 +105,7 @@ def show(owner):
         preview.setPixmap(pixmap.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio,
                                         Qt.TransformationMode.SmoothTransformation))
 
-    editor.watch(preview, lambda e: e.type() == QEvent.Type.Resize and draw_preview() and False)
+    qtk.watch(preview, lambda e: e.type() == QEvent.Type.Resize and draw_preview() and False)
 
     def fill(row=0):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)

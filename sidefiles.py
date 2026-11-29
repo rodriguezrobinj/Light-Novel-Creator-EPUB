@@ -1,5 +1,26 @@
-"""Archivos auxiliares junto al libro: rutas sin mezclar un EPUB con su PDF y copias .bak."""
+"""Archivos auxiliares junto al libro y en la carpeta de datos: rutas, copias .bak, escritura atómica y errores.log."""
+from datetime import datetime
+import json
+import logging
+import os
 from pathlib import Path
+import sys
+import time
+
+import registro
+
+
+def data_dir():
+    """Carpeta de preferencias y cachés. La versión portable trae «datos» junto al .exe: todo queda ahí,
+    se lleva en un USB y no deja nada en el equipo."""
+    portable = Path(sys.executable).parent / "datos"
+    if getattr(sys, "frozen", False) and portable.is_dir():
+        return portable
+    return Path(os.environ.get("APPDATA") or Path.home()) / "PDF a EPUB"
+
+
+# Preferencias de la ventana entre sesiones (opciones, última carpeta y PDF recientes)
+SETTINGS = data_dir() / "ajustes.json"
 
 
 def path(pdf, tail):
@@ -23,3 +44,41 @@ def backup(file_path):
         n += 1
         copy = file_path.with_name(f"{file_path.name}.{n}.bak")
     return copy
+
+
+def write_json(file_path, data):
+    """Escribe el .json entero o nada: un corte a mitad dejaba el archivo roto y la revisión se ignoraba."""
+    tmp = file_path.with_name(f"{file_path.name}.{os.getpid()}.tmp")  # propio: dos ventanas renombraban el mismo a medias
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        for attempt in range(5):  # OneDrive o el antivirus tienen el archivo abierto un momento al sincronizarlo
+            try:
+                os.replace(tmp, file_path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.2)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def log_error(text, tb=None):
+    """Apunta un fallo en errores.log, junto a las preferencias: el .exe no tiene consola donde verlo. Con la pila
+    (tb, o la del except en curso), también las variables de donde saltó y tras qué acción."""
+    tb = tb or sys.exc_info()[2]
+    details = registro.crash_details(tb) if tb else ""
+    if details:
+        text = f"{text.rstrip()}\n{details}"
+    if registro.LAST_ACTION:
+        text = f"{text.rstrip()}\nTras: {registro.LAST_ACTION}"
+    file_path = SETTINGS.parent / "errores.log"
+    try:
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(file_path, "a", encoding="utf-8") as f:
+            f.write(f"--- {datetime.now():%Y-%m-%d %H:%M:%S}\n{text.rstrip()}\n")
+    except OSError:
+        pass  # sin registro; el aviso en pantalla sale igual
+    logging.getLogger("app").error("%s", text.rstrip())  # y en registro.log, con lo que pasó antes
+    return file_path
