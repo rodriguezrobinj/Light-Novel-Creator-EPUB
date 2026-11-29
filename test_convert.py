@@ -7987,8 +7987,8 @@ def test_window_editor_code_undo_survives_a_sheet_change():
     finally:
         app.messagebox.showwarning, app.messagebox.showerror = original
         window.close()
-    assert refreshed
-    assert header_fixed and left, (header_fixed, left, warned)
+    # Falló una vez con la suite en paralelo y no se reprodujo (30 de 30 bajo carga): todo en el mensaje, para saber cuál
+    assert refreshed and header_fixed and left, (refreshed, header_fixed, left, n, warned)
 
 
 def test_window_editor_panel_draws_a_very_tall_page():
