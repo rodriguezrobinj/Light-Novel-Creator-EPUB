@@ -78,6 +78,10 @@ DIFF = {False: {"old": {"background": "#f8d7da", "foreground": "#8a1c1c", "overs
                "new": {"background": "#1f3d27", "foreground": "#a6e3b0"}, "note": {"foreground": "#8a8a8a"},
                "head": {"foreground": "#7aa7ff"}}}
 
+# Bordes de las miniaturas, como los tipos de fila de la lista (ilustración en violeta); el naranja es lo que se
+# ve ahora, también el recuadro del título en la vista del PDF y el párrafo en el editor
+MARK_COLORS = {"title": "#1f6fd1", "image": "#7e57c2", "current": "#f08c00"}
+
 QSS = """
 QWidget {{ font-family: "Segoe UI"; font-size: {size}pt; color: {ink}; }}
 QMainWindow, QDialog {{ background: {bg}; }}

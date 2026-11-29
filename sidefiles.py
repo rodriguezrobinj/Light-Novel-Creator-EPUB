@@ -1,4 +1,5 @@
-"""Archivos auxiliares junto al libro y en la carpeta de datos: rutas, copias .bak, escritura atómica y errores.log."""
+"""Archivos auxiliares junto al libro y en la carpeta de datos: rutas, copias .bak, escritura atómica, errores.log
+y el peso de un archivo dicho para leerlo."""
 from datetime import datetime
 import json
 import logging
@@ -21,6 +22,7 @@ def data_dir():
 
 # Preferencias de la ventana entre sesiones (opciones, última carpeta y PDF recientes)
 SETTINGS = data_dir() / "ajustes.json"
+APP_NAME = "Light Novel Creator"  # nombre visible; el .exe y la carpeta de ajustes siguen siendo «PDF a EPUB»
 
 
 def path(pdf, tail):
@@ -82,3 +84,25 @@ def log_error(text, tb=None):
         pass  # sin registro; el aviso en pantalla sale igual
     logging.getLogger("app").error("%s", text.rstrip())  # y en registro.log, con lo que pasó antes
     return file_path
+
+
+def images():
+    """Carpeta de las imágenes elegidas o pegadas, junto a las preferencias: las revisiones apuntan ahí."""
+    return SETTINGS.parent / "ilustraciones"
+
+
+def size_text(size):
+    """Tamaño en MB decimales, como da Amazon sus límites, con coma decimal."""
+    return f"{size / 1e6:.1f} MB".replace(".", ",")
+
+
+def file_size(size):
+    """Peso de un archivo para leerlo de un vistazo: B, KB o MB (decimales, como size_text), con coma."""
+    if size < 1000:
+        return f"{size} B"
+    return f"{size / 1000:.1f} KB".replace(".", ",") if size < 1e6 else size_text(size)
+
+
+def draft_path(pdf):
+    """Borrador del editor: lo cambiado sin aceptar, por si la aplicación se cierra a mitad."""
+    return path(pdf, ".lnepub.borrador.json")

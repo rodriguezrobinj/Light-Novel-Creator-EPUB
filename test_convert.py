@@ -2487,6 +2487,7 @@ def test_window_editor_saves_a_title_that_only_changes_its_type():
     """Pasar un título de Capítulo a Subtítulo con la cinta, sin tocar nada más, no contaba como cambio: Aceptar
     no hacía nada, Cancelar no preguntaba y la fila seguía como Capítulo."""
     import app
+    import texteditor
     from PySide6.QtGui import QTextCursor
     blocks = [convert.Block("heading", 1, "Capítulo 1"), convert.Block("p", 1, "Uno."),
               convert.Block("heading", 1, "Parte dos"), convert.Block("p", 1, "Dos.")]
@@ -2496,7 +2497,7 @@ def test_window_editor_saves_a_title_that_only_changes_its_type():
     ed = app.TextEditor(window, "2", *window.section_bounds(2))
     try:
         ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().firstBlock()))
-        ed.style.activated.emit(app.STYLES.index("Subtítulo"))
+        ed.style.activated.emit(texteditor.STYLES.index("Subtítulo"))
         dirty = ed.dirty()
         ed.save()
         kind = window.tree.set("2", "inc")
@@ -3281,6 +3282,7 @@ def test_window_open_file_with_too_long_path():
     ventana lo explica y ofrece abrir su carpeta; «Abrir carpeta» abre la carpeta sin seleccionar el archivo, que
     con esa ruta tampoco funciona."""
     import app
+    import speech
 
     folder = TMP / ("carpeta muy larga de una serie " * 4).strip() / ("otra carpeta larga con el nombre " * 3).strip()
     folder.mkdir(parents=True, exist_ok=True)
@@ -3305,7 +3307,7 @@ def test_window_open_file_with_too_long_path():
     assert len(str(path)) >= 260, len(str(path))
     assert len(asked) == 1 and "260" in asked[0] and "caracteres" in asked[0], asked
     assert launched == [[app.EXPLORER, str(folder)], [app.EXPLORER, str(folder)]], launched
-    assert Path(app.EXPLORER).is_absolute() and Path(app.POWERSHELL).is_file(), (app.EXPLORER, app.POWERSHELL)
+    assert Path(app.EXPLORER).is_absolute() and Path(speech.POWERSHELL).is_file(), (app.EXPLORER, speech.POWERSHELL)
     assert os.environ["NoDefaultCurrentDirectoryInExePath"] == "1"  # ni java ni calibre salen de la carpeta actual
 
 
@@ -4831,9 +4833,10 @@ def test_alignment_icons_are_drawn_lines():
     """Los cuatro botones de alineación son rayas como en Word, del mismo trazo; los glifos «⇤ ≡ ⇥ ≣» no
     combinaban entre sí."""
     import app
+    import texteditor
     import theme
 
-    images = {k: app._glyph_icon(theme.ICONS[k], "#000000", 16).pixmap(16, 16).toImage()
+    images = {k: texteditor._glyph_icon(theme.ICONS[k], "#000000", 16).pixmap(16, 16).toImage()
               for k in ("left", "center", "right", "justify")}
     def ink(image, x0, x1):
         return sum(image.pixelColor(x, y).alpha() > 0 for x in range(x0, x1) for y in range(16))
@@ -6432,6 +6435,7 @@ def test_text_editor_styles_links_and_find_reach_the_book():
     pasado a Subtítulo cambia su fila; un enlace puesto con la barra llega al libro (una dirección sin http
     no); buscar salta de capítulo y «Reemplazar todo» cambia todos los capítulos."""
     import app
+    import texteditor
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -6448,7 +6452,7 @@ def test_text_editor_styles_links_and_find_reach_the_book():
     cursor.movePosition(cursor.MoveOperation.PreviousBlock)  # el párrafo nuevo, vacío, queda encima
     sheet.setTextCursor(cursor)
     sheet.textCursor().insertText("Lado de Teto")
-    editor.style.activated.emit(app.STYLES.index("Subtítulo"))
+    editor.style.activated.emit(texteditor.STYLES.index("Subtítulo"))
     cursor = sheet.document().find("Primera")  # una palabra del primer párrafo
     sheet.setTextCursor(cursor)
     word = cursor.selectedText()
@@ -6469,7 +6473,7 @@ def test_text_editor_styles_links_and_find_reach_the_book():
     replaced = editor.find_info.text()
     editor.open_section(*window.section_bounds(int(second)))
     sheet.goto_source(int(second))
-    editor.style.activated.emit(app.STYLES.index("Subtítulo"))
+    editor.style.activated.emit(texteditor.STYLES.index("Subtítulo"))
     editor.save()
     kinds = {window.tree.set(i, "title"): window.tree.set(i, "inc") for i in window.tree.get_children()}
     text = " ".join(b.html for b in window.book.blocks)
@@ -6565,6 +6569,8 @@ def test_window_editor_reads_aloud_paragraph_by_paragraph():
     """«Leer» lee desde el párrafo del cursor, uno a uno, saltando ilustraciones, con el fondo del que se lee; un
     clic en la hoja, Esc o cambiar de capítulo la paran; sin voz en español, un aviso lo explica."""
     import app
+    import texteditor
+    import speech
     from PySide6.QtCore import QObject, Signal
 
     class FakeSpeaker(QObject):
@@ -6577,9 +6583,9 @@ def test_window_editor_reads_aloud_paragraph_by_paragraph():
         def stop(self):
             self.stops.append(1)
 
-    original, info = app.Speaker, app.messagebox.showinfo
+    original, info = texteditor.Speaker, app.messagebox.showinfo
     told = []
-    app.Speaker = FakeSpeaker
+    texteditor.Speaker = FakeSpeaker
     app.messagebox.showinfo = lambda title, message, **_: told.append(message)
     try:
         root, window = visible_window()
@@ -6590,27 +6596,27 @@ def test_window_editor_reads_aloud_paragraph_by_paragraph():
         root.update()
         sheet = editor.sheet
         first = sheet.document().firstBlock().next()  # tras el título
-        sheet.setTextCursor(app.QTextCursor(first))
+        sheet.setTextCursor(texteditor.QTextCursor(first))
         editor.read_btn.click()
         speaker = editor.speaker
         speaker.done.emit()
         two = list(speaker.said)
         marked = any(s.cursor.block() == editor.reading for s in sheet.extraSelections())
         checked = editor.read_btn.isChecked()
-        sheet.setTextCursor(app.QTextCursor(sheet.document().firstBlock()))  # como un clic en otro sitio
+        sheet.setTextCursor(texteditor.QTextCursor(sheet.document().firstBlock()))  # como un clic en otro sitio
         clicked = editor.reading, editor.read_btn.isChecked()
         editor.read_btn.click()
         editor.win.reject()  # Esc: calla la voz y no cierra el editor
         escaped = editor.reading, editor.win.isVisible()
         editor.read_btn.click()
-        speaker.failed.emit(app.NO_VOICE)
+        speaker.failed.emit(speech.NO_VOICE)
         failed = editor.reading
         window.close()
     finally:
-        app.Speaker, app.messagebox.showinfo = original, info
+        texteditor.Speaker, app.messagebox.showinfo = original, info
     texts = [first.text(), first.next().next().text()]  # en medio, una ilustración: se salta
     assert first.next().text() == "￼" and two == texts, (two, texts)
-    assert told == [app.NO_VOICE], told
+    assert told == [speech.NO_VOICE], told
     assert marked and checked, (marked, checked)
     assert clicked == (None, False), clicked
     assert escaped == (None, True), escaped
@@ -6622,9 +6628,10 @@ def test_window_reviewer_comments():
     informe, guardado en la revisión y no en el EPUB; sobrevive a reabrir y a editar un poco el párrafo; «Quitar
     comentario» lo borra."""
     import app
+    import texteditor
 
-    original = app._ask_note
-    app._ask_note = lambda parent, note: "Revisar con el traductor: ¿«Tino» o «Tiño»?"
+    original = texteditor._ask_note
+    texteditor._ask_note = lambda parent, note: "Revisar con el traductor: ¿«Tino» o «Tiño»?"
     try:
         root, window = visible_window()
         window.pdf = make_novel()
@@ -6635,9 +6642,9 @@ def test_window_reviewer_comments():
         sheet = editor.sheet
         block = sheet.document().firstBlock().next()
         k = app.editor.source_of(block)
-        menu = editor.mark_menu(sheet.cursorRect(app.QTextCursor(block)).center())
+        menu = editor.mark_menu(sheet.cursorRect(texteditor.QTextCursor(block)).center())
         [add] = [a for a in menu.actions() if a.text() == "Comentario…"]
-        title = editor.mark_menu(sheet.cursorRect(app.QTextCursor(sheet.document().firstBlock())).center())
+        title = editor.mark_menu(sheet.cursorRect(texteditor.QTextCursor(sheet.document().firstBlock())).center())
         on_title = [a.text() for a in title.actions() if "omentario" in a.text()]  # Re Zero: «Parte 1» fallaba
         add.trigger()
         marked = [s for s in sheet.extraSelections() if s.format.background().color().name() ==
@@ -6660,7 +6667,7 @@ def test_window_reviewer_comments():
         left = window.comments
         window.close()
     finally:
-        app._ask_note = original
+        texteditor._ask_note = original
     assert marked, "sin fondo amarillo en el párrafo comentado"
     assert on_title == [], on_title
     assert [(i.block, i.level, i.problem) for i in report] == [
@@ -8017,7 +8024,7 @@ def test_window_editor_panel_draws_a_very_tall_page():
     finally:
         editor.win.done(0)
         window.close()
-    assert 0 < drawn <= (__import__("app").PAGE_PIXELS / (20 * 30000)) ** 0.5, drawn  # sin tope, ~60
+    assert 0 < drawn <= (__import__("texteditor").PAGE_PIXELS / (20 * 30000)) ** 0.5, drawn  # sin tope, ~60
 
 
 def test_window_editor_keeps_angle_bracket_text():
@@ -8135,6 +8142,7 @@ def test_paragraph_style_of_titles_whose_row_is_not_chapter_or_subtitle():
     from PySide6.QtGui import QTextCursor
 
     import app
+    import texteditor
     import editor
     import qtk
     qtk.app()
@@ -8148,7 +8156,7 @@ def test_paragraph_style_of_titles_whose_row_is_not_chapter_or_subtitle():
         styles.append(sheet.paragraph_style())
         block = block.next()
     assert styles == ["Capítulo", "Capítulo", "Capítulo", "Subtítulo", "Normal"], styles
-    assert all(s in app.STYLES for s in styles)
+    assert all(s in texteditor.STYLES for s in styles)
 
 
 def test_editor_set_text_redoes_only_what_changed():
@@ -8417,12 +8425,13 @@ def test_editor_draft_recovers_after_crash():
     Con el libro cambiado desde entonces, esa sección no se recupera y se avisa. Aceptar borra el borrador, y sin
     cambios no se deja ninguno."""
     import app
+    import sidefiles
     from PySide6.QtGui import QTextCursor
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Primer párrafo."), B("p", 2, "Segundo párrafo.")]
     root, window, editor = editor_on(blocks, [0])
-    path = app._draft_path(window.pdf)
+    path = sidefiles.draft_path(window.pdf)
     editor.write_draft()
     none_clean = not path.exists()
     c = editor.sheet.textCursor()
@@ -8467,6 +8476,7 @@ def test_editor_draft_keeps_types_contents_and_page_header():
     la cabecera editada en «Código HTML» se perdían si la aplicación se cerraba sin aceptar. Ahora vuelven, y con
     «Deshacer de todo el libro» lo recuperado se deshace como lo demás."""
     import app
+    import sidefiles
     from PySide6.QtGui import QTextCursor
 
     B = convert.Block
@@ -8474,7 +8484,7 @@ def test_editor_draft_keeps_types_contents_and_page_header():
     root, window = visible_window()
     window.pdf = make_novel()
     window.show_book(convert.Book("Libro", "", b"", blocks, [0, 2]))
-    path = app._draft_path(window.pdf)
+    path = sidefiles.draft_path(window.pdf)
     asked = []
     saved = app.messagebox.askyesno
     app.messagebox.askyesno = lambda title, message, **kw: asked.append(message) or True
@@ -8526,18 +8536,20 @@ def test_editor_draft_written_while_spelling_repaints():
     igual a los 5 s del primer cambio, no espera a que la hoja se quede quieta (con ella, nunca se escribía)."""
     from PySide6.QtTest import QTest
     import app
+    import texteditor
+    import sidefiles
 
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno.")], [0])
-    draft_ms, app.DRAFT_MS = app.DRAFT_MS, 500  # con la espera real (5 s) la prueba tardaba 6 s
+    draft_ms, texteditor.DRAFT_MS = texteditor.DRAFT_MS, 500  # con la espera real (5 s) la prueba tardaba 6 s
     try:
         QTest.keyClicks(editor.sheet, "hola ")
         for _ in range(15):  # 1,5 s de repintados, uno cada 100 ms: más que la espera del borrador
             editor.sheet.textChanged.emit()
             QTest.qWait(100)
     finally:
-        app.DRAFT_MS = draft_ms
-    written = app._draft_path(window.pdf).exists()
+        texteditor.DRAFT_MS = draft_ms
+    written = sidefiles.draft_path(window.pdf).exists()
     editor.win.done(0)
     window.close()
     assert written, "el borrador no se escribió mientras la hoja avisaba de cambios"
@@ -9346,6 +9358,7 @@ def test_dropdowns_join_their_button():
     medio (el campo abierto pierde su borde de ese lado y la lista el suyo); si la lista se abre encima, la unión
     va arriba."""
     import app
+    import texteditor
     import qtk
     import theme
     from PySide6.QtWidgets import QComboBox, QMenu
@@ -9362,7 +9375,7 @@ def test_dropdowns_join_their_button():
     menu.close()
     q.processEvents()
     button.move(200, 0)  # menú corrido 50 px a la izquierda (no cabe a la derecha): borde a los dos lados del botón
-    menu.popup(button.mapToGlobal(button.rect().bottomLeft()) - app.QPoint(50, 0))
+    menu.popup(button.mapToGlobal(button.rect().bottomLeft()) - texteditor.QPoint(50, 0))
     q.processEvents()
     shifted = [(s.x(), s.width()) for s in (w.geometry() for w in menu.findChildren(theme.QWidget, "seam"))]
     menu.close()
@@ -9491,6 +9504,7 @@ def test_editor_work_log():
     capítulo (desmarcar no resta), y el resumen da hoy, los últimos 7 días y el total."""
     from datetime import date, timedelta
     import app
+    import texteditor
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 1, "Dos."), B("heading", 2, "Capítulo 2"),
@@ -9517,14 +9531,14 @@ def test_editor_work_log():
     day = window.work[today]
     saved = window.review_state()["work"][today]
     old = (date.today() - timedelta(days=3)).isoformat()
-    summary = app._work_summary({today: {"minutes": 10, "paragraphs": 2}, old: {"minutes": 50, "reviewed": 1},
+    summary = texteditor._work_summary({today: {"minutes": 10, "paragraphs": 2}, old: {"minutes": 50, "reviewed": 1},
                                  "2000-01-01": {"minutes": 5}}, today)
     window.close()
     assert day["paragraphs"] == 1 and day["reviewed"] == 1 and 2 <= day["minutes"] < 3, day
     assert saved == day, saved
     assert "Tu trabajo" in stats and "Párrafos cambiados" in stats and "2 min" in stats, stats
     assert summary == [("Hoy", 10, 2, 0), ("Últimos 7 días", 60, 2, 1), ("Total del libro", 65, 2, 1)], summary
-    assert app._duration(65) == "1 h 05 min" and app._duration(45) == "45 min"
+    assert texteditor._duration(65) == "1 h 05 min" and texteditor._duration(45) == "45 min"
 
 
 def test_editor_inserts_new_pictures():
@@ -9929,8 +9943,9 @@ def test_text_editor_ribbon_fits_the_screen():
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1: Un título largo para la cinta"),
                                       B("p", 1, "Texto.")], [0])
     import app
+    import texteditor
     widths = []
-    for level in range(len(app.CHAPTER_WIDTHS)):
+    for level in range(len(texteditor.CHAPTER_WIDTHS)):
         editor.ribbon_level = level
         editor.compact_to(level)
         editor.show_chapter(0)
@@ -10038,14 +10053,15 @@ def test_speaker_reads_every_paragraph_with_powershell():
     import os
     import time
     import app
+    import speech
     import qtk
     if os.name != "nt":
         return
-    original = app.SPEECH_SCRIPT
-    app.SPEECH_SCRIPT = ("[Console]::InputEncoding = [Text.Encoding]::UTF8\n"
+    original = speech.SPEECH_SCRIPT
+    speech.SPEECH_SCRIPT = ("[Console]::InputEncoding = [Text.Encoding]::UTF8\n"
                          "while ($null -ne ($line = [Console]::In.ReadLine())) { [Console]::Out.WriteLine('ok') }")
     try:
-        speaker, heard = app.Speaker(), []
+        speaker, heard = speech.Speaker(), []
         speaker.done.connect(lambda: heard.append(1))
         for n in range(3):
             speaker.say(f"Párrafo {n}.")
@@ -10055,7 +10071,7 @@ def test_speaker_reads_every_paragraph_with_powershell():
                 time.sleep(0.02)
         speaker.stop()
     finally:
-        app.SPEECH_SCRIPT = original
+        speech.SPEECH_SCRIPT = original
     assert heard == [1, 1, 1], heard
 
 
@@ -10207,6 +10223,7 @@ def test_text_editor_many_unknown_words_do_not_freeze():
     from time import perf_counter
 
     import app
+    import texteditor
     import editor as editor_mod
     requests, replies, proc = queue.Queue(), queue.Queue(), FakeSpellProcess()
     B = convert.Block
@@ -10237,7 +10254,7 @@ def test_text_editor_many_unknown_words_do_not_freeze():
     editor.win.done(0)
     window.close()
     assert took < 2, took  # antes, ~10 s
-    assert 0 < len(asked) <= app.SUGGEST_AHEAD and all(a[1] in words + ["fin"] for a in asked), asked[:5]
+    assert 0 < len(asked) <= texteditor.SUGGEST_AHEAD and all(a[1] in words + ["fin"] for a in asked), asked[:5]
     assert len(underlined) == 4000 + 500 and underlined.count("Fin") == 500, len(underlined)
 
 
@@ -16013,6 +16030,8 @@ def test_websheet_find_read_sync_draft_and_cancel():
     párrafo con su fondo; buscar sigue en el capítulo siguiente y reemplazar cambia el resultado elegido; el borrador
     guarda lo escrito en la web (también de otro capítulo) y cancelar pregunta antes de descartarlo."""
     import app
+    import texteditor
+    import sidefiles
     import editor
     from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QPushButton
@@ -16027,9 +16046,9 @@ def test_websheet_find_read_sync_draft_and_cancel():
         def stop(self):
             pass
 
-    original = app.Speaker, app.messagebox.askyesno
+    original = texteditor.Speaker, app.messagebox.askyesno
     asked = []
-    app.Speaker = FakeSpeaker
+    texteditor.Speaker = FakeSpeaker
     app.messagebox.askyesno = lambda title, message, **_: asked.append(message) or False
     with with_chromium():
         src = sigil_epub(TMP / "Sigil hoja web A3.epub")
@@ -16087,7 +16106,7 @@ def test_websheet_find_read_sync_draft_and_cancel():
             next(b for b in ed.find_frame.findChildren(QPushButton) if b.text() == "✕").click()
             del ed.web.setFocus, ed.sheet.setFocus
             dirty = wait_for(lambda: ed.dirty(), 15)
-            draft = app._draft_path(src)
+            draft = sidefiles.draft_path(src)
             tries = []  # con carga, Chromium contesta tarde: el borrador se vuelve a pedir cada medio segundo
 
             def drafted_now():
@@ -16103,7 +16122,7 @@ def test_websheet_find_read_sync_draft_and_cancel():
             still = ed.win.isVisible()
             ed.win.done(0)
         finally:
-            app.Speaker, app.messagebox.askyesno = original
+            texteditor.Speaker, app.messagebox.askyesno = original
             window.close()
     assert synced and back, (synced, back)
     assert said[:2] == ["Tercero.", "Subparte"] and reading == 1, (said, reading)
@@ -16455,6 +16474,7 @@ def test_websheet_is_default_and_does_what_chromium_cannot():
     selección y vuelve con ella; Ctrl+Z, sin nada que deshacer en Chromium, lo deshace allí. «Contenido» va en la
     hoja de Qt y al salir de él vuelve la web. Apagarla se recuerda para la próxima vez."""
     import app
+    import texteditor
     with with_chromium():
         src = sigil_epub(TMP / "Sigil hoja web A4.epub")
         root, window = visible_window()
@@ -16464,7 +16484,7 @@ def test_websheet_is_default_and_does_what_chromium_cannot():
             k = window.book.candidates[2]
             window.tree.selection_set(str(k))
             ed = web_editor(window, k)
-            default = wait_for(lambda: ed.web_on and ed.web.loaded and ed.side_tabs.currentIndex() == app.WEB_TAB)
+            default = wait_for(lambda: ed.web_on and ed.web.loaded and ed.side_tabs.currentIndex() == texteditor.WEB_TAB)
             js(ed.web, "(function(){var b=Array.from(document.getElementById('lnc-sheet').children).findIndex("
                        "e=>e.textContent.startsWith('Tercero'));return lnc.select(b,0,7);})()")
             ed.web.loaded = False
@@ -17422,6 +17442,7 @@ def test_window_generates_pdf_from_menu():
     import time
 
     import app
+    import texteditor
     from PySide6.QtWidgets import QPushButton
 
     root, window = visible_window()
@@ -17445,7 +17466,7 @@ def test_window_generates_pdf_from_menu():
         dialog = root.dialogs()[-1]
         title = dialog.windowTitle()
         buttons = [b.text() for b in dialog.findChildren(QPushButton)]
-        more_actions = [a.text() for b in dialog.findChildren(app.QToolButton) if b.menu() for a in b.menu().actions()]
+        more_actions = [a.text() for b in dialog.findChildren(texteditor.QToolButton) if b.menu() for a in b.menu().actions()]
         pages = len(pymupdf.open(out))
         window.close()
     finally:
@@ -21821,6 +21842,7 @@ def test_epub_next_to_its_pdf_has_its_own_review():
     apartaba a .bak y al volver al PDF se perdía lo revisado. El de un EPUB lleva su extensión; uno de antes, sin
     ella, sigue valiendo si no hay un PDF del mismo nombre."""
     import app
+    import sidefiles
     import versions
     folder = TMP / "revision-propia"
     folder.mkdir()
@@ -21829,7 +21851,7 @@ def test_epub_next_to_its_pdf_has_its_own_review():
     epub.write_bytes(b"PK")
     assert app._review_path(pdf).name == "Libro.lnepub.json"
     assert app._review_path(epub).name == "Libro.epub.lnepub.json"
-    assert app._draft_path(epub).name == "Libro.epub.lnepub.borrador.json"
+    assert sidefiles.draft_path(epub).name == "Libro.epub.lnepub.borrador.json"
     alone = folder / "Solo.epub"
     alone.write_bytes(b"PK")
     (folder / "Solo.lnepub.json").write_text("{}", encoding="utf-8")
