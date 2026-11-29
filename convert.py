@@ -9,6 +9,7 @@ import functools
 import hashlib
 import html
 import io
+import logging
 import math
 import os
 import posixpath
@@ -27,6 +28,8 @@ from pathlib import Path
 import pymupdf
 from PIL import Image, ImageChops, ImageOps
 import registro
+
+logger = logging.getLogger(__name__)
 
 MAX_ZIP_ENTRY_BYTES = 300 * 1024 * 1024   # 300 MB límite por entrada de zip
 MAX_ZIP_TOTAL_BYTES = 1024 * 1024 * 1024  # 1 GB límite total descomprimido
@@ -4475,6 +4478,50 @@ def skipped(book, chapters, removed):
     return skip
 
 
+def _needed_chars(texts):
+    """Caracteres que debe conservar una fuente reducida: el texto de las páginas, sus mayúsculas y minúsculas
+    (CSS text-transform y versalitas), ASCII visible y la puntuación que usa el libro."""
+    chars = set("«»—–…¡¿“”‘’\u00a0") | {chr(c) for c in range(0x20, 0x7f)}
+    for text in texts:
+        chars.update(html.unescape(text))
+    return chars | {c for ch in list(chars) for c in ch.upper() + ch.lower()}
+
+
+def _subset_font(data, chars):
+    """Fuente reducida a los glifos de chars con fontTools (el pyftsubset de Google Fonts): guarda interletraje y
+    ligaduras (GPOS, GSUB y la tabla kern, la que leen Kindle y Adobe). Si falla, pierde un carácter o no pesa
+    menos, la entera: el EPUB sale igual, solo más grande."""
+    import io
+    import logging
+
+    logging.getLogger("fontTools").setLevel(logging.ERROR)  # «FFTM NOT subset» en cada libro llenaba el registro
+    try:
+        from fontTools import subset  # dentro: sin fontTools en el .exe, fuentes enteras en vez de sin EPUB
+        from fontTools.ttLib import TTFont
+
+        options = subset.Options()
+        options.layout_features, options.name_IDs, options.name_languages = ["*"], ["*"], ["*"]
+        options.legacy_kern, options.notdef_outline = True, True
+        font = TTFont(io.BytesIO(data))
+        cmap = font.getBestCmap() or {}
+        subsetter = subset.Subsetter(options)
+        subsetter.populate(unicodes=[ord(ch) for ch in chars])
+        subsetter.subset(font)
+        out = io.BytesIO()
+        font.save(out)
+        reduced = out.getvalue()
+        if len(reduced) >= len(data):
+            raise ValueError("el resultado no pesa menos")
+        kept = TTFont(io.BytesIO(reduced)).getBestCmap() or {}
+        lost = next((ch for ch in chars if ord(ch) in cmap and ord(ch) not in kept), None)
+        if lost:
+            raise ValueError(f"la fuente reducida pierde {lost!r}")
+        return reduced
+    except Exception as e:  # fuente propia rara: mejor entera que sin EPUB
+        logger.info("Fuente sin reducir (%s bytes): %s", len(data), e)
+        return data
+
+
 @registro.timed
 def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False, style="Clásico", contents=True,
                separator="Según el estilo", shrink=False, replacements=(), credits=False, gray=False,
@@ -4683,7 +4730,7 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
                 parts.append("</div>")
         # Los lectores con notas emergentes (Kobo, Kindle, Apple Books) ocultan el aside y lo muestran
         # al tocar la llamada; los demás lo dejan al final de la sección, con enlace de vuelta.
-        tag, kind = ("div", "") if epub2 else ("aside", ' epub:type="footnote"')
+        tag, kind = ("div", "") if epub2 else ("aside", ' epub:type="footnote" role="doc-footnote"')
         if endnotes:
             all_notes += [(k, text, name) for k, text in notes]
         else:
@@ -4843,7 +4890,7 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
     page_list = ('\n<nav epub:type="page-list" id="page-list" hidden="hidden"><ol>'
                  + "".join(f'<li><a href="{name}#pg{page}">{page}</a></li>' for name, page in pages)
                  + "</ol></nav>") if pages else ""
-    nav = _xhtml("Índice", f'<nav epub:type="toc" id="toc"><h1>Índice</h1><ol>\n{items}\n</ol></nav>\n{landmarks}'
+    nav = _xhtml("Índice", f'<nav epub:type="toc" role="doc-toc" id="toc"><h1>Índice</h1><ol>\n{items}\n</ol></nav>\n{landmarks}'
                  f"{page_list}", lang)
     contents_page = _xhtml("Contenido", f'<h1 class="toc" id="titulo">Contenido</h1>\n<ol class="toc">\n{shown}\n</ol>',
                            lang, epub2, ("frontmatter", "", ""))
@@ -4869,6 +4916,16 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
     notes_page = _xhtml("Notas", '<h1 id="titulo">Notas</h1>\n<ol class="notes">\n' + "\n".join(
         f'<li id="nota{k}"><p><a href="{where}#ref{k}"{back}>{note_mark(k)}</a> {text}</p></li>'
         for k, text, where in all_notes) + "\n</ol>", lang, epub2, ("backmatter", "endnotes", "doc-endnotes"))
+
+    # Solo se escriben estas páginas: sus caracteres (y los del índice y las notas) son los que necesita la fuente.
+    written = [cover, nav, *files.values()]
+    if contents:
+        written.append(contents_page)
+    written.extend(page for on, _, page in ((credits, "credits.xhtml", credits_page),
+                                            (synopsis, "sinopsis.xhtml", synopsis_page),
+                                            (logo_src, "logo.xhtml", logo_page), (endnotes, "notas.xhtml", notes_page))
+                   if on)
+    chars = _needed_chars(written)
 
     tmp = partial_path(out_path)
     try:
@@ -4908,8 +4965,12 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
                 done += 1
                 if progress:
                     progress(done, total)
+            reduced = {}  # una misma fuente puede servir de texto y de títulos: reducirla una sola vez
             for src, path in fonts.items():
-                z.write(path, f"OEBPS/{src}")
+                if path not in reduced:
+                    # la vista previa no se lleva a ningún lector: reducir eran ~0,3 s por fuente cada vez
+                    reduced[path] = path.read_bytes() if preview else _subset_font(path.read_bytes(), chars)
+                z.writestr(f"OEBPS/{src}", reduced[path])
         os.replace(tmp, out_path)
     except Exception:
         if os.path.exists(tmp):
@@ -5303,3 +5364,78 @@ def check_epub(path):
             if not PART_TITLE.match(title):
                 problems.append(f"Capítulo vacío: {title}")
     return problems
+
+
+@registro.timed
+def check_accessibility(path):
+    """Revisa la accesibilidad de un EPUB ya escrito: texto alternativo de las imágenes, idioma de cada página,
+    títulos que no saltan de nivel, role en las notas y el índice de EPUB 3, y los metadatos de accesibilidad
+    (schema:accessMode). Son avisos, no errores: el libro abre igual. Devuelve los avisos, en español, sin
+    repetir ninguno."""
+    warnings = []
+    seen = set()
+    epub_type = "{http://www.idpf.org/2007/ops}type"
+    xml_lang = "{http://www.w3.org/XML/1998/namespace}lang"
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        try:
+            container = ET.fromstring(decode_xml(z.read("META-INF/container.xml")))
+            opf_path = next(e.get("full-path") for e in container.iter() if e.tag.endswith("rootfile"))
+        except (KeyError, StopIteration, ET.ParseError):
+            opf_path = "OEBPS/content.opf"
+        base = posixpath.dirname(opf_path) + "/" if "/" in opf_path else ""
+        manifest, opf = {}, None
+        if opf_path in names:
+            try:
+                opf = ET.fromstring(decode_xml(z.read(opf_path)))
+            except ET.ParseError:
+                pass  # XML roto: lo dice check_epub
+        if opf is not None:
+            for item in opf.iter():
+                if item.tag.split("}")[-1] == "item":
+                    manifest[_zip_path(opf_path, item.get("href", ""))] = item.get("media-type", "")
+        epub3 = (opf.get("version") or "").strip().startswith("3") if opf is not None else False
+        targets = sorted({n for n in names if n.endswith((".xhtml", ".html", ".htm"))} |
+                         {href for href, kind in manifest.items()
+                          if kind == "application/xhtml+xml" and href in names})
+        for name in targets:
+            try:
+                tree = ET.fromstring(decode_xml(z.read(name)))
+            except ET.ParseError:
+                continue  # XML roto: lo dice check_epub
+            shown = name.removeprefix(base)
+            # Los enlaces de <nav epub:type="landmarks"> no son notas ni el índice: no llevan role
+            landmarks = set()
+            for nav in tree.iter():
+                tokens = (nav.get(epub_type) or nav.get("epub:type") or "").split()
+                if nav.tag.rsplit("}", 1)[-1] == "nav" and "landmarks" in tokens:
+                    landmarks.update(id(e) for e in nav.iter())
+
+            def add(message):
+                if message not in seen:  # un aviso por archivo y tipo, no por elemento
+                    seen.add(message)
+                    warnings.append(message)
+
+            last = 0  # nivel del título anterior en este archivo
+            for e in tree.iter():
+                if id(e) in landmarks:
+                    continue
+                tag = e.tag.rsplit("}", 1)[-1]
+                if tag == "html" and not (e.get("lang") or e.get(xml_lang)):
+                    add(f"{shown}: sin idioma (lang)")
+                elif tag == "img" and e.get("alt") is None:  # alt="" sí vale: es decorativa
+                    add(f"{shown}: imagen sin texto alternativo ({e.get('src', '')})")
+                elif re.fullmatch(r"h[1-6]", tag):
+                    level = int(tag[1])
+                    if last and level > last + 1:
+                        add(f"{shown}: el título salta de h{last} a h{level}")
+                    last = level
+                if epub3:  # epub:type es una lista: «bodymatter chapter», «footnote rearnote»
+                    for etype in (e.get(epub_type) or e.get("epub:type") or "").split():
+                        if (etype in ("noteref", "footnote", "endnote", "endnotes", "backlink", "toc")
+                                and not e.get("role")):
+                            add(f'{shown}: epub:type="{etype}" sin role (los lectores de pantalla usan role)')
+        if epub3 and not any((e.get("property") or "").strip() == "schema:accessMode" for e in opf.iter()):
+            if "Faltan los metadatos de accesibilidad (schema:accessMode)" not in seen:
+                warnings.append("Faltan los metadatos de accesibilidad (schema:accessMode)")
+    return warnings

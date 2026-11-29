@@ -50,6 +50,7 @@ import editor
 import grammar
 import illustrations
 import options
+import palette
 import qtk
 import registro
 import report
@@ -170,8 +171,9 @@ SHORTCUT_GROUPS = [
         ("F11", "Modo concentración"), ("Ctrl+Intro", "Revisado y al capítulo siguiente sin revisar"),
         ("Ctrl+RePág / Ctrl+AvPág", "Capítulo anterior o siguiente")]),
     ("General", [
-        ("Ctrl+O", "Abrir PDF o EPUB"), ("Ctrl+Z", "Deshacer"), ("Ctrl+Y", "Rehacer (en el editor)"),
-        ("Ctrl+F", "Buscar en el libro"), ("Ctrl+,", "Opciones"), ("F1", "Atajos de teclado")]),
+        ("Ctrl+Mayús+P", "Paleta de comandos"), ("Ctrl+O", "Abrir PDF o EPUB"), ("Ctrl+Z", "Deshacer"),
+        ("Ctrl+Y", "Rehacer (en el editor)"), ("Ctrl+F", "Buscar en el libro"), ("Ctrl+,", "Opciones"),
+        ("F1", "Atajos de teclado")]),
 ]
 SHORTCUTS = ("Clic en Tipo, o teclas C (capítulo), S (subtítulo), X (separador), Q (quitar), I (ilustración),"
              " D/G (doble: dividir o girar)\nDoble clic o F2: editar título · E: editar texto · R: revisado"
@@ -1626,6 +1628,7 @@ class App:
         tools.addAction("Volumen recopilatorio…", self.omnibus)
         tools.addAction("Vigilar una carpeta…", self.watch_folder)
         tools.addSeparator()
+        tools.addAction("Paleta de comandos…\tCtrl+Mayús+P", self.open_palette)
         self.options_action = tools.addAction("Opciones…\tCtrl+,", lambda: self.open_options())
         tools.addAction("Atajos de teclado…\tF1", self.show_shortcuts)
         tools.addAction("Registro de la aplicación", self.open_log)
@@ -1644,6 +1647,7 @@ class App:
         QShortcut(QKeySequence("Ctrl+O"), root, self.open_pdf)
         QShortcut(QKeySequence("Ctrl+F"), root, self.find)
         QShortcut(QKeySequence("Ctrl+G"), root, self.goto_chapter)
+        QShortcut(QKeySequence("Ctrl+Shift+P"), root, self.open_palette)
         QShortcut(QKeySequence("Ctrl+,"), root, lambda: self.open_options())
         QShortcut(QKeySequence("F1"), root, self.show_shortcuts)
         # En toda la ventana: tras «Editar texto…» o «Todos» el foco se queda en el botón, no en la lista.
@@ -1911,6 +1915,7 @@ class App:
         link_btn = _button("¿Muchos tomos? Convertir una carpeta entera", self.convert_folder, "link")
         link_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         open_btn = _button("Abrir PDF o EPUB…", self.open_pdf, "primary")
+        open_btn.setToolTip("Abrir un PDF o EPUB (Ctrl+O)")
         # Separador con líneas finas a ambos lados de «o» para que no parezca una letra suelta
         or_row = QWidget()
         or_row.setFixedWidth(max(open_btn.sizeHint().width() * 2, 240))
@@ -2123,6 +2128,9 @@ class App:
             win = getattr(self, name, None)
             if win and shiboken6.isValid(win) and hasattr(win, "recolor"):
                 win.recolor(self.dark)
+        pal = getattr(self.root, "_palette_window", None)
+        if pal and shiboken6.isValid(pal) and hasattr(pal, "recolor"):
+            pal.recolor(self.dark)
         if self.book is None:  # las tarjetas de recientes llevan colores del tema
             self.fill_recent()
         self.data_btn.setIcon(_fold_icon(self.dark, not self.data_panel.isHidden()))
@@ -2217,6 +2225,7 @@ class App:
         Convertir ya están en el centro). Las opciones del EPUB, Generar, Calidad, Buscar y Recientes llegan con el
         libro; la barra de progreso y Cancelar solo salen mientras hay un trabajo en curso."""
         has, busy = self.book is not None, self.done is not None
+        self.root.setProperty("has_book", has)
         for widget in (self.open_btn, self.batch_btn, self.options_row, self.quality_btn, self.recent_btn, self.find_btn):
             widget.setVisible(has)
         # «Opciones…» siempre en el mismo sitio, con libro o sin él: desaparecía al abrir uno y en su sitio salía «Buscar»
@@ -3594,6 +3603,21 @@ class App:
             found.setReadOnly(True)
             found.setMinimumSize(560, 120)
             column.addWidget(found)
+        # Accesibilidad aparte: el libro abre igual, son avisos para lectores de pantalla (alt, lang, role)
+        try:
+            access = convert.check_accessibility(out) if is_file and not is_pdf else []
+        except (zipfile.BadZipFile, OSError):
+            access = []  # lo que no es un zip ya lo dice check_epub en «problems»
+        if access:
+            listing = QPlainTextEdit("\n".join(access))
+            listing.setReadOnly(True)
+            listing.setMinimumSize(560, 100)
+            listing.hide()
+            show = _button("Ver", lambda: (listing.setVisible(listing.isHidden()),
+                                           show.setText("Ocultar" if listing.isVisible() else "Ver")))
+            column.addLayout(_row(_label(f"Accesibilidad: {len(access)} aviso{'s' if len(access) > 1 else ''} "
+                                         "para lectores de pantalla", "muted"), 1, show))
+            column.addWidget(listing)
         left, right = [], []
         if is_file:
             right.append(_button("Abrir PDF" if is_pdf else "Abrir EPUB", lambda: self.open_external(out, win),
@@ -6677,6 +6701,10 @@ class App:
         """Versiones del libro, como los commits de git: guardar, comparar (con lo de ahora, o dos entre sí),
         restaurar, renombrar y borrar."""
         versions.show(self)
+
+    def open_palette(self):
+        """Paleta de comandos (Ctrl+Mayús+P): busca y ejecuta cualquier comando de menús y botones."""
+        return palette.show(self)
 
     def search_book(self):
         term = self.find_entry.text().strip()

@@ -1,4 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_submodules
 
 
 a = Analysis(
@@ -6,7 +7,8 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('fonts', 'fonts'), ('dict', 'dict'), ('tessdata', 'tessdata'), ('icon.ico', '.')],
-    hiddenimports=[],
+    # fontTools carga cada tabla (glyf, cmap, GPOS…) por nombre: sin esto el .exe incrustaba las fuentes enteras
+    hiddenimports=collect_submodules('fontTools.ttLib.tables') + ['fontTools.subset'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

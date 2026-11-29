@@ -1,5 +1,6 @@
 """Pruebas de convert.py con PDFs sintéticos. Ejecutar: python test_convert.py"""
 import html
+import io
 import json
 import os
 import re
@@ -3632,6 +3633,85 @@ def test_epub_heading_font_separator_and_game_box():
     convert.write_epub(book, chapters, out, heading_font=str(own))
     assert "OEBPS/fonts/titulos.ttf" in zipfile.ZipFile(out).namelist()
     assert not convert.check_epub(out), convert.check_epub(out)
+
+
+def test_write_epub_reduces_embedded_fonts():
+    """Las fuentes del EPUB se incrustan reducidas: pesan menos y conservan el cmap de los caracteres que aparecen
+    en el texto, el índice, el título y las notas (incluidas mayúsculas, minúsculas y la puntuación del libro)."""
+    text = 'Árbol niño «cita» — fin… ¡¿“”‘’ Última'
+    book = convert.Book(text, text, b"", [convert.Block(0, 1, "Árbol niño «cita»"),
+                                         convert.Block(1, 1, f'<p>{text} <span class="nota">Nota «final»…</span></p>')],
+                        [0])
+    out = TMP / "fuentes-reducidas.epub"
+    convert.write_epub(book, [(0, text)], out, font="Liberation Serif", heading_font="Eagle Lake",
+                       credits=True, synopsis=True, endnotes=True)
+    with zipfile.ZipFile(out) as z:
+        names, pages = z.namelist(), "".join(z.read(n).decode() for n in z.namelist() if n.endswith(".xhtml"))
+        assert 'Nota «final»…' in pages and "OEBPS/notas.xhtml" in names, pages  # la nota se escribe
+        for path in ("OEBPS/fonts/liberation-400-normal.ttf", "OEBPS/fonts/liberation-400-italic.ttf",
+                     "OEBPS/fonts/eaglelake.ttf"):
+            original = (convert.FONT_DIR / path.rsplit("/", 1)[1]).read_bytes()
+            reduced = z.read(path)
+            assert len(reduced) < len(original), (path, len(original), len(reduced))
+            before, after = pymupdf.Font(fontbuffer=original), pymupdf.Font(fontbuffer=reduced)
+            for ch in text + '«»—–…¡¿“”‘’ ':
+                if before.has_glyph(ord(ch)):
+                    assert after.has_glyph(ord(ch)), (path, ch)
+        # interletraje y ligaduras siguen: GPOS/GSUB y la tabla kern que leen Kindle y Adobe
+        from fontTools.ttLib import TTFont
+        tables = TTFont(io.BytesIO(z.read("OEBPS/fonts/liberation-400-normal.ttf"))).keys()
+        assert {"GPOS", "GSUB", "kern", "cmap"} <= set(tables), sorted(tables)
+    assert not convert.check_epub(out), convert.check_epub(out)
+
+
+def test_subset_font_keeps_rendered_pixels():
+    """Reducir la fuente no cambia un píxel del texto dibujado, en redonda ni en cursiva."""
+    text = 'Árbol niño «cita» — fin… ¡¿“”‘’'
+    chars = convert._needed_chars([text])
+
+    def render(data):
+        doc = pymupdf.open()
+        page = doc.new_page(width=300, height=100)
+        page.insert_font(fontname="F0", fontbuffer=data)
+        page.insert_text((10, 50), text, fontsize=20, fontname="F0")
+        pix = page.get_pixmap(dpi=100, colorspace=pymupdf.csRGB, alpha=False)
+        samples = pix.samples
+        doc.close()
+        return samples
+
+    for name in ("liberation-400-normal.ttf", "liberation-400-italic.ttf"):
+        original = (convert.FONT_DIR / name).read_bytes()
+        reduced = convert._subset_font(original, chars)
+        assert len(reduced) < len(original), name
+        assert render(reduced) == render(original), name
+
+
+def test_broken_subset_keeps_original_font():
+    """Una fuente propia que fontTools no sabe reducir (rota) se escribe entera y se registra por qué: el EPUB se
+    abre igual, solo ocupa un poco más."""
+    import logging
+
+    broken = TMP / "rota.ttf"
+    broken.write_bytes((convert.FONT_DIR / "literata-400-normal.ttf").read_bytes()[:4000])  # cortada a medias
+    records = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    handler, logger = Capture(), convert.logger
+    handler.setLevel(logging.INFO)
+    logger.addHandler(handler)
+    level = logger.level
+    logger.setLevel(logging.INFO)
+    try:
+        out = TMP / "fuente-rota.epub"
+        convert.write_epub(sectioned_book(), [(0, "Cap 1"), (6, "Cap 2")], out, font=str(broken))
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+    assert zipfile.ZipFile(out).read("OEBPS/fonts/propia.ttf") == broken.read_bytes()
+    assert any("Fuente sin reducir" in r.getMessage() for r in records), records
 
 
 def test_epub_accessibility_metadata_and_alt_text():
@@ -11303,7 +11383,8 @@ def test_footnotes_become_popup_notes():
         assert convert.check_epub(path) == [], (path, convert.check_epub(path))
     first, second = epub_file(out, "OEBPS/sec001.xhtml"), epub_file(out, "OEBPS/sec002.xhtml")
     assert 'Hola<a class="nref" epub:type="noteref" role="doc-noteref" href="#nota1" id="ref1">1</a>. Fin.' in first, first
-    assert ('<aside epub:type="footnote" class="nota" id="nota1"><p><a href="#ref1">1</a>. Nota <i>uno</i>.</p>'
+    assert ('<aside epub:type="footnote" role="doc-footnote" class="nota" id="nota1"><p><a href="#ref1">1</a>. '
+            'Nota <i>uno</i>.</p>'
             '</aside>') in first, first
     assert 'href="#nota2"' in second and 'id="nota2"' in second, second  # numeración seguida en el libro
     epub2 = epub_file(old, "OEBPS/sec001.xhtml")
@@ -11382,6 +11463,102 @@ def test_check_epub_finds_wrong_image_type_local_anchor_and_mimetype():
     assert "img/b00002.jpg no es una imagen JPEG, aunque así se declara" in problems, problems
     assert "sec001.xhtml: enlace roto a #nada" in problems, problems
     assert any(p.startswith("El archivo mimetype no va el primero") for p in problems), problems
+
+
+def accessibility_epub(path, version, body, lang="", metadata=""):
+    """EPUB mínimo de un solo XHTML para las pruebas de check_accessibility."""
+    lang_attr = f' lang="{lang}" xml:lang="{lang}"' if lang else ""
+    page = ('<?xml version="1.0" encoding="utf-8"?>\n'
+            f'<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"{lang_attr}>'
+            f'<head><title>Libro</title></head><body>{body}</body></html>')
+    opf = ('<?xml version="1.0" encoding="utf-8"?>\n'
+           f'<package xmlns="http://www.idpf.org/2007/opf" version="{version}" unique-identifier="id">\n'
+           '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+           '<dc:identifier id="id">x</dc:identifier><dc:title>Libro</dc:title><dc:language>es</dc:language>'
+           f'{metadata}</metadata>\n'
+           '<manifest><item id="sec" href="sec001.xhtml" media-type="application/xhtml+xml"/></manifest>\n'
+           '<spine><itemref idref="sec"/></spine></package>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:'
+                   'tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type='
+                   '"application/oebps-package+xml"/></rootfiles></container>')
+        z.writestr("OEBPS/content.opf", opf)
+        z.writestr("OEBPS/sec001.xhtml", page)
+
+
+def test_check_accessibility_reports_problems():
+    """Los cinco avisos de accesibilidad de un EPUB 3: sin idioma, un título que salta de h1 a h3, una imagen sin
+    alt, notas e índice sin role (uno por archivo y tipo, no por elemento) y sin schema:accessMode."""
+    out = TMP / "accesibilidad-avisos.epub"
+    accessibility_epub(out, "3.0", '<h1>Cap 1</h1><h3>Sub</h3><img src="img/foto.jpg"/>'
+                        '<p><a epub:type="noteref" href="#n1">1</a> y <a epub:type="noteref" href="#n2">2</a></p>'
+                        '<aside epub:type="footnote" id="n1">Nota</aside>')
+    assert convert.check_accessibility(out) == [
+        "sec001.xhtml: sin idioma (lang)",
+        "sec001.xhtml: el título salta de h1 a h3",
+        "sec001.xhtml: imagen sin texto alternativo (img/foto.jpg)",
+        'sec001.xhtml: epub:type="noteref" sin role (los lectores de pantalla usan role)',
+        'sec001.xhtml: epub:type="footnote" sin role (los lectores de pantalla usan role)',
+        "Faltan los metadatos de accesibilidad (schema:accessMode)"], convert.check_accessibility(out)
+
+
+def test_check_accessibility_accepts_correct_epub():
+    """Un EPUB 3 correcto no da avisos: idioma, alt (aunque sea vacío, decorativo), h1 seguido de h2, role en las
+    notas y schema:accessMode."""
+    out = TMP / "accesibilidad-correcta.epub"
+    accessibility_epub(out, "3.0", '<h1>Cap 1</h1><h2>Sub</h2><img src="img/foto.jpg" alt=""/>'
+                        '<p><a epub:type="noteref" role="doc-noteref" href="#n1">1</a></p>'
+                        '<aside epub:type="footnote" role="doc-footnote" id="n1">Nota</aside>',
+                        lang="es", metadata='<meta property="schema:accessMode">textual</meta>')
+    assert convert.check_accessibility(out) == []
+
+
+def test_check_accessibility_reads_epub_type_as_tokens():
+    """epub:type puede ser una lista («footnote rearnote»): se compara por tokens y el aviso nombra el token."""
+    out = TMP / "accesibilidad-tokens.epub"
+    accessibility_epub(out, "3.0", '<h1>Cap 1</h1><h2>Sub</h2>'
+                        '<aside epub:type="footnote rearnote" id="n1">Nota</aside>',
+                        lang="es", metadata='<meta property="schema:accessMode">textual</meta>')
+    assert convert.check_accessibility(out) == [
+        'sec001.xhtml: epub:type="footnote" sin role (los lectores de pantalla usan role)']
+
+
+def test_check_accessibility_accepts_generated_epub_and_epub2():
+    """El EPUB 3 y el EPUB 2 que escribe la app, con ilustración y nota, no dan avisos: alt, idioma, títulos en
+    orden, role en las notas y el índice, y los metadatos de accesibilidad del EPUB 3."""
+    doc = pymupdf.open()
+    cw = 11 * 0.6
+    x = 92 + len("Primera linea del capitulo con su nota") * cw
+    add_page(doc, 1, [
+        (72, 100, "Capitulo 1: Inicio", 20, "helv"),
+        (92, 140, line("Primera linea del capitulo con su nota", 57), 11, "cour"),
+        (x, 137, "1", 7, "cour"),
+        (x + 7 * 0.6, 140, ". Fin.", 11, "cour"),
+        (72, 720, "1 Una nota al pie.", 9, "cour"),
+    ])
+    body = [(92, 150, line("Texto encima de la ilustracion", 57), 11, "cour"),
+            (72, 164, line("que sigue en la segunda linea", 60), 11, "cour"),
+            (72, 178, "fin.", 11, "cour")]
+    page = add_page(doc, 2, body)
+    art = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 85), False)
+    art.clear_with(120)
+    page.insert_image(page.rect, pixmap=art, keep_proportion=False, overlay=False)
+    path = TMP / "accesibilidad.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    chapters = [(k, convert._plain(book.blocks[k])) for k in book.candidates]
+    for epub2 in (False, True):
+        out = TMP / ("accesibilidad-3.epub" if not epub2 else "accesibilidad-2.epub")
+        convert.write_epub(book, chapters, out, epub2=epub2)
+        text = epub_text(out)
+        assert '<img src="img/' in text and 'id="ref1"' in text, (epub2, text)  # ilustración y nota de verdad
+        assert convert.check_epub(out) == [], (epub2, convert.check_epub(out))
+        assert convert.check_accessibility(out) == [], (epub2, convert.check_accessibility(out))
+    final = TMP / "accesibilidad-3-notas-finales.epub"
+    convert.write_epub(book, chapters, final, endnotes=True)
+    assert "OEBPS/notas.xhtml" in zipfile.ZipFile(final).namelist(), zipfile.ZipFile(final).namelist()
+    assert convert.check_accessibility(final) == [], convert.check_accessibility(final)
 
 
 def test_window_fix_case_and_undo_it_at_once():
@@ -17530,6 +17707,26 @@ def test_window_find_bar_and_result_dialog():
         buttons, more_actions)
 
 
+def test_window_result_dialog_shows_accessibility_warnings():
+    """«EPUB listo» cuenta los avisos de accesibilidad aparte (el libro abre igual) y «Ver» despliega la lista."""
+    from PySide6.QtWidgets import QLabel, QPlainTextEdit, QPushButton
+
+    out = TMP / "resultado-accesible.epub"
+    accessibility_epub(out, "3.0", '<h1>Cap 1</h1><img src="img/foto.jpg"/>')
+    root, window = visible_window()
+    window.result_dialog(str(out))
+    dialog = window.result_window
+    listing = next(w for w in dialog.findChildren(QPlainTextEdit))
+    hidden_before = listing.isHidden()
+    next(b for b in dialog.findChildren(QPushButton) if b.text() == "Ver").click()
+    labels = [w.text() for w in dialog.findChildren(QLabel)]
+    shown, text = listing.isVisible(), listing.toPlainText()
+    window.close()
+    assert dialog.windowTitle() == "EPUB listo", dialog.windowTitle()
+    assert any(t.startswith("Accesibilidad: 3 avisos") for t in labels), labels
+    assert hidden_before and shown and "imagen sin texto alternativo" in text, text
+
+
 def test_window_result_dialog_phone_and_calibre():
     """«Enviar al móvil» siempre; «Añadir a Calibre» solo si Calibre está instalado, y lo abre con el EPUB."""
     import app
@@ -21938,6 +22135,352 @@ def test_epub_view_does_not_run_the_book_scripts():
         got = js(view, "JSON.stringify([window.__ran || null, window.__h || null, 1 + 1])")
         view.close()
     assert got == "[null,null,2]", got
+
+
+def test_palette_finds_spelling_without_accent_and_route():
+    """Paleta de comandos: con un libro abierto descubre «Ortografía» en Herramientas, la búsqueda «ortografia»
+    (sin tilde) la coloca primera, sin duplicados ni botones ✕, y figura en Herramientas y en SHORTCUT_GROUPS."""
+    import app
+    import palette
+
+    root, window = visible_window()
+    try:
+        window.pdf = make_novel()
+        window.show_book(convert.analyze(window.pdf))
+        root.update()
+        cmds = palette.commands(window)
+        paths = [c.path for c in cmds]
+        spelling = next((c for c in cmds if c.name == "Ortografía"), None)
+        hits = palette.filter_commands(cmds, "ortografia")
+        menu_texts = [a.text() for a in window.tools_btn.menu().actions() if a.text()]
+        general = dict(app.SHORTCUT_GROUPS)["General"]
+        dlg = window.open_palette()
+        root.update()
+        size = (dlg.width(), dlg.height())
+        # También se pinta en tema oscuro sin fallos
+        window.theme_var.set("Oscuro")
+        window.apply_theme()
+        root.update()
+        dlg.close()
+    finally:
+        window.close()
+    assert len(paths) == len(set(paths)), "hay rutas duplicadas en la paleta"
+    assert not any(c.name == "✕" or not c.name for c in cmds), cmds
+    assert spelling is not None and spelling.enabled and spelling.path == "Herramientas › Ortografía", spelling
+    assert hits and hits[0].path == "Herramientas › Ortografía", hits[:3]
+    assert "Paleta de comandos…\tCtrl+Mayús+P" in menu_texts, menu_texts
+    assert ("Ctrl+Mayús+P", "Paleta de comandos") in general, general
+    assert size[0] <= 1366 and size[1] <= 768, size
+
+
+def test_palette_disables_book_commands_without_book():
+    """Sin libro abierto, «Ortografía» aparece deshabilitado con «Abre un libro primero» y pulsar Intro no lo
+    ejecuta."""
+    import palette
+
+    root, window = visible_window()
+    called = []
+    window.spelling = lambda: called.append(True)
+    try:
+        cmds = palette.commands(window)
+        spelling = next((c for c in cmds if c.name == "Ortografía"), None)
+        dlg = window.open_palette()
+        opening = dlg.parts["list"].item(0).data(palette.COMMAND_ROLE)  # sin buscar: primero lo que se puede hacer
+        dlg.parts["entry"].setText("ortografia")
+        root.update()
+        first = dlg.parts["list"].item(0).data(palette.COMMAND_ROLE)
+        dlg.parts["entry"].returnPressed.emit()
+        root.update()
+        still_open = dlg.isVisible()
+        dlg.close()
+    finally:
+        window.close()
+    assert spelling is not None and not spelling.enabled and spelling.reason == "Abre un libro primero", spelling
+    assert first is not None and first.name == "Ortografía" and not first.enabled, first
+    assert not called and still_open, (called, still_open)
+    assert opening is not None and opening.enabled, opening
+
+
+def test_palette_runs_options_dialog():
+    """Ejecutar «Opciones» desde la paleta cierra la paleta y abre el diálogo de Opciones."""
+    import shiboken6
+
+    root, window = visible_window()
+    try:
+        dlg = window.open_palette()
+        dlg.parts["entry"].setText("opciones")
+        root.update()
+        dlg.parts["entry"].returnPressed.emit()
+        root.update()
+        palette_closed = not (shiboken6.isValid(dlg) and dlg.isVisible())
+        opts = getattr(window, "options_window", None)
+        opts_win = getattr(opts, "win", None)
+        opts_open = opts_win is not None and shiboken6.isValid(opts_win) and opts_win.isVisible()
+        if opts_open:
+            opts_win.close()
+    finally:
+        window.close()
+    assert palette_closed and opts_open, (palette_closed, opts_open)
+
+
+def test_palette_in_text_editor_italicizes_selection():
+    """En el editor, Ctrl+Mayús+P abre la paleta (con comandos de todas las pestañas de la cinta), encuentra
+    «Cursiva» y ejecutarla con texto seleccionado lo pone en cursiva."""
+    import editor as ed_mod
+    import palette
+    from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
+
+    root, window = visible_window()
+    try:
+        window.pdf = make_novel()
+        window.show_book(convert.analyze(window.pdf))
+        window.tree.selection_set("1")
+        ed = window.edit_text()
+        root.update()
+        cmds = palette.commands(ed)
+        paths = {c.path for c in cmds}
+        italic_cmd = next((c for c in cmds if c.name == "Cursiva"), None)
+        # Selecciona una palabra en la hoja Qt con el foco en ella y dispara Ctrl+Mayús+P
+        ed.sheet.goto_source(2)
+        cursor = ed.sheet.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfWord, QTextCursor.MoveMode.KeepAnchor)
+        selected_word = cursor.selectedText()
+        ed.sheet.setTextCursor(cursor)
+        ed.sheet.setFocus()
+        sc = next((s for s in ed.win.findChildren(QShortcut)
+                   if s.key() == QKeySequence("Ctrl+Shift+P")), None)
+        assert sc is not None, "falta el atajo Ctrl+Mayús+P en el editor"
+        sc.activated.emit()
+        root.update()
+        dlg = getattr(ed.win, "_palette_window", None)
+        assert dlg is not None and dlg.isVisible(), "la paleta no se abrió desde el editor"
+        dlg.parts["entry"].setText("cursiva")
+        root.update()
+        dlg.parts["entry"].returnPressed.emit()
+        root.update()
+        dumped = ed_mod.dump(ed.sheet.document())
+        ed.save()
+    finally:
+        window.close()
+    assert italic_cmd is not None and italic_cmd.path == "Inicio › Cursiva" and italic_cmd.shortcut == "Ctrl+K", italic_cmd
+    # Pestañas no visibles de la cinta también están presentes
+    assert "Insertar › Tabla" in paths and "Revisar › Estadísticas" in paths and "Vista › Navegación" in paths, paths
+    assert selected_word and f"<i>{selected_word}</i>" in dumped, (selected_word, dumped)
+
+
+def test_palette_recent_commands_come_first_on_empty_query():
+    """Con búsqueda vacía salen primero los últimos comandos usados (hasta 8, guardados en palette_recent)."""
+    import palette
+    import sidefiles
+
+    settings = TMP / f"palette-recent-{time_ns()}.json"
+    root, window = visible_window(settings)
+    try:
+        # Ejecuta «Atajos de teclado» y luego «Opciones» desde la paleta
+        for query in ("atajos de teclado", "opciones"):
+            dlg = window.open_palette()
+            dlg.parts["entry"].setText(query)
+            root.update()
+            dlg.parts["entry"].returnPressed.emit()
+            root.update()
+            for child in root.dialogs():
+                child.close()
+        saved = json.loads(sidefiles.SETTINGS.read_text(encoding="utf-8")).get(palette.RECENT_KEY)
+        # Al volver a abrir con búsqueda vacía, los recientes salen arriba en orden de uso más reciente
+        dlg = window.open_palette()
+        root.update()
+        top_two = [dlg.parts["list"].item(i).data(palette.COMMAND_ROLE).path for i in range(2)]
+        dlg.close()
+        # Tope de 8 recientes
+        for i in range(12):
+            palette.record_recent(f"Ruta › Comando {i}")
+        capped = palette.load_recent()
+    finally:
+        window.close()
+    assert saved == ["Herramientas › Opciones", "Herramientas › Atajos de teclado"], saved
+    assert top_two == ["Herramientas › Opciones", "Herramientas › Atajos de teclado"], top_two
+    assert len(capped) == 8 and capped[0] == "Ruta › Comando 11", capped
+
+
+def test_saved_searches_save_reload_and_palette():
+    """Búsquedas guardadas: sin ninguna muestra «(ninguna)» atenuado; guardar pide nombre proponiendo lo buscado,
+    reemplaza si el nombre ya existe, persiste en settings['saved_searches'], recargar restaura los cinco campos y
+    salta al resultado, y la paleta descubre «Guardar esta búsqueda»."""
+    import app
+    import palette
+    import qtk
+    import sidefiles
+
+    settings = TMP / f"saved-searches-{time_ns()}.json"
+    real_ask = qtk.ask_line
+    proposed = []
+    root, window = visible_window(settings)
+    try:
+        editor_book(window, chapters=2)
+        window.tree.selection_set("0")
+        ed = app.TextEditor(window, "0", *window.section_bounds(0))
+        try:
+            ed.show_find_bar(True)
+            root.update()
+            empty_actions = [(a.text(), a.isEnabled()) for a in ed.saved_menu.actions() if not a.isSeparator()]
+            # Regex inválida deshabilita «Guardar esta búsqueda…»
+            ed.regex_box.setChecked(True)
+            ed.find_entry.setText("(Uno")
+            bad_enabled = ed.save_search_action.isEnabled()
+            # Válida con las cinco opciones activas: habilita guardar y aparece en la paleta
+            ed.find_entry.setText(r"(Uno)")
+            ed.replace_entry.setText(r"[\1]")
+            ed.whole_box.setChecked(True)
+            ed.case_box.setChecked(True)
+            root.update()
+            good_enabled = ed.save_search_action.isEnabled()
+            cmds = palette.commands(ed)
+            hits = palette.filter_commands(cmds, "guardar esta busqueda")
+            palette_cmd = hits[0] if hits else None
+
+            def fake_ask(parent, title, label, text):
+                proposed.append(text)
+                return "Marcar uno"
+
+            qtk.ask_line = fake_ask
+            ed.save_current_search()
+            # Guardar con el mismo nombre reemplaza sin duplicar
+            ed.replace_entry.setText(r"«\1»")
+            ed.save_current_search()
+            ed.win.done(0)
+        finally:
+            qtk.ask_line = real_ask
+        stored_disk = json.loads(sidefiles.SETTINGS.read_text(encoding="utf-8")).get("saved_searches")
+        # Cerrar y reabrir el editor (y una ventana nueva leyendo el mismo archivo de ajustes)
+        window.close()
+        root, window = visible_window(settings)
+        editor_book(window, chapters=2)
+        window.tree.selection_set("0")
+        ed2 = app.TextEditor(window, "0", *window.section_bounds(0))
+        try:
+            ed2.show_find_bar(True)
+            ed2.find_entry.setText("otro")
+            ed2.replace_entry.setText("nada")
+            ed2.whole_box.setChecked(False)
+            ed2.case_box.setChecked(False)
+            ed2.regex_box.setChecked(False)
+            ed2.fill_saved_searches()
+            saved_act = next(a for a in ed2.saved_menu.actions() if a.text() == "Marcar uno")
+            saved_act.trigger()
+            root.update()
+            restored = (ed2.find_entry.text(), ed2.replace_entry.text(), ed2.whole_box.isChecked(),
+                        ed2.case_box.isChecked(), ed2.regex_box.isChecked())
+            selected = ed2.sheet.textCursor().selectedText()
+            ed2.win.done(0)
+        finally:
+            pass
+    finally:
+        qtk.ask_line = real_ask
+        window.close()
+
+    assert empty_actions[0] == ("(ninguna)", False), empty_actions
+    assert ("Guardar esta búsqueda…", False) in empty_actions, empty_actions
+    assert bad_enabled is False and good_enabled is True, (bad_enabled, good_enabled)
+    assert palette_cmd is not None and palette_cmd.name == "Guardar esta búsqueda" and palette_cmd.enabled, palette_cmd
+    assert palette_cmd.path == "Guardadas › Guardar esta búsqueda", palette_cmd
+    assert proposed == [r"(Uno)", r"(Uno)"], proposed
+    assert stored_disk == [{"name": "Marcar uno", "find": r"(Uno)", "replace": r"«\1»",
+                            "whole": True, "case": True, "regex": True}], stored_disk
+    assert restored == (r"(Uno)", r"«\1»", True, True, True), restored
+    assert selected == "Uno", selected
+
+
+def test_saved_searches_apply_batch_undo_and_delete():
+    """«Aplicar o borrar guardadas…»: aplica varias búsquedas en orden a todos los capítulos informando en la barra de
+    estado sin mensaje modal; deshacer revierte (en un paso por capítulo y de golpe en «Todo el libro»); borrar quita
+    de settings."""
+    import app
+    import sidefiles
+    from PySide6.QtCore import Qt
+
+    settings = TMP / f"saved-batch-{time_ns()}.json"
+    root, window = visible_window(settings)
+    try:
+        editor_book(window, chapters=2)
+        window.settings["saved_searches"] = [
+            {"name": "Cambiar uno", "find": "Uno", "replace": "Primero", "whole": True, "case": True, "regex": False},
+            {"name": "Cambiar dos", "find": r"Dos del (\d+)", "replace": r"Segundo #\1",
+             "whole": False, "case": False, "regex": True},
+        ]
+        window.save_settings()
+        window.tree.selection_set("0")
+        ed = app.TextEditor(window, "0", *window.section_bounds(0))
+        try:
+            b1, b2 = window.section_bounds(0), window.section_bounds(3)
+            dlg = ed.manage_saved_searches()
+            root.update()
+            listing = dlg.parts["list"]
+            row_texts = [listing.item(i).text() for i in range(listing.count())]
+            initially_disabled = not dlg.parts["apply"].isEnabled() and not dlg.parts["delete"].isEnabled()
+            for i in range(listing.count()):
+                listing.item(i).setCheckState(Qt.CheckState.Checked)
+            root.update()
+            dlg.parts["apply"].click()
+            root.update()
+            note = ed.note.text()
+            ch1_after = ed.pages[b1]["doc"].toPlainText()
+            ch2_after = ed.pages[b2]["doc"].toPlainText()
+
+            # Deshacer por capítulo (modo por defecto): un solo Ctrl+Z por capítulo revierte ambos reemplazos
+            ed.open_section(*b1)
+            ed.do("undo")
+            ch1_undone = ed.pages[b1]["doc"].toPlainText()
+            ed.open_section(*b2)
+            ed.do("undo")
+            ch2_undone = ed.pages[b2]["doc"].toPlainText()
+
+            # Modo «Todo el libro»: un solo deshacer revierte ambos capítulos de una vez
+            window.settings["editor_undo"] = app.UNDO_SCOPES[1]
+            ed.open_section(*b1)
+            ed.apply_saved_searches(ed.saved_searches())
+            both_again = ("Primero" in ed.pages[b1]["doc"].toPlainText()
+                          and "Segundo #2" in ed.pages[b2]["doc"].toPlainText())
+            ed.do("undo")
+            whole_undone = ("Uno del 1." in ed.pages[b1]["doc"].toPlainText()
+                            and "Dos del 2." in ed.pages[b2]["doc"].toPlainText())
+            ed.do("redo")
+            whole_redone = ("Primero del 1." in ed.pages[b1]["doc"].toPlainText()
+                            and "Segundo #2." in ed.pages[b2]["doc"].toPlainText())
+
+            # Borrar desde el diálogo (también en tema oscuro) quita de settings y actualiza el menú
+            window.theme_var.set("Oscuro")
+            window.apply_theme()
+            dlg2 = ed.manage_saved_searches()
+            root.update()
+            dlg2.parts["list"].item(0).setCheckState(Qt.CheckState.Checked)
+            dlg2.parts["delete"].click()
+            root.update()
+            after_first_del = [s["name"] for s in window.settings.get("saved_searches", [])]
+            dlg2.parts["list"].item(0).setCheckState(Qt.CheckState.Checked)
+            dlg2.parts["delete"].click()
+            root.update()
+            dlg2.close()
+            ed.fill_saved_searches()
+            disk_after_del = json.loads(sidefiles.SETTINGS.read_text(encoding="utf-8")).get("saved_searches")
+            menu_empty = ed.saved_menu.actions()[0].text()
+            ed.win.done(0)
+        finally:
+            window.theme_var.set("Claro")
+            window.apply_theme()
+    finally:
+        window.close()
+
+    assert len(row_texts) == 2 and "Uno → Primero" in row_texts[0] and r"Dos del (\d+) → Segundo #\1" in row_texts[1], row_texts
+    assert initially_disabled, "los botones deben empezar deshabilitados sin casillas marcadas"
+    assert "Cambiar uno: 2" in note and "Cambiar dos: 2" in note, note
+    assert "Primero del 1." in ch1_after and "Segundo #1." in ch1_after, ch1_after
+    assert "Primero del 2." in ch2_after and "Segundo #2." in ch2_after, ch2_after
+    assert "Uno del 1." in ch1_undone and "Dos del 1." in ch1_undone, ch1_undone
+    assert "Uno del 2." in ch2_undone and "Dos del 2." in ch2_undone, ch2_undone
+    assert both_again and whole_undone and whole_redone, (both_again, whole_undone, whole_redone)
+    assert after_first_del == ["Cambiar dos"], after_first_del
+    assert disk_after_del == [] and menu_empty == "(ninguna)", (disk_after_del, menu_empty)
 
 
 def _run_tests(part, parts):
