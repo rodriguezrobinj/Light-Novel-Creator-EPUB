@@ -37,6 +37,7 @@ import convert
 import editor
 import faithful
 import illustrations
+import palette
 import qtk
 import sidefiles
 import theme
@@ -333,6 +334,7 @@ class TextEditor:
                                  if self.focused else self.cancel())
         self.focused, self.before_focus = False, []
         QShortcut(QKeySequence("F11"), win, self.toggle_focus)  # también con el foco fuera de la hoja
+        QShortcut(QKeySequence("Ctrl+Shift+P"), win, self.open_palette)
         self.reading, self.speaker = None, None  # párrafo que se lee en voz alta (QTextBlock) y la voz (Speaker)
         self.colors = theme.colors(app.dark)
         editor.IMAGES = _images()
@@ -431,6 +433,7 @@ class TextEditor:
             self.web.menu_at.connect(self.web_menu)
             self.web.died.connect(self.web_died)
             for key, action in (("F7", lambda: self.next_change()), ("F8", lambda: self.next_issue()),
+                                ("Ctrl+Shift+P", lambda: self.open_palette()),
                                 ("Ctrl+F", lambda: self.show_find_bar(False)),
                                 ("Ctrl+H", lambda: self.show_find_bar(True)), ("F9", lambda: self.toggle_nav()),
                                 # Chromium se quedaba con Esc: el editor no se cerraba (en la hoja pregunta y cierra)
@@ -604,7 +607,7 @@ class TextEditor:
         self.set_text_zoom(self.text_zoom.value())
         # «Todo el libro» (Opciones → Editor): [(inicio, fin)] del capítulo de cada paso de deshacer y de rehacer, en
         # orden; cada capítulo sigue con su deshacer de Qt (book_step)
-        self.book_undo, self.book_redo = [], []
+        self.book_undo, self.book_redo, self._batch_undo = [], [], None
         if self.option("editor_changes"):
             self.show_changes_action.setChecked(True)
         self.open_section(start, end, int(item))
@@ -1038,6 +1041,9 @@ class TextEditor:
                 button.setIcon(_glyph_icon(glyph, self.glyph_color(glyph), size))
         if self.web is not None and self.web.dark != (self.side_dark or dark):
             self.web.set_dark(self.side_dark or dark)  # la hoja web sigue al tema, como la hoja de la izquierda
+        pal = getattr(self.win, "_palette_window", None)
+        if pal and shiboken6.isValid(pal) and hasattr(pal, "recolor"):
+            pal.recolor(dark)
 
     def glyph_color(self, glyph):
         """Color del glifo de un botón de la cinta: ▲ en el rojo de aviso, como en el resto de la app; lo demás, tinta."""
@@ -1196,6 +1202,11 @@ class TextEditor:
         self.regex_box = QPushButton("Regex", objectName="chip", checkable=True)
         self.regex_box.setToolTip(r"Expresión regular: \d+ cifras, (\w+) una palabra… En el reemplazo, \1 es lo "
                                   "del primer paréntesis")
+        self.saved_menu = QMenu(bar)
+        self.saved_menu.aboutToShow.connect(self.fill_saved_searches)
+        self.saved_btn = qtk.menu_button("Guardadas", self.saved_menu)
+        self.saved_btn.setToolTip("Búsquedas guardadas: cargar una, guardar esta o aplicar varias a la vez")
+        self.fill_saved_searches()
         for widget in (self.find_entry, self.replace_entry, self.regex_box):  # la expresión se revisa al escribirla
             (widget.toggled if widget is self.regex_box else widget.textChanged).connect(lambda _: self.regex_error())
         close = _button("✕", lambda: (bar.hide(), self.focus_page()))
@@ -1204,7 +1215,7 @@ class TextEditor:
         all_btn.setToolTip("Lista de todos los resultados del libro")
         bar.setLayout(_row(self.find_entry, qtk.ArrowButton(-1, lambda: self.find(-1), "Anterior"),
                            qtk.ArrowButton(1, lambda: self.find(1), "Siguiente"),
-                           all_btn, self.whole_box, self.case_box, self.regex_box,
+                           all_btn, self.whole_box, self.case_box, self.regex_box, self.saved_btn,
                            self.replace_entry, _button("Reemplazar", self.replace_one),
                            _button("Reemplazar todo", self.replace_everywhere), self.find_info, 1, close,
                            margins=(10, 6, 10, 6)))
@@ -1273,6 +1284,12 @@ class TextEditor:
 
         for entry in entries:
             qtk.watch(entry, handler)
+
+    def open_palette(self):
+        """Paleta de comandos del editor (Ctrl+Mayús+P): cinta y botones de la ventana."""
+        extra = (palette.Command("Modo concentración", "Vista › Modo concentración", "F11",
+                                 True, "", self.toggle_focus),)
+        return palette.show(self, extra=extra)
 
     def on_command(self, name):
         """Atajos de la hoja que abren una barra: Ctrl+Alt+K enlace, Ctrl+F buscar, Ctrl+H reemplazar."""
@@ -2518,16 +2535,38 @@ class TextEditor:
         self.win.activateWindow()
         self.sheet.setFocus()
 
-    # Buscar: opciones y todos los resultados
+    # Buscar: opciones, búsquedas guardadas y todos los resultados
     def find_options(self):
         return self.whole_box.isChecked(), self.case_box.isChecked(), self.regex_box.isChecked()
 
+    @staticmethod
+    def compile_search(term, whole, case, regex):
+        """Expresión regular compilada para una búsqueda (de la barra o guardada). Lanza re.error si no vale."""
+        raw = term if regex else re.escape(term)
+        return re.compile(rf"(?<!\w)(?:{raw})(?!\w)" if whole else raw, 0 if case else re.I)
+
+    @staticmethod
+    def check_search(term, replace, whole, case, regex):
+        """(error, en_reemplazo) de una búsqueda con regex, o ("", False) si vale."""
+        if not regex or not term:
+            return "", False
+        try:
+            pattern = TextEditor.compile_search(term, whole, case, regex)
+        except re.error as e:
+            why = next((text for start, text in REGEX_ERRORS if e.msg.startswith(start)), "revísala")
+            return f"Expresión no válida: {why} (carácter {(e.pos or 0) + 1})", False
+        try:  # «\2» sin segundo grupo: al reemplazar, m.expand reventaba en «Algo falló»
+            pattern.sub(replace, "")
+        except re.error as e:
+            why = next((text for start, text in REGEX_ERRORS if e.msg.startswith(start)), "revísalo")
+            return f"Reemplazo no válido: {why} (carácter {(e.pos or 0) + 1})", True
+        except IndexError:  # «\g<nombre>» sin ese grupo: re no lo da como re.error
+            return "Reemplazo no válido: ese grupo «\\g<…>» no existe en la expresión", True
+        return "", False
+
     def find_pattern(self):
-        """El término de la barra como expresión, con las opciones: para mirar capítulos sin abrirlos. Lanza
-        re.error si es una expresión regular mal escrita."""
-        whole, case, regex = self.find_options()
-        term = self.find_entry.text() if regex else re.escape(self.find_entry.text())
-        return re.compile(rf"(?<!\w)(?:{term})(?!\w)" if whole else term, 0 if case else re.I)
+        """El término de la barra como expresión, con las opciones: para mirar capítulos sin abrirlos."""
+        return self.compile_search(self.find_entry.text(), *self.find_options())
 
     def searchable(self, start, end):
         """El texto del capítulo como lo ve la búsqueda en la hoja: el de su hoja si está abierto y, si no, sus
@@ -2539,25 +2578,227 @@ class TextEditor:
 
     def regex_error(self):
         """Con «.*», el error de la expresión escrita (y el campo en rojo), o "" si vale."""
-        error, field = "", self.find_entry
-        if self.regex_box.isChecked() and self.find_entry.text():
-            try:
-                pattern = self.find_pattern()
-            except re.error as e:
-                why = next((text for start, text in REGEX_ERRORS if e.msg.startswith(start)), "revísala")
-                error = f"Expresión no válida: {why} (carácter {(e.pos or 0) + 1})"
-            else:
-                try:  # «\2» sin segundo grupo: al reemplazar, m.expand reventaba en «Algo falló»
-                    pattern.sub(self.replace_entry.text(), "")
-                except re.error as e:
-                    why = next((text for start, text in REGEX_ERRORS if e.msg.startswith(start)), "revísalo")
-                    error, field = f"Reemplazo no válido: {why} (carácter {(e.pos or 0) + 1})", self.replace_entry
-                except IndexError:  # «\g<nombre>» sin ese grupo: re no lo da como re.error
-                    error, field = "Reemplazo no válido: ese grupo «\\g<…>» no existe en la expresión", self.replace_entry
+        error, in_replace = self.check_search(self.find_entry.text(), self.replace_entry.text(), *self.find_options())
+        field = self.replace_entry if in_replace else self.find_entry
         for entry in (self.find_entry, self.replace_entry):
             entry.setStyleSheet(f"color: {theme.level_colors(self.app.dark)['Grave']}" if error and entry is field else "")
         self.find_info.setText(error)
+        if hasattr(self, "save_search_action") and shiboken6.isValid(self.save_search_action):
+            self.save_search_action.setEnabled(bool(self.find_entry.text()) and not error)
         return error
+
+    def saved_searches(self):
+        """Lista saneada de búsquedas guardadas en los ajustes globales."""
+        raw = self.app.settings.get("saved_searches")
+        if not isinstance(raw, list):
+            return []
+        out = []
+        for item in raw:
+            if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip() \
+                    and isinstance(item.get("find"), str) and item["find"]:
+                out.append({
+                    "name": item["name"].strip(),
+                    "find": item["find"],
+                    "replace": item["replace"] if isinstance(item.get("replace"), str) else "",
+                    "whole": bool(item.get("whole")),
+                    "case": bool(item.get("case")),
+                    "regex": bool(item.get("regex")),
+                })
+        return out
+
+    def store_saved_searches(self, items):
+        """Persiste las búsquedas guardadas en ajustes y actualiza el menú «Guardadas»."""
+        self.app.settings["saved_searches"] = list(items)
+        self.app.save_settings()
+        self.fill_saved_searches()
+
+    @staticmethod
+    def _saved_summary(entry):
+        """Resumen «buscar → reemplazar» y opciones activas de una búsqueda guardada."""
+        opts = [label for key, label in (("whole", "Palabra completa"), ("case", "Mayúsculas"), ("regex", "Regex"))
+                if entry[key]]
+        tail = f"  ({', '.join(opts)})" if opts else ""
+        return f"{entry['find']} → {entry['replace']}{tail}"
+
+    def fill_saved_searches(self):
+        """Rellena el menú «Guardadas»: lista de guardadas, guardar la actual y diálogo para aplicar o borrar."""
+        menu = self.saved_menu
+        menu.clear()
+        items = self.saved_searches()
+        if items:
+            for entry in items:
+                action = menu.addAction(entry["name"].replace("&", "&&"),
+                                        lambda _=False, e=entry: self.load_saved_search(e))
+                action.setToolTip(self._saved_summary(entry))
+        else:
+            menu.addAction("(ninguna)").setEnabled(False)
+        menu.addSeparator()
+        error = self.check_search(self.find_entry.text(), self.replace_entry.text(), *self.find_options())[0]
+        self.save_search_action = menu.addAction("Guardar esta búsqueda…", self.save_current_search)
+        self.save_search_action.setEnabled(bool(self.find_entry.text()) and not error)
+        self.manage_searches_action = menu.addAction("Aplicar o borrar guardadas…", self.manage_saved_searches)
+        self.manage_searches_action.setEnabled(bool(items))
+
+    def save_current_search(self):
+        """Guarda la búsqueda y opciones de la barra con un nombre (si ya existe, la reemplaza)."""
+        term = self.find_entry.text()
+        if not term or self.regex_error():
+            return
+        name = qtk.ask_line(self.win, "Guardar búsqueda", "Nombre para esta búsqueda:", term)
+        if name is None or not name.strip():
+            return
+        name = name.strip()
+        whole, case, regex = self.find_options()
+        entry = {"name": name, "find": term, "replace": self.replace_entry.text(),
+                 "whole": whole, "case": case, "regex": regex}
+        items = self.saved_searches()
+        idx = next((i for i, it in enumerate(items) if it["name"] == name), None)
+        if idx is None:
+            items.append(entry)
+        else:
+            items[idx] = entry
+        self.store_saved_searches(items)
+        self.tell(f"Búsqueda «{name}» guardada")
+
+    def load_saved_search(self, entry):
+        """Carga los cinco campos de una búsqueda guardada en la barra y busca la siguiente aparición."""
+        self.find_frame.show()
+        self.find_entry.setText(entry["find"])
+        self.replace_entry.setText(entry["replace"])
+        self.whole_box.setChecked(entry["whole"])
+        self.case_box.setChecked(entry["case"])
+        self.regex_box.setChecked(entry["regex"])
+        self.find(1)
+
+    def apply_saved_searches(self, entries):
+        """Aplica varias búsquedas guardadas en orden a todo el libro: un solo paso de deshacer por capítulo (y de
+        libro entero si está activo «Todo el libro»). Devuelve los cambios hechos por cada una."""
+        entries = list(entries)
+        if not entries:
+            return []
+        if self.web_on:  # en las hojas de Qt de cada capítulo, con lo escrito en la web, y luego otra vez la web
+            self.flush_web(lambda: (self.web_done(), self.apply_saved_searches(entries), self.load_web()))
+            return []
+        if self.code.isVisible():
+            self.toggle_code()
+            if self.code.isVisible():
+                return []
+        compiled = []
+        for entry in entries:
+            err = self.check_search(entry["find"], entry["replace"], entry["whole"], entry["case"], entry["regex"])[0]
+            if err:
+                messagebox.showwarning("Búsquedas guardadas", f"«{entry['name']}»: {err}", parent=self.win)
+                return []
+            compiled.append((entry, self.compile_search(entry["find"], entry["whole"], entry["case"], entry["regex"])))
+        here, counts, batch = self.current, [0] * len(compiled), []
+        for _, start, end, _ in self.sections:
+            if start < 0:  # «Contenido» refleja títulos que ya están en sus capítulos
+                continue
+            text = self.searchable(start, end)
+            if not any(pat.search(text) for _, pat in compiled):
+                continue
+            self.open_section(start, end)
+            # Todas las búsquedas del capítulo dentro de un solo bloque de edición: Ctrl+Z las deshace de una vez
+            edit = QTextCursor(self.sheet.document())
+            self._batch_undo = batch
+            edit.beginEditBlock()
+            try:
+                for i, (entry, _) in enumerate(compiled):
+                    counts[i] += self.sheet.replace_all(entry["find"], entry["replace"],
+                                                        entry["whole"], entry["case"], entry["regex"])
+            finally:
+                try:
+                    edit.endEditBlock()
+                finally:
+                    self._batch_undo = None
+        if batch:
+            self.book_undo.append(batch if len(batch) > 1 else batch[0])
+            self.book_redo.clear()
+        self.open_section(*here)
+        self.mark_changed()
+        self.sync_undo()
+        total = sum(counts)
+        details = " · ".join(f"{e['name']}: {n}" for e, n in zip(entries, counts))
+        self.tell(f"Búsquedas aplicadas ({convert.counted(total, 'reemplazo')}): {details}")
+        return counts
+
+    def manage_saved_searches(self):
+        """Diálogo «Aplicar o borrar guardadas…»: casillas con nombre y «buscar → reemplazar» para aplicar en orden o
+        borrar."""
+        if getattr(self, "saved_window", None) is not None and shiboken6.isValid(self.saved_window):
+            self.saved_window.close()
+        win = Dialog(self.win)
+        win.setWindowTitle("Búsquedas guardadas")
+        win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        win.resize(theme.DIALOG["s"][0], 360)
+
+        listing = QListWidget()
+        listing.setTextElideMode(Qt.TextElideMode.ElideRight)
+        listing.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        def checked_rows():
+            return [i for i in range(listing.count())
+                    if listing.item(i).checkState() == Qt.CheckState.Checked]
+
+        def sync_buttons():
+            has = bool(checked_rows())
+            apply_btn.setEnabled(has)
+            delete_btn.setEnabled(has)
+
+        def refill():
+            listing.blockSignals(True)
+            listing.clear()
+            for entry in self.saved_searches():
+                summary = self._saved_summary(entry)
+                item = QListWidgetItem(f"{entry['name']}  ·  {summary}")
+                item.setToolTip(summary)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Unchecked)
+                item.setData(Qt.ItemDataRole.UserRole, entry)
+                listing.addItem(item)
+            listing.blockSignals(False)
+            sync_buttons()
+
+        def run_selected():
+            rows = checked_rows()
+            if not rows:
+                return
+            selected = [listing.item(i).data(Qt.ItemDataRole.UserRole) for i in rows]
+            for entry in selected:
+                err = self.check_search(entry["find"], entry["replace"], entry["whole"], entry["case"], entry["regex"])[0]
+                if err:
+                    messagebox.showwarning("Búsquedas guardadas", f"«{entry['name']}»: {err}", parent=win)
+                    return
+            win.close()
+            self.apply_saved_searches(selected)
+
+        def delete_selected():
+            rows = set(checked_rows())
+            if not rows:
+                return
+            items = self.saved_searches()
+            remaining = [entry for i, entry in enumerate(items) if i not in rows]
+            self.store_saved_searches(remaining)
+            refill()
+            self.tell(f"{convert.counted(len(rows), 'búsqueda borrada', 'búsquedas borradas')}")
+
+        apply_btn = _button("Reemplazar en todo el libro", run_selected, "primary")
+        delete_btn = _button("Borrar", delete_selected, "warn")
+        close_btn = _button("Cerrar", win.close)
+        listing.itemChanged.connect(lambda _: sync_buttons())
+
+        column = QVBoxLayout(win)
+        m = theme.SPACE["pad"]
+        column.setContentsMargins(m, m, m, m)
+        column.setSpacing(theme.SPACE["gap"])
+        column.addWidget(_label("Marca las búsquedas que quieras aplicar en orden o borrar.", "muted"))
+        column.addWidget(listing, 1)
+        column.addLayout(_row(delete_btn, 1, apply_btn, close_btn))
+        refill()
+        win.parts = {"list": listing, "apply": apply_btn, "delete": delete_btn, "close": close_btn}
+        self.saved_window = win
+        win.show()
+        return win
 
     def all_matches(self):
         """Cada resultado del libro: [(fila de sections, número de aparición en esa sección, texto)]."""
@@ -3824,6 +4065,10 @@ class TextEditor:
     def note_step(self, key):
         """Un paso nuevo en el deshacer del capítulo key: el último del libro. Lo rehecho de antes ya no se rehace,
         como en Word (Qt ya lo quitó de ese capítulo)."""
+        if self._batch_undo is not None:
+            if key not in self._batch_undo:
+                self._batch_undo.append(key)
+            return
         self.book_undo.append(key)
         self.book_redo.clear()
         self.sync_undo()
@@ -3832,8 +4077,10 @@ class TextEditor:
         """Posición en steps del último paso que aún se puede deshacer (o rehacer); None si no queda ninguno. Los
         que ya no están en su capítulo (deshechos con su propia orden) se saltan."""
         for n in range(len(steps) - 1, -1, -1):
-            page = self.pages.get(steps[n])
-            if page and (page["doc"].isRedoAvailable() if redo else page["doc"].isUndoAvailable()):
+            keys = steps[n] if isinstance(steps[n], list) else [steps[n]]
+            if any((page := self.pages.get(k))
+                   and (page["doc"].isRedoAvailable() if redo else page["doc"].isUndoAvailable())
+                   for k in keys):
                 return n
         return None
 
@@ -3845,16 +4092,27 @@ class TextEditor:
         if n is None:
             (self.sheet.redo if redo else self.sheet.undo)()
             return
-        key = source[n]
+        entry = source[n]
         del source[n:]  # los de detrás ya no se podían deshacer
-        if key != self.current:
-            self.stepping = True  # un título traído de otra hoja sería un paso nuevo y borraría el rehacer
-            try:
-                self.open_section(*key)
-            finally:
-                self.stepping = False
-        (self.sheet.redo if redo else self.sheet.undo)()
-        target.append(key)
+        keys = entry if isinstance(entry, list) else [entry]
+        done, here = [], self.current
+        self.stepping = True  # un título traído de otra hoja sería un paso nuevo y borraría el rehacer
+        try:
+            for key in (keys if redo else reversed(keys)):
+                page = self.pages.get(key)
+                if not (page and (page["doc"].isRedoAvailable() if redo else page["doc"].isUndoAvailable())):
+                    continue
+                if key != self.current:
+                    self.open_section(*key)
+                (self.sheet.redo if redo else self.sheet.undo)()
+                done.append(key)
+            if isinstance(entry, list) and here in self.pages and here != self.current:
+                self.open_section(*here)
+        finally:
+            self.stepping = False
+        if done:
+            ordered = done if redo else list(reversed(done))
+            target.append(ordered if isinstance(entry, list) else ordered[0])
         self.sync_undo()
 
     def book_openings(self):
