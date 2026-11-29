@@ -289,3 +289,8 @@ def change_snippet(before, after, room=40):
     right = before[i2:i2 + room]
     return (("…" if i1 > room else "") + left + "[" + before[i1:i2] + " → " + after[j1:j2] + "]" + right
             + ("…" if len(before) - i2 > room else ""))
+
+
+def issue_key(issue):
+    """Cómo se recuerda un aviso ignorado: por su tipo y su texto (o su página); el bloque cambia al editar."""
+    return [issue.kind, issue.text or issue.page]
