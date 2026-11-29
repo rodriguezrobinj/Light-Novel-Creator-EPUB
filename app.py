@@ -309,6 +309,9 @@ def _worker(events, work, args, report):
     except convert.BookError as e:  # el libro no se puede convertir: se avisa, no es un fallo de la app
         log.warning("%s no pudo: %s", getattr(work, "__name__", work), e)
         events.put(("error", str(e)))
+    except OSError as e:  # carpeta de solo lectura, disco lleno, archivo abierto en otro programa: no es un fallo
+        log.warning("%s no pudo escribir: %s", getattr(work, "__name__", work), e)
+        events.put(("error", _disk_error(e)))
     except Exception as e:
         details = registro.crash_details(e.__traceback__)  # qué valía qué donde saltó
         log.exception("%s falló tras %.1f s · memoria máx. %s MB\n%s", getattr(work, "__name__", work),
@@ -449,7 +452,10 @@ def _epubcheck(jar, epub):
 REGEX_ERRORS = (("missing )", "falta cerrar un paréntesis"), ("unbalanced parenthesis", "sobra un «)»"),
                 ("unterminated character set", "falta cerrar un «[»"), ("nothing to repeat", "«*», «+» o «?» sin nada "
                  "delante"), ("multiple repeat", "dos repeticiones seguidas"), ("bad escape", "barra invertida no "
-                 "válida"), ("bad character range", "rango de letras al revés"), ("unknown extension", "«(?» no válido"))
+                 "válida"), ("bad character range", "rango de letras al revés"), ("unknown extension", "«(?» no válido"),
+                ("invalid group reference", "ese grupo «\\N» no existe en la expresión"),
+                ("unknown group name", "ese grupo «\\g<…>» no existe en la expresión"),
+                ("missing group name", "falta el nombre del grupo en «\\g<…>»"))
 
 
 IMAGE_TYPES = [("Imagen", "*.jpg *.jpeg *.png *.webp")]
@@ -636,6 +642,35 @@ class Speaker(QObject):
                 proc.wait(1)
 
 
+def _disk_error(e):
+    """Un OSError del proceso de trabajo, en español y con qué hacer: «[Errno 13] Permission denied: '….epub.tmp'»
+    salía tal cual y se apuntaba como fallo de la aplicación."""
+    import errno
+    where = f" «{Path(str(e.filename)).name}»" if getattr(e, "filename", None) else ""
+    if isinstance(e, PermissionError):
+        return (f"No se pudo escribir{where}: la carpeta es de solo lectura o el archivo está abierto en otro "
+                "programa. Elige otra carpeta o cierra ese programa.")
+    if e.errno == errno.ENOSPC:
+        return f"No queda espacio en el disco para escribir{where}."
+    if isinstance(e, FileNotFoundError):
+        return f"No se encontró{where}: puede que se haya movido o borrado."
+    return f"No se pudo leer o escribir{where}: {e.strerror or e}."
+
+
+def _alive_or_none(widget):
+    """widget si sigue vivo; None (la ventana principal) si ya se cerró: avisar sobre uno borrado lanzaba RuntimeError."""
+    return widget if widget is not None and shiboken6.isValid(widget) else None
+
+
+def _kill_tree(pid):
+    """Mata el proceso de trabajo con los que lanzó (java de EPUBCheck, Real-ESRGAN): terminate() solo mataba a
+    ese y los suyos seguían hasta 10 min gastando CPU o GPU."""
+    if os.name == "nt":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=10,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
 def _render_thumbs(jobs):
     """Proceso aparte: miniatura de la primera página de cada tomo [(archivo, destino)], que en las novelas es su
     portada. En la ventana, PyMuPDF congelaba el arranque."""
@@ -735,7 +770,7 @@ def _sweep_temp(age=86400):
 
 def _write_json(path, data):
     """Escribe el .json entero o nada: un corte a mitad dejaba el archivo roto y la revisión se ignoraba."""
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # propio: dos ventanas renombraban el mismo a medias
     try:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         for attempt in range(5):  # OneDrive o el antivirus tienen el archivo abierto un momento al sincronizarlo
@@ -906,7 +941,21 @@ def _drives():
 # La revisión (tipos, títulos editados, datos del libro y opciones) se guarda junto al PDF en un
 # .json: al volver a abrir el mismo PDF se recupera, aunque se haya cerrado la ventana sin generar.
 def _review_path(pdf):
-    return Path(pdf).with_name(Path(pdf).stem + ".lnepub.json")
+    return _side_file(pdf, ".lnepub.json")
+
+
+def _side_file(pdf, tail):
+    """Archivo de datos junto al libro (revisión, borrador, traducción, gramática, versiones). El de un EPUB lleva su
+    extensión: «Libro.epub», el generado de «Libro.pdf», compartía la revisión del PDF y al abrirlo se apartaba a
+    .bak. Los de un EPUB de antes, sin ella, siguen valiendo mientras no haya un PDF del mismo nombre."""
+    pdf = Path(pdf)
+    legacy = pdf.with_name(pdf.stem + tail)
+    if pdf.suffix.lower() == ".pdf":
+        return legacy
+    if (not pdf.with_name(pdf.name + ".lnepub.json").exists() and pdf.with_name(pdf.stem + ".lnepub.json").exists()
+            and not pdf.with_suffix(".pdf").exists()):
+        return legacy
+    return pdf.with_name(pdf.name + tail)
 
 
 WORK_KEYS = ("minutes", "paragraphs", "reviewed")
@@ -938,15 +987,15 @@ def _duration(minutes):
 
 def _draft_path(pdf):
     """Borrador del editor: lo cambiado sin aceptar, por si la aplicación se cierra a mitad."""
-    return Path(pdf).with_name(Path(pdf).stem + ".lnepub.borrador.json")
+    return _side_file(pdf, ".lnepub.borrador.json")
 
 
 def _translation_path(pdf):
-    return Path(pdf).with_name(Path(pdf).stem + ".lnepub.traduccion.json")
+    return _side_file(pdf, ".lnepub.traduccion.json")
 
 
 def _grammar_path(pdf):
-    return Path(pdf).with_name(Path(pdf).stem + ".lnepub.gramatica.json")
+    return _side_file(pdf, ".lnepub.gramatica.json")
 
 
 def _read_translation(pdf):
@@ -1379,7 +1428,7 @@ FIELD_LABELS = {"title": "Título", "author": "Autor", "series": "Serie", "volum
 
 
 def _versions_path(pdf):
-    return Path(pdf).with_name(Path(pdf).stem + ".lnepub.versiones.zip")
+    return _side_file(pdf, ".lnepub.versiones.zip")
 
 
 def _load_versions(pdf):
@@ -1406,7 +1455,7 @@ def _write_versions(pdf, versions):
     if not versions:
         path.unlink(missing_ok=True)
         return
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # propio: dos ventanas renombraban el mismo a medias
     try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             for n, version in enumerate(versions):
@@ -1422,7 +1471,7 @@ def _append_version(pdf, version):
     generado tardaba más y más. Borrar y renombrar sí lo reescriben entero (_write_versions). Se añade sobre una
     copia y luego se cambia por el original: un corte a medias no deja el zip roto con todas las versiones dentro."""
     path = _versions_path(pdf)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # propio: dos ventanas renombraban el mismo a medias
     try:
         if path.exists():
             shutil.copyfile(path, tmp)  # copia de bytes, sin recomprimir: sigue siendo rápido
@@ -2012,11 +2061,22 @@ def _title_score(series, item):
     return max((difflib.SequenceMatcher(None, wanted, n.casefold().strip()).ratio() for n in names if n), default=0)
 
 
+def _in_cloud(path):
+    """El archivo es un marcador de OneDrive (u otro proveedor) cuyos datos aún no están en el equipo."""
+    try:
+        # FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN y RECALL_ON_DATA_ACCESS
+        return bool(getattr(os.stat(path), "st_file_attributes", 0) & (0x1000 | 0x40000 | 0x400000))
+    except OSError:
+        return False
+
+
 def _volume_status(pdf):
     """Estado de un tomo: «EPUB generado», «EPUB anterior a la revisión», «En curso, sin EPUB» o «Sin empezar».
     «Revisado» queda para el ✓ de cada capítulo: una revisión guardada no dice cuántos se han revisado."""
     pdf = Path(pdf)
-    state, epub = _read_review(pdf), _volume_epub(pdf)
+    # Un PDF solo en la nube (OneDrive «disponible en línea»): leer su huella lo descargaba entero al abrir la app
+    state = (_review_path(pdf).exists() or None) if _in_cloud(pdf) else _read_review(pdf)
+    epub = _volume_epub(pdf)
     if epub.exists() and (not state or epub.stat().st_mtime >= _review_path(pdf).stat().st_mtime - 5):
         return "EPUB generado"
     if epub.exists():
@@ -3239,6 +3299,7 @@ class App:
     def stop_work(self):
         """Detiene el proceso de trabajo y borra lo que dejó a medias: el EPUB o PDF y el archivo de sus datos."""
         if self.proc is not None and self.proc.is_alive():
+            _kill_tree(self.proc.pid)
             self.proc.terminate()
             self.proc.join()
         for path in self.partial or ():
@@ -3323,22 +3384,20 @@ class App:
         if self.book:
             self.gen_btn.setEnabled(True)
             self.pdf_btn.setEnabled(True)
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        if event[0] != "done" and not self.book:
+            # análisis cancelado o fallido: el libro de antes ya se cerró, se vuelve al inicio (con un error se
+            # quedaba la página de un libro vacío y su candado puesto)
+            self.pdf = None
+            self.lock_book(None)  # otra ventana ya lo puede abrir
+            self.stack.setCurrentIndex(0)
+            self.update_header()
         if event[0] == "done":
-            self.progress.setRange(0, 100)
-            self.progress.setValue(0)
             done(event[1])
         elif event[0] == "cancel":
-            self.progress.setRange(0, 100)
-            self.progress.setValue(0)
-            if not self.book:  # análisis cancelado: el libro de antes ya se cerró, se vuelve al inicio
-                self.pdf = None
-                self.lock_book(None)  # otra ventana ya lo puede abrir
-                self.stack.setCurrentIndex(0)
-                self.update_header()
             self.status.setText("Cancelado")
         else:
-            self.progress.setRange(0, 100)
-            self.progress.setValue(0)
             self.status.setText("Error")
             messagebox.showerror("Error", f"{event[1]}\n\nEl detalle queda en {SETTINGS.parent / 'errores.log'}")
 
@@ -3557,6 +3616,7 @@ class App:
                     convert.write_epub(part, chapters, self.preview_path, **options)
                     self.preview_key, self.preview_faithful = key, False
             except Exception:
+                LOG.warning("Vista previa de «Contenido»", exc_info=True)
                 self.epub_pages = -1
         self.draw_epub()
 
@@ -3614,6 +3674,7 @@ class App:
                     convert.write_epub(part, chapters, self.preview_path, **options)
                     self.preview_key, self.preview_faithful = key, bool(part.origin) and Path(part.origin).is_file()
             except Exception:
+                LOG.warning("Vista previa de la sección %s", index, exc_info=True)  # sin rastro, no se arreglaba
                 self.epub_pages = -1  # no se pudo generar
         self.draw_epub()
         if self.epub_page:  # se entró por el final (◀ desde la sección de después): el original, a esa página
@@ -3638,6 +3699,7 @@ class App:
         try:
             image, zoom = self.render(self.pdf_doc[self.pdf_page], dark=self.dark_var.get())
         except Exception:
+            LOG.warning("Vista previa del original, página %s", self.pdf_page, exc_info=True)  # sin rastro, no se arreglaba
             self.blank(canvas, "Sin vista previa")
             return
         marks = []
@@ -3689,6 +3751,7 @@ class App:
             self.epub_page = max(0, min(self.epub_page, self.epub_pages - 1))
             image = self.device_image(self.epub_load(self.epub_page), self.dark_var.get())
         except Exception:
+            LOG.warning("Vista previa del EPUB, página %s", self.epub_page, exc_info=True)
             self.blank(view, "Sin vista previa")
             return
         view.show_image(self.box_size(), image)
@@ -4469,6 +4532,9 @@ class App:
         out = _epub_name(chosen, self.kepub_var.get())  # sin extensión, o .kepub.epub para el Kobo
         if not chosen or not _confirm_name(chosen, out):
             return
+        if Path(out).resolve() == Path(self.pdf).resolve():  # el EPUB abierto: se lee mientras se escribe
+            messagebox.showerror("Generar EPUB", "Ese es el EPUB original: elige otro nombre.")
+            return
         chapters, removed, breaks = self.prepare_output()
         self.status.setText("Generando EPUB…")
         self.run(_write_checked, (self.book, chapters, out, removed, self.write_options(breaks)),
@@ -4817,6 +4883,7 @@ class App:
             self.settings["device"] = "Móvil"
         if not isinstance(self.settings.get("translate"), dict):
             self.settings["translate"] = {}
+        self.settings_base = json.loads(json.dumps(self.settings))  # lo leído: save_settings mezcla con otra ventana
         self.apply_state(self.new_book_options())
         self.echoes_var.set(self.settings.get("echoes") is True)
         if self.settings.get("device") in DEVICES:
@@ -4958,11 +5025,23 @@ class App:
 
     def save_settings(self):
         self.settings["theme"] = self.theme_var.get()
+        # Con dos ventanas, la que guardaba borraba lo que la otra había cambiado (Recientes, opciones, carpeta
+        # vigilada): de lo que hay en disco se toma lo que esta no tocó desde que lo leyó
+        base = getattr(self, "settings_base", None)
+        try:
+            disk = json.loads(SETTINGS.read_text(encoding="utf-8")) if base is not None else None
+        except (OSError, ValueError):
+            disk = None
+        if isinstance(disk, dict):
+            for key, value in disk.items():
+                if self.settings.get(key) == base.get(key) and value != base.get(key):
+                    self.settings[key] = value
         try:
             SETTINGS.parent.mkdir(parents=True, exist_ok=True)
             _write_json(SETTINGS, self.settings)
         except OSError:
             pass  # sin preferencias guardadas la próxima vez; nada más
+        self.settings_base = json.loads(json.dumps(self.settings))
 
     def fill_recent(self):
         """Menú «Recientes» y, en la pantalla vacía, una tarjeta por tomo: portada, nombre, PDF o EPUB, estado y
@@ -6028,6 +6107,7 @@ class App:
         su antes y después, y lo aceptado de una vez (un Ctrl+Z). Se descarga una vez si el usuario quiere.
         then(cambiadas): al acabar."""
         home = SETTINGS.parent
+        parent = _alive_or_none(parent)  # tras la descarga, el diálogo pudo cerrarse
         if not upscale.installed(home):
             if messagebox.askyesno("Mejorar ilustraciones", "Para mejorar ilustraciones hay que descargar Real-ESRGAN "
                                    f"una vez (unos {upscale.ESR_SIZE}, de GitHub). Funciona con la tarjeta gráfica del "
@@ -6038,12 +6118,12 @@ class App:
         images = {k: self.book.blocks[k].image for k in ks}
 
         def done(results):
-            changes = []
+            changes, owner = [], _alive_or_none(parent)  # «Ilustraciones» cerrado mientras trabajaba: RuntimeError
             for k, data in results:
                 # Mientras trabajaba, el libro pudo cambiar: solo se ofrece si sigue la misma ilustración
                 if k >= len(self.book.blocks) or self.book.blocks[k].image != images[k]:
                     continue
-                answer = self.confirm_image(k, data, batch=len(results) > 1, parent=parent)
+                answer = self.confirm_image(k, data, batch=len(results) > 1, parent=owner)
                 if answer is None:
                     break
                 if answer == "replace":
@@ -7712,7 +7792,10 @@ class App:
                 pass  # se vuelve a trasladar la próxima vez
         self.edits = _replay(self.book, state)
         self.fill_tree({})
-        for item, (kind, title, *done) in state["rows"].items():
+        for item, row in state["rows"].items():
+            if not isinstance(row, list) or len(row) < 2:  # una fila rota (a mano, otra versión) no impide abrir
+                continue
+            kind, title, *done = row
             if self.tree.exists(item) and kind in self.cycle(item):
                 self.set_kind(item, kind)
                 self.tree.set(item, "title", title)
@@ -8078,7 +8161,7 @@ class App:
             if name:
                 prefs["models"][name] = model.currentText().strip()
                 try:
-                    prefs["keys"][name] = translate.protect(api_key.text().strip())
+                    prefs["keys"][name] = translate.kept_key(prefs["keys"].get(name, ""), api_key.text().strip())
                 except OSError:
                     prefs["keys"].pop(name, None)  # sin cifrar no se guarda: se vuelve a pedir
                 if translate.ENGINES[name].get("custom"):
@@ -10439,8 +10522,8 @@ class TextEditor:
         self.regex_box = QPushButton("Regex", objectName="chip", checkable=True)
         self.regex_box.setToolTip(r"Expresión regular: \d+ cifras, (\w+) una palabra… En el reemplazo, \1 es lo "
                                   "del primer paréntesis")
-        for widget in (self.find_entry, self.regex_box):  # la expresión se revisa al escribirla
-            (widget.textChanged if widget is self.find_entry else widget.toggled).connect(lambda _: self.regex_error())
+        for widget in (self.find_entry, self.replace_entry, self.regex_box):  # la expresión se revisa al escribirla
+            (widget.toggled if widget is self.regex_box else widget.textChanged).connect(lambda _: self.regex_error())
         close = _button("✕", lambda: (bar.hide(), self.focus_page()))
         close.setToolTip("Cerrar (Esc)")
         all_btn = _button("Ver todos", self.show_all_matches)
@@ -10737,9 +10820,7 @@ class TextEditor:
         here = order.index(self.current) if self.current in order else 0
         for step in range(1, len(order) + 1):
             start, end = order[(here + step * delta) % len(order)]
-            text = self.pages[(start, end)]["doc"].toPlainText() if (start, end) in self.pages else \
-                convert.section_text(self.app.book, start, end)
-            if self.find_pattern().search(text):
+            if self.find_pattern().search(self.searchable(start, end)):
                 self.open_section(start, end)
                 self.sheet.moveCursor(QTextCursor.MoveOperation.Start if delta > 0 else QTextCursor.MoveOperation.End)
                 if self.sheet.find_next(term, delta < 0, *self.find_options()):
@@ -10786,9 +10867,7 @@ class TextEditor:
             if (start, end) == self.current:  # vuelta entera: desde el principio del de ahora
                 self.web_find(delta, fresh=True)
                 return True
-            text = self.pages[(start, end)]["doc"].toPlainText() if (start, end) in self.pages else \
-                convert.section_text(self.app.book, start, end)
-            if pattern.search(text):
+            if pattern.search(self.searchable(start, end)):
                 self.web_then = lambda: self.web_find(delta, fresh=True)
                 self.open_section(start, end)
                 return True
@@ -10830,10 +10909,7 @@ class TextEditor:
             return
         here, total = self.current, 0
         for _, start, end, _ in self.sections:
-            loaded = (start, end) in self.pages
-            text = self.pages[(start, end)]["doc"].toPlainText() if loaded else \
-                convert.section_text(self.app.book, start, end)
-            if self.find_pattern().search(text):
+            if self.find_pattern().search(self.searchable(start, end)):
                 self.open_section(start, end)
                 total += self.sheet.replace_all(term, new, *self.find_options())
         self.open_section(*here)
@@ -11779,16 +11855,33 @@ class TextEditor:
         term = self.find_entry.text() if regex else re.escape(self.find_entry.text())
         return re.compile(rf"(?<!\w)(?:{term})(?!\w)" if whole else term, 0 if case else re.I)
 
+    def searchable(self, start, end):
+        """El texto del capítulo como lo ve la búsqueda en la hoja: el de su hoja si está abierto y, si no, sus
+        párrafos sin etiquetas (con section_text, «hola mundo» no se hallaba en «hola <i>mundo</i>» y saltaba el
+        capítulo)."""
+        if (start, end) in self.pages:
+            return self.pages[(start, end)]["doc"].toPlainText()
+        return "\n".join(convert._plain(b) for b in self.app.book.blocks[start:end] if b.kind in ("p", "heading"))
+
     def regex_error(self):
         """Con «.*», el error de la expresión escrita (y el campo en rojo), o "" si vale."""
-        error = ""
+        error, field = "", self.find_entry
         if self.regex_box.isChecked() and self.find_entry.text():
             try:
-                self.find_pattern()
+                pattern = self.find_pattern()
             except re.error as e:
                 why = next((text for start, text in REGEX_ERRORS if e.msg.startswith(start)), "revísala")
                 error = f"Expresión no válida: {why} (carácter {(e.pos or 0) + 1})"
-        self.find_entry.setStyleSheet(f"color: {theme.level_colors(self.app.dark)['Grave']}" if error else "")
+            else:
+                try:  # «\2» sin segundo grupo: al reemplazar, m.expand reventaba en «Algo falló»
+                    pattern.sub(self.replace_entry.text(), "")
+                except re.error as e:
+                    why = next((text for start, text in REGEX_ERRORS if e.msg.startswith(start)), "revísalo")
+                    error, field = f"Reemplazo no válido: {why} (carácter {(e.pos or 0) + 1})", self.replace_entry
+                except IndexError:  # «\g<nombre>» sin ese grupo: re no lo da como re.error
+                    error, field = "Reemplazo no válido: ese grupo «\\g<…>» no existe en la expresión", self.replace_entry
+        for entry in (self.find_entry, self.replace_entry):
+            entry.setStyleSheet(f"color: {theme.level_colors(self.app.dark)['Grave']}" if error and entry is field else "")
         self.find_info.setText(error)
         return error
 
@@ -11798,10 +11891,7 @@ class TextEditor:
             return []
         pattern, found = self.find_pattern(), []
         for n, (title, start, end, _) in enumerate(self.sections):
-            if (start, end) in self.pages:
-                text = self.pages[(start, end)]["doc"].toPlainText()
-            else:
-                text = "\n".join(convert._plain(b) for b in self.app.book.blocks[start:end] if b.kind in ("p", "heading"))
+            text = self.searchable(start, end)
             for count, m in enumerate(pattern.finditer(text)):
                 around = text[max(0, m.start() - 30):m.end() + 30].replace("\n", " ").replace(" ", " ")
                 found.append((n, count, f"{title} · …{around.strip()}…"))

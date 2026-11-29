@@ -92,10 +92,15 @@ def scale_for(width, height, target):
 def upscale(base, data, target):
     """La imagen agrandada con Real-ESRGAN y reducida a target de lado mayor (JPEG 92, o PNG con transparencia; la
     gris sigue gris), o None si ya tiene buen tamaño."""
-    pix = pymupdf.Pixmap(data)
+    try:
+        pix = pymupdf.Pixmap(data)
+    except Exception:  # una que MuPDF no abre (FzErrorFormat…) se deja como está, sin tumbar las demás
+        return None
     scale = scale_for(pix.width, pix.height, target)
     if not scale:
         return None
+    if pix.colorspace and pix.colorspace.n not in (1, 3):  # CMYK de un EPUB: el PNG de entrada no lo admite
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
     gray = pix.n - pix.alpha == 1
     with tempfile.TemporaryDirectory(prefix="lnepub-realesrgan-") as tmp:
         src, dst = Path(tmp) / "entrada.png", Path(tmp) / "salida.png"

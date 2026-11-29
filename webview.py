@@ -8,6 +8,7 @@ import json
 import logging
 import mimetypes
 import posixpath
+import re
 import time
 import zipfile
 
@@ -23,6 +24,11 @@ except ImportError as e:  # sin PySide6-WebEngine (o sin una de sus DLL): la vis
     AVAILABLE, ERROR = False, str(e)
 
 SCHEME = b"epub"
+# Solo lo del propio EPUB: ni scripts del libro, ni red, ni archivos del equipo
+CSP_META = (b'<meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'; '
+            b"connect-src 'none'; form-action 'none'; frame-src 'none'; img-src epub: data: blob:; "
+            b'media-src epub: data:; font-src epub: data:"/>')
+HEAD = re.compile(rb"<head\b[^>]*>", re.I)
 MEDIA = {".xhtml": "application/xhtml+xml", ".html": "text/html", ".htm": "text/html", ".css": "text/css",
          ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".svg": "image/svg+xml",
          ".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2"}
@@ -258,6 +264,11 @@ if AVAILABLE:
                 job.fail(QWebEngineUrlRequestJob.Error.UrlNotFound)
                 return
             ext = posixpath.splitext(path)[1].lower()
+            if ext in (".xhtml", ".html", ".htm"):
+                # Un libro es de terceros: sus <script> y onerror= corrían junto a window.lnc (podían cambiar lo que
+                # se guarda) y podían pedir file:// o la red. Lo de la app va por runJavaScript, que la CSP no frena.
+                # En <meta>: la cabecera, con PySide, llegaba troceada letra a letra
+                data = HEAD.sub(lambda m: m[0] + CSP_META, data, count=1)
             buffer = QBuffer(job)
             buffer.setData(QByteArray(data))
             media = MEDIA.get(ext) or mimetypes.guess_type(path)[0] or "application/octet-stream"
@@ -283,7 +294,8 @@ if AVAILABLE:
             elif message.startswith("lnc-scroll "):
                 top, height, view = (int(x) for x in message.split()[1:4])
                 self.scrolled.emit(top, height, view)
-            elif level == QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel:
+            elif (level == QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel
+                  and not message.startswith("Refused to")):  # lo que la CSP frena del libro: buscado, no un fallo
                 LOG.warning("JavaScript: %s (%s:%s)", message, source, line)
 
     class EpubView(QWebEngineView):

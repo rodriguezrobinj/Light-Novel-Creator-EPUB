@@ -584,15 +584,10 @@ class OptionsDialog:
             name = shown["name"]
             data.update(engine=engine.currentText(), src=src.currentData(), dst=dst.currentData())
             data["models"][name] = model.currentText().strip()
-            typed = key.text().strip()
-            if typed:
-                try:
-                    data["keys"][name] = translate.protect(typed)
-                except OSError:
-                    data["keys"].pop(name, None)
-            elif translate.unprotect(data["keys"].get(name, "")):
-                # Solo borra si la clave era de este equipo: en modo portable no destruye la de otro PC
-                data["keys"][name] = ""
+            try:
+                data["keys"][name] = translate.kept_key(data["keys"].get(name, ""), key.text().strip())
+            except OSError:
+                data["keys"].pop(name, None)
             if translate.ENGINES[name].get("custom"):
                 data["base"] = base.text().strip()
 
@@ -738,7 +733,7 @@ class OptionsDialog:
 
         def keep():
             try:
-                secret = translate.protect(key.text().strip())
+                secret = translate.kept_key(data.get("key", ""), key.text().strip())
             except OSError:  # sin cifrar no se guarda
                 secret = ""
             data.update(engine=engine.currentData(), url=url.text().strip(), user=user.text().strip(), key=secret)

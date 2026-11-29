@@ -240,8 +240,22 @@ _SECRET_PATTERNS = (
 )
 
 
+# Claves en claro que pasaron por translate.protect/unprotect: se ocultan por su valor, se llame como se llame la
+# variable (key, typed, job["key"]) y sea del formato que sea (DeepL Pro, LanguageTool, un servidor propio)
+SECRETS = set()
+
+
+def secret(value):
+    """Apunta value como clave que no debe salir en el registro; lo devuelve tal cual."""
+    if isinstance(value, str) and len(value.strip()) >= 8:
+        SECRETS.add(value.strip())
+    return value
+
+
 def redact(text):
     """Sustituye claves API y cabeceras de autorización por «<oculto>» antes de guardar texto en el registro."""
+    for known in SECRETS:
+        text = text.replace(known, "<oculto>")
     for pat, repl in _SECRET_PATTERNS:
         text = pat.sub(repl, text)
     return text
@@ -252,6 +266,9 @@ def _scrub(name, value, depth=0):
     low = str(name).lower()
     if low in _SECRET_NAMES and value not in ("", None):
         return "<oculto>"
+    if isinstance(value, str):  # antes de que reprlib la corte: cortada, ni el valor ni la regex la reconocían
+        cleaned = redact(value)
+        return "<oculto>" if cleaned != value and len(value) < 200 else cleaned
     if isinstance(value, dict) and depth < 2:
         cleaned = {}
         for k, v in list(value.items())[:12]:
