@@ -70,7 +70,7 @@ def _has_book(window, root):
     if isinstance(prop, bool):
         return prop
     if hasattr(window, "book"):
-        return getattr(window, "book") is not None
+        return window.book is not None
     return None
 
 
