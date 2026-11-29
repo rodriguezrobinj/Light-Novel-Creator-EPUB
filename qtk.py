@@ -9,8 +9,8 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QItemSelectionModel, QObject, 
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPalette,
                            QPen, QPixmap, QPolygonF, QTextCharFormat, QTextCursor, QTextFormat)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-                               QLayout, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
+                               QLabel, QLayout, QPushButton,
                                QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem, QTabBar, QTextEdit, QToolTip, QTreeWidget, QTreeWidgetItem,
                                QWidget)
@@ -1244,3 +1244,46 @@ def use_caption(window):
             # hace que Windows lo vuelva a pedir (WM_NCCALCSIZE, caption_event) sin moverlo ni cambiar su tamaño
             import ctypes
             ctypes.windll.user32.SetWindowPos(int(window.winId()), 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+
+
+def label(text="", name=None):
+    w = QLabel(text)
+    if name:
+        w.setObjectName(name)
+    return w
+
+
+def button(text, command, name=None):
+    w = QPushButton(text)
+    w.clicked.connect(lambda: command())
+    if name:
+        w.setObjectName(name)
+    return w
+
+
+def row(*widgets, margins=(0, 0, 0, 0), spacing=6):
+    """Fila horizontal; un número en widgets es un hueco elástico con ese peso."""
+    box = QHBoxLayout()
+    box.setContentsMargins(*margins)
+    box.setSpacing(spacing)
+    for widget in widgets:
+        if isinstance(widget, int):
+            box.addStretch(widget)
+        elif isinstance(widget, QWidget):
+            box.addWidget(widget)
+        else:
+            box.addLayout(widget)
+    return box
+
+
+def lock(splitter):
+    """Divisor fijo: las listas tienen su tamaño y no se arrastran (el reparto lo dan los factores de estiramiento)."""
+    for n in range(1, splitter.count()):
+        splitter.handle(n).setEnabled(False)
+        splitter.handle(n).setCursor(Qt.CursorShape.ArrowCursor)
+
+
+def ask_line(parent, title, label, text):
+    """Una línea de texto pedida al usuario, o None si cancela."""
+    value, ok = QInputDialog.getText(parent, title, label, text=text)
+    return value if ok else None
