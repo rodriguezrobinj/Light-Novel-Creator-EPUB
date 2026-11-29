@@ -2,18 +2,20 @@
 import bisect
 import os
 import re
+import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import pymupdf
-from PySide6.QtCore import (QEasingCurve, QEvent, QItemSelectionModel, QObject, QPoint, QPointF, QRectF, Qt, QTimer,
-                            QVariantAnimation, Signal)
+from PySide6.QtCore import (QEasingCurve, QEvent, QItemSelectionModel, QObject, QPoint, QPointF, QRectF, QSize, Qt,
+                            QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPalette,
                            QPen, QPixmap, QPolygonF, QTextCharFormat, QTextCursor, QTextFormat)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
-                               QLabel, QLayout, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
+                               QInputDialog, QLabel, QLayout, QPushButton,
                                QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
-                               QStyleOptionViewItem, QTabBar, QTextEdit, QToolTip, QTreeWidget, QTreeWidgetItem,
-                               QWidget)
+                               QStyleOptionViewItem, QTabBar, QTextEdit, QToolButton, QToolTip, QTreeWidget,
+                               QTreeWidgetItem, QWidget)
 
 import registro
 
@@ -1287,3 +1289,72 @@ def ask_line(parent, title, label, text):
     """Una línea de texto pedida al usuario, o None si cancela."""
     value, ok = QInputDialog.getText(parent, title, label, text=text)
     return value if ok else None
+
+
+def confirm_name(chosen, final, parent=None):
+    """El diálogo de guardar solo pregunta antes de pisar el nombre elegido; si luego cambia (la extensión o el
+    .kepub.epub del Kobo se añaden después), un archivo con el nombre final se reemplaza solo si el usuario quiere."""
+    return (os.path.normcase(chosen) == os.path.normcase(final) or not Path(final).exists()
+            or messagebox.askyesno("Reemplazar", f"Ya existe «{Path(final).name}».\n\n¿Reemplazarlo?", parent=parent))
+
+
+def scaled_jpeg(data, width, height):
+    """Una lámina JPEG ya reducida a caber en width×height, o None si no es JPEG o Qt no la lee. Qt la descodifica
+    a 1/2, 1/4 u 1/8 de su tamaño: 2,4 veces más rápido que entera con MuPDF (las 15 de Strange Grief 1, 0,3 s)."""
+    if data[:2] != b"\xff\xd8":
+        return None
+    from PySide6.QtCore import QBuffer, QByteArray
+    from PySide6.QtGui import QImageReader
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    reader = QImageReader(buffer, b"jpeg")
+    size = reader.size()
+    if not size.isValid():
+        return None
+    if size.width() > width or size.height() > height:
+        size.scale(QSize(width, height), Qt.AspectRatioMode.KeepAspectRatio)
+        reader.setScaledSize(size)
+    image = reader.read()
+    return None if image.isNull() else image
+
+
+def menu_button(text, menu):
+    w = QToolButton(objectName="menu")  # con la flecha de las listas (QSS), no «▾» de texto
+    w.setText(text)
+    w.setMenu(menu)
+    w.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    attach(w, menu)
+    return w
+
+
+def attach(button, menu):
+    """El menú sale pegado al botón y al menos de su ancho, y el botón se queda marcado (:open en el QSS): se ve
+    como el botón que se despliega, no como otra ventana."""
+    import editor  # aquí: editor importa qtk
+    menu.setObjectName("drop")  # sin borde arriba: sigue al botón (QSS)
+    menu.aboutToShow.connect(lambda: menu.setMinimumWidth(button.width()))
+    # Un menú más ancho que su botón lleva su borde de arriba solo donde el botón ya no lo tapa: a la derecha y, si
+    # no cabe en la pantalla y se corre a la izquierda, también a la izquierda del botón
+    seam, left = QFrame(menu, objectName="seam"), QFrame(menu, objectName="seam")
+
+    def place(event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Resize):
+            # Sin sitio debajo (barra de abajo en pantalla completa) se abre encima: la unión va arriba (up)
+            up = menu.y() < button.mapToGlobal(QPoint(0, 0)).y()
+            if menu.property("up") != up:
+                for widget in (menu, button):
+                    widget.setProperty("up", up)
+                    widget.style().unpolish(widget)
+                    widget.style().polish(widget)
+            dx, y = button.mapToGlobal(QPoint(0, 0)).x() - menu.x(), menu.height() - 1 if up else 0
+            seam.setGeometry(dx + button.width() - 1, y, max(0, menu.width() - dx - button.width() + 1), 1)
+            left.setGeometry(0, y, max(0, dx), 1)
+        return False
+
+    editor.watch(menu, place)
+    # El clic en el botón que cierra el menú no lo vuelve a abrir: tras cerrar otra lista con Esc, Qt repetía ese
+    # clic sobre el botón, ya en otra vuelta de eventos (de ahí el plazo y no un aviso inmediato)
+    closed = [0.0]
+    menu.aboutToHide.connect(lambda: closed.__setitem__(0, time.monotonic()))
+    editor.watch(button, lambda event: event.type() == QEvent.Type.MouseButtonPress
+                 and time.monotonic() - closed[0] < 0.25)
