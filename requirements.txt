@@ -8,4 +8,4 @@ pyside6-webengine==6.12.0.140
 segno==1.6.6
 spylls==0.1.7
 pyphen==0.18.1
-fonttools==4.60.1
+fonttools==4.60.2
