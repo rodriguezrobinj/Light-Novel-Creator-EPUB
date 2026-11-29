@@ -57,6 +57,7 @@ import convert
 import editor
 import faithful
 import grammar
+import illustrations
 import options
 import qtk
 import registro
@@ -68,7 +69,8 @@ import updater
 import upscale
 import versions
 from qtk import filedialog, messagebox
-from qtk import ask_line as _ask_line, button as _button, label as _label, lock as _lock, row as _row
+from qtk import (ask_line as _ask_line, attach as _attach, button as _button, label as _label, lock as _lock,
+                 menu_button as _menu_button, row as _row)
 
 # Programas de Windows por su ruta, y sin buscar en la carpeta actual: un explorer.exe o un java.exe puesto en la
 # carpeta del PDF (una descarga) se ejecutaría en vez del de Windows
@@ -235,26 +237,6 @@ def _issue_key(issue):
 def _swap_image(book, k, data):
     """Cambia la imagen del bloque k en una lista nueva: la de antes queda intacta para deshacer."""
     book.blocks = book.blocks[:k] + [dataclasses.replace(book.blocks[k], image=data)] + book.blocks[k + 1:]
-
-
-def _scaled_jpeg(data, width, height):
-    """Una lámina JPEG ya reducida a caber en width×height, o None si no es JPEG o Qt no la lee. Qt la descodifica
-    a 1/2, 1/4 u 1/8 de su tamaño: 2,4 veces más rápido que entera con MuPDF (las 15 de Strange Grief 1, 0,3 s)."""
-    if data[:2] != b"\xff\xd8":
-        return None
-    from PySide6.QtCore import QBuffer, QByteArray
-    from PySide6.QtGui import QImageReader
-    buffer = QBuffer()
-    buffer.setData(QByteArray(data))
-    reader = QImageReader(buffer, b"jpeg")
-    size = reader.size()
-    if not size.isValid():
-        return None
-    if size.width() > width or size.height() > height:
-        size.scale(QSize(width, height), Qt.AspectRatioMode.KeepAspectRatio)
-        reader.setScaledSize(size)
-    image = reader.read()
-    return None if image.isNull() else image
 
 
 def _diff_spans(before, after):
@@ -458,48 +440,6 @@ REGEX_ERRORS = (("missing )", "falta cerrar un paréntesis"), ("unbalanced paren
                 ("invalid group reference", "ese grupo «\\N» no existe en la expresión"),
                 ("unknown group name", "ese grupo «\\g<…>» no existe en la expresión"),
                 ("missing group name", "falta el nombre del grupo en «\\g<…>»"))
-
-
-IMAGE_TYPES = [("Imagen", "*.jpg *.jpeg *.png *.webp")]
-
-
-def _image_ext(data):
-    return "png" if data[:4] == b"\x89PNG" else "jpg"
-
-
-def _image_size(data):
-    """(ancho, alto) de una imagen, de su cabecera: descodificarla entera para eso era la mitad de lo que tardaba en
-    abrirse «Ilustraciones…» (Eminence 7, 21 láminas: 0,29 s)."""
-    from PySide6.QtCore import QBuffer, QByteArray
-    from PySide6.QtGui import QImageReader
-    buffer = QBuffer()
-    buffer.setData(QByteArray(data))
-    image = QImageReader(buffer).size()
-    if not image.isValid():
-        image = QImage.fromData(data).size()
-    return image.width(), image.height()
-
-
-def _image_info(data):
-    """«1200×1700 px · 340 KB · JPEG» de una imagen."""
-    width, height = _image_size(data)
-    return f"{width}×{height} px · {max(1, round(len(data) / 1024))} KB · {_image_ext(data).upper()}"
-
-
-THUMB_BOX = (72, 72)  # miniatura de la lista de ilustraciones: marco cuadrado, igual para verticales y apaisadas
-
-
-def _framed_thumb(data):
-    """La imagen reducida y centrada en un marco transparente de THUMB_BOX: todas las filas, iguales."""
-    # Ya reducida al descodificar (_scaled_jpeg): entera, la otra mitad de lo que tardaba «Ilustraciones…»
-    image = (_scaled_jpeg(data, *THUMB_BOX) or QImage.fromData(data)).scaled(*THUMB_BOX, Qt.AspectRatioMode.KeepAspectRatio,
-                                         Qt.TransformationMode.SmoothTransformation)
-    framed = QPixmap(*THUMB_BOX)
-    framed.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(framed)
-    painter.drawImage((THUMB_BOX[0] - image.width()) // 2, (THUMB_BOX[1] - image.height()) // 2, image)
-    painter.end()
-    return framed
 
 
 def _images():
@@ -845,13 +785,6 @@ def _write_checked(book, chapters, out, removed, options, progress=None):
 def _epub_name(path, kepub):
     """Nombre del EPUB: el Kobo solo usa su motor KEPUB si el archivo acaba en .kepub.epub."""
     return re.sub(r"(\.kepub)?\.epub$", "", str(path), flags=re.I) + (".kepub.epub" if kepub else ".epub")
-
-
-def _confirm_name(chosen, final, parent=None):
-    """El diálogo de guardar solo pregunta antes de pisar el nombre elegido; si luego cambia (la extensión o el
-    .kepub.epub del Kobo se añaden después), un archivo con el nombre final se reemplaza solo si el usuario quiere."""
-    return (os.path.normcase(chosen) == os.path.normcase(final) or not Path(final).exists()
-            or messagebox.askyesno("Reemplazar", f"Ya existe «{Path(final).name}».\n\n¿Reemplazarlo?", parent=parent))
 
 
 def _out(source):
@@ -1906,47 +1839,6 @@ def _skeleton_strip(width, height):
     """Miniaturas de la tira mientras se analiza, donde irán las de verdad (Strip: márgenes 4, separación 6)."""
     thumb = int(THUMB_HEIGHT * 0.71)
     return [QRectF(4 + n * (thumb + 6), 4, thumb, THUMB_HEIGHT) for n in range(width // (thumb + 6) + 1)]
-
-
-def _menu_button(text, menu):
-    button = QToolButton(objectName="menu")  # con la flecha de las listas (QSS), no «▾» de texto
-    button.setText(text)
-    button.setMenu(menu)
-    button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-    _attach(button, menu)
-    return button
-
-
-def _attach(button, menu):
-    """El menú sale pegado al botón y al menos de su ancho, y el botón se queda marcado (:open en el QSS): se ve
-    como el botón que se despliega, no como otra ventana."""
-    menu.setObjectName("drop")  # sin borde arriba: sigue al botón (QSS)
-    menu.aboutToShow.connect(lambda: menu.setMinimumWidth(button.width()))
-    # Un menú más ancho que su botón lleva su borde de arriba solo donde el botón ya no lo tapa: a la derecha y, si
-    # no cabe en la pantalla y se corre a la izquierda, también a la izquierda del botón
-    seam, left = QFrame(menu, objectName="seam"), QFrame(menu, objectName="seam")
-
-    def place(event):
-        if event.type() in (QEvent.Type.Show, QEvent.Type.Resize):
-            # Sin sitio debajo (barra de abajo en pantalla completa) se abre encima: la unión va arriba (up)
-            up = menu.y() < button.mapToGlobal(QPoint(0, 0)).y()
-            if menu.property("up") != up:
-                for widget in (menu, button):
-                    widget.setProperty("up", up)
-                    widget.style().unpolish(widget)
-                    widget.style().polish(widget)
-            dx, y = button.mapToGlobal(QPoint(0, 0)).x() - menu.x(), menu.height() - 1 if up else 0
-            seam.setGeometry(dx + button.width() - 1, y, max(0, menu.width() - dx - button.width() + 1), 1)
-            left.setGeometry(0, y, max(0, dx), 1)
-        return False
-
-    editor.watch(menu, place)
-    # El clic en el botón que cierra el menú no lo vuelve a abrir: tras cerrar otra lista con Esc, Qt repetía ese
-    # clic sobre el botón, ya en otra vuelta de eventos (de ahí el plazo y no un aviso inmediato)
-    closed = [0.0]
-    menu.aboutToHide.connect(lambda: closed.__setitem__(0, time.monotonic()))
-    editor.watch(button, lambda event: event.type() == QEvent.Type.MouseButtonPress
-                 and time.monotonic() - closed[0] < 0.25)
 
 
 def _combo(var, values, width, other=None, changed=None):
@@ -4247,7 +4139,7 @@ class App:
                                               initialdir=folder if folder and Path(folder).is_dir() else self.pdf.parent,
                                               initialfile=_epub_name(self.out_name(), self.kepub_var.get()))
         out = _epub_name(chosen, self.kepub_var.get())  # sin extensión, o .kepub.epub para el Kobo
-        if not chosen or not _confirm_name(chosen, out):
+        if not chosen or not qtk.confirm_name(chosen, out):
             return
         if Path(out).resolve() == Path(self.pdf).resolve():  # el EPUB abierto: se lee mientras se escribe
             messagebox.showerror("Generar EPUB", "Ese es el EPUB original: elige otro nombre.")
@@ -4274,7 +4166,7 @@ class App:
         chosen = filedialog.asksaveasfilename(filetypes=[("PDF", "*.pdf")], initialdir=self.pdf.parent,
                                               initialfile=f"{_out(self.pdf).name} ({size}).pdf")
         out = chosen if chosen.lower().endswith(".pdf") else chosen + ".pdf"
-        if not chosen or not _confirm_name(chosen, out):
+        if not chosen or not qtk.confirm_name(chosen, out):
             return
         if Path(out).resolve() == Path(self.pdf).resolve():  # mismo nombre que el original: lo pisaría
             messagebox.showerror("Generar PDF", "Ese es el PDF original: elige otro nombre.")
@@ -5506,7 +5398,7 @@ class App:
 
     def replace_image(self, k, parent=None):
         """Elige un archivo para la ilustración del bloque k y, tras ver el antes y el después, la cambia."""
-        path = filedialog.askopenfilename(filetypes=IMAGE_TYPES, parent=parent)
+        path = filedialog.askopenfilename(filetypes=illustrations.IMAGE_TYPES, parent=parent)
         if not path:
             return False
         try:
@@ -5544,7 +5436,7 @@ class App:
 
     def image_name(self, n, k):
         """Nombre del archivo exportado de la ilustración número n (desde 1): «Reemplazar desde carpeta» lo busca."""
-        return f"ilustracion-{n:02d}-pag-{self.book.blocks[k].page:03d}.{_image_ext(self.book.blocks[k].image)}"
+        return f"ilustracion-{n:02d}-pag-{self.book.blocks[k].page:03d}.{illustrations.image_ext(self.book.blocks[k].image)}"
 
     def image_title(self, n, k):
         """«Ilustración 3 · pág. 12 · Capítulo 2: …», y «(descartada)» si no va al EPUB."""
@@ -5581,7 +5473,7 @@ class App:
             side = QVBoxLayout()
             side.addWidget(_label(caption, "title"), 0, Qt.AlignmentFlag.AlignHCenter)
             side.addWidget(picture, 1)
-            side.addWidget(_label(_image_info(data), "muted"), 0, Qt.AlignmentFlag.AlignHCenter)
+            side.addWidget(_label(illustrations.image_info(data), "muted"), 0, Qt.AlignmentFlag.AlignHCenter)
             sides.append(side)
         column.addLayout(_row(*sides, spacing=16))
         answer = {"value": None}
@@ -5639,175 +5531,7 @@ class App:
         """Herramientas → «Ilustraciones…»: todas las del libro con su miniatura, para exportarlas (una o todas),
         cambiarlas (una, o las de una carpeta con los nombres de la exportación) viendo antes y después y describirlas
         (el texto que lee un lector de pantalla)."""
-        if not self.book or self.raise_tool("images_window"):
-            return
-        order = self.image_blocks()
-        if not order:
-            messagebox.showinfo("Ilustraciones", "Este libro no tiene ilustraciones.")
-            return
-        win, column = self.dialog("Ilustraciones")
-        win.resize(*theme.DIALOG["l"])
-        listing = QListWidget()
-        # Por píxeles: por filas, al final quedaba el trozo de una fila vacío abajo y arriba no
-        listing.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        listing.setIconSize(QSize(*THUMB_BOX))
-        listing.setMinimumWidth(400)
-        # Filas iguales: el icono de una ilustración apaisada era más bajo y la fila se encogía; un título largo
-        # abría una barra horizontal. Se recorta con «…» y se lee entero al pasar el ratón.
-        listing.setUniformItemSizes(True)
-        listing.setTextElideMode(Qt.TextElideMode.ElideRight)
-        listing.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        listing.setSpacing(2)
-        preview_card = QFrame(objectName="card")
-        preview_box = QVBoxLayout(preview_card)
-        preview_box.setContentsMargins(theme.SPACE["pad"], theme.SPACE["pad"], theme.SPACE["pad"], theme.SPACE["pad"])
-        preview = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
-        preview.setMinimumSize(320, 340)
-        preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        preview_box.addWidget(preview, 1)
-        info = _label("", "muted")
-        info.setWordWrap(True)
-        described = _label("")  # su descripción, a la vista: antes había que ir a otra herramienta para verla
-        described.setWordWrap(True)
-        described.setTextFormat(Qt.TextFormat.PlainText)
-        right = QVBoxLayout()
-        right.addWidget(preview_card, 1)
-        right.addWidget(info)
-        right.addWidget(described)
-        body = _row(listing, right, spacing=theme.SPACE["section"])
-        body.setStretch(1, 1)
-        column.addLayout(body, 1)
-        note = _label("", "muted")
-        shown_pixmap = [None]
-
-        def draw_preview():
-            pixmap = shown_pixmap[0]
-            if pixmap is None or pixmap.isNull():
-                return
-            w, h = max(120, preview.width()), max(120, preview.height())
-            preview.setPixmap(pixmap.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio,
-                                            Qt.TransformationMode.SmoothTransformation))
-
-        editor.watch(preview, lambda e: e.type() == QEvent.Type.Resize and draw_preview() and False)
-
-        def fill(row=0):
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                listing.clear()
-                for n, k in enumerate(order, 1):
-                    text = f"{self.image_title(n, k)}\n{_image_info(self.book.blocks[k].image)}"
-                    item = QListWidgetItem(QIcon(_framed_thumb(self.book.blocks[k].image)), text)
-                    item.setToolTip(text)
-                    item.setSizeHint(QSize(0, THUMB_BOX[1] + 8))
-                    item.setData(Qt.ItemDataRole.UserRole, k)
-                    listing.addItem(item)
-                listing.setCurrentRow(min(row, listing.count() - 1))
-            finally:
-                QApplication.restoreOverrideCursor()
-
-        def show(row):
-            if row < 0:
-                return
-            k = order[row]
-            pixmap = QPixmap()
-            pixmap.loadFromData(self.book.blocks[k].image)
-            shown_pixmap[0] = pixmap
-            draw_preview()
-            info.setText(f"{self.image_title(row + 1, k)}\n{_image_info(self.book.blocks[k].image)} · "
-                         f"se exporta como {self.image_name(row + 1, k)}")
-            alt = self.alts.get(convert.image_key(self.book.blocks[k].image), "")
-            described.setText(f"Descripción: {alt}" if alt else "Sin descripción: el lector de pantalla dirá "
-                                                               + self.default_alt(k))
-
-        def folder_of_book():
-            return str(self.pdf.parent) if self.pdf else self.settings.get("folder")
-
-        def export_all():
-            folder = filedialog.askdirectory(initialdir=folder_of_book(), title="Carpeta para las ilustraciones",
-                                             parent=win)
-            if folder:
-                n = self.export_images(order, folder)
-                note.setText(f"{convert.counted(n, 'ilustración', 'ilustraciones')} exportadas en {folder}")
-
-        def export_one():
-            row = listing.currentRow()
-            name = self.image_name(row + 1, order[row])
-            chosen = filedialog.asksaveasfilename(initialfile=name, initialdir=folder_of_book(), filetypes=IMAGE_TYPES,
-                                                  parent=win)
-            path = chosen if Path(chosen).suffix else chosen + Path(name).suffix
-            if chosen and _confirm_name(chosen, path, win):
-                Path(path).write_bytes(self.book.blocks[order[row]].image)
-                note.setText(f"Exportada en {path}")
-
-        def replace_one():
-            row = listing.currentRow()
-            if self.replace_image(order[row], win):
-                fill(row)
-                note.setText("Ilustración cambiada · Ctrl+Z en la ventana principal para deshacer")
-
-        def improve(ks):
-            small = self.small_images(ks)
-            if not small:
-                note.setText(f"{'Ya tiene' if len(ks) == 1 else 'Todas tienen'} buen tamaño para el perfil "
-                             f"({self.upscale_target()} px de lado mayor): no hace falta mejorar")
-                return
-            row = listing.currentRow()
-
-            def finished(count):
-                if shiboken6.isValid(win):
-                    fill(row)
-                    note.setText(f"{convert.counted(count, 'ilustración mejorada', 'ilustraciones mejoradas')}"
-                                 + (" · Ctrl+Z en la ventana principal para deshacer" if count else ""))
-
-            self.improve_images(small, win, finished)
-
-        def describe_one():
-            row = listing.currentRow()
-            if self.describe(order[row], win) is not None:
-                show(row)
-
-        def replace_folder():
-            folder = filedialog.askdirectory(initialdir=folder_of_book(), title="Carpeta con las ilustraciones nuevas",
-                                             parent=win)
-            if not folder:
-                return
-            result = self.replace_from_folder(folder, win)
-            if result is None:
-                note.setText("Cancelado: no se cambió ninguna ilustración")
-            elif not result[2]:
-                note.setText("En esa carpeta no hay ilustraciones cambiadas con los nombres de la exportación "
-                             "(ilustracion-01-pag-005.jpg…)")
-            else:
-                fill(listing.currentRow())
-                note.setText(f"{convert.counted(result[0], 'ilustración reemplazada', 'ilustraciones reemplazadas')}"
-                             + (f" · {result[1]} saltadas" if result[1] else "")
-                             + (" · Ctrl+Z en la ventana principal para deshacer" if result[0] else ""))
-
-        listing.currentRowChanged.connect(show)
-        column.addWidget(note)
-        export_menu = QMenu(win)
-        export_menu.addAction("Exportar esta…", export_one)
-        export_menu.addAction("Exportar todas…", export_all)
-        replace_menu = QMenu(win)
-        replace_menu.addAction("Cambiar esta…", replace_one)
-        replace_menu.addAction("Cambiar desde carpeta…", replace_folder)
-        improve_menu = QMenu(win)
-        improve_menu.addAction("Esta ilustración", lambda: improve([order[listing.currentRow()]]))
-        improve_menu.addAction("Las pequeñas…", lambda: improve(order))
-        export_btn = _menu_button("Exportar", export_menu)
-        replace_btn = _menu_button("Cambiar", replace_menu)
-        improve_btn = _menu_button("Mejorar", improve_menu)
-        improve_btn.setToolTip("Agrandar y quitar los artefactos del JPEG con IA (Real-ESRGAN), hasta el tamaño de "
-                               "las imágenes del perfil")
-        close_btn = _button("Cerrar", win.close)  # secundario: hay acciones propias en el diálogo
-        column.addLayout(_row(export_btn, replace_btn, improve_btn, _button("Describir…", describe_one), 1, close_btn))
-        fill()
-        win.show()
-        win.parts = {"list": listing, "note": note, "preview": preview, "described": described,
-                     "describe": describe_one, "export_all": export_all, "export_one": export_one,
-                     "replace_one": replace_one, "replace_folder": replace_folder,
-                     "improve_btn": improve_btn, "improve_menu": improve_menu}
-        self.images_window = win
+        illustrations.show(self)
 
     def upscale_target(self):
         """Lado mayor al que se mejoran las ilustraciones: el de «Tamaño de las imágenes» si se reducen; si no, el de
@@ -5817,7 +5541,7 @@ class App:
     def small_images(self, ks):
         """Las ilustraciones de ks que no llegan al tamaño del perfil: las que Real-ESRGAN puede mejorar."""
         target = self.upscale_target()
-        return [k for k in ks if upscale.scale_for(*_image_size(self.book.blocks[k].image), target)]
+        return [k for k in ks if upscale.scale_for(*illustrations.image_size(self.book.blocks[k].image), target)]
 
     def improve_images(self, ks, parent=None, then=None):
         """«Mejorar»: Real-ESRGAN agranda y limpia las ilustraciones ks en el proceso de trabajo; luego, cada una con
@@ -5844,7 +5568,7 @@ class App:
                 if answer is None:
                     break
                 if answer == "replace":
-                    changes.append((k, data, _store_bytes(data, "." + _image_ext(data))))
+                    changes.append((k, data, _store_bytes(data, "." + illustrations.image_ext(data))))
             if changes:
                 self.replace_images(changes)
                 self.status.setText(f"{convert.counted(len(changes), 'ilustración mejorada', 'ilustraciones mejoradas')}"
@@ -6426,7 +6150,7 @@ class App:
                                               filetypes=[("Página web", "*.html"), ("Tabla para Excel", "*.csv")],
                                               title="Exportar el informe de calidad")
         path = chosen if Path(chosen).suffix else chosen + ".html"
-        if not chosen or not _confirm_name(chosen, path, parent):
+        if not chosen or not qtk.confirm_name(chosen, path, parent):
             return
         try:
             convert.export_report(report, path, self.title_var.get() or self.book.title, score)
@@ -7023,7 +6747,7 @@ class App:
         chosen = filedialog.asksaveasfilename(filetypes=[("EPUB", "*.epub")], initialdir=Path(pdfs[0]).parent,
                                               initialfile=_epub_name("Recopilatorio", self.kepub_var.get()))
         out = _epub_name(chosen, self.kepub_var.get())
-        if not chosen or not _confirm_name(chosen, out):
+        if not chosen or not qtk.confirm_name(chosen, out):
             return
         self.save_review()  # el tomo abierto entra con lo revisado hasta ahora
         options = self.new_book_options()
@@ -10822,9 +10546,9 @@ class TextEditor:
 
         def export():
             name = path.rsplit("/", 1)[-1]
-            chosen = filedialog.asksaveasfilename(initialfile=name, filetypes=IMAGE_TYPES, parent=win)
+            chosen = filedialog.asksaveasfilename(initialfile=name, filetypes=illustrations.IMAGE_TYPES, parent=win)
             target = chosen if Path(chosen).suffix else chosen + Path(name).suffix
-            if chosen and _confirm_name(chosen, target, win):
+            if chosen and qtk.confirm_name(chosen, target, win):
                 Path(target).write_bytes(data)
                 described.setText(f"Exportada en {target}")
 
@@ -11737,7 +11461,7 @@ class TextEditor:
 
     def insert_image(self):
         """Imagen de un archivo tras el párrafo del cursor: al aceptar, una ilustración nueva del libro."""
-        path = filedialog.askopenfilename(filetypes=IMAGE_TYPES, parent=self.win)
+        path = filedialog.askopenfilename(filetypes=illustrations.IMAGE_TYPES, parent=self.win)
         if not path:
             return
         try:
@@ -13658,7 +13382,7 @@ class TextEditor:
                 ink = self.colors["ink"] if block.kind == "break" else None
                 key = (hash(block.image), len(block.image), ink)
                 if key not in memo:
-                    image = _scaled_jpeg(block.image, 1260, 3 * editor.THUMB) if ink is None else None
+                    image = qtk.scaled_jpeg(block.image, 1260, 3 * editor.THUMB) if ink is None else None
                     try:
                         # el adorno transparente, del color del texto: un símbolo más, no una foto con fondo blanco
                         image = image or qtk.qimage(pymupdf.Pixmap(block.image), ink)

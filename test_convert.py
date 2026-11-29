@@ -2222,12 +2222,13 @@ def test_editor_pictures_are_read_once_and_reduced():
     # Un JPEG, Qt lo descodifica ya reducido (2,4 veces más rápido); lo demás va por MuPDF
     import io
     from PIL import Image
+    import qtk
     data = io.BytesIO()
     Image.new("RGB", (1600, 2400), (120, 30, 200)).save(data, "JPEG")
-    small = app._scaled_jpeg(data.getvalue(), 1260, 3 * editor.THUMB)
+    small = qtk.scaled_jpeg(data.getvalue(), 1260, 3 * editor.THUMB)
     assert small.height() == 3 * editor.THUMB and small.width() == 320, small.size()
     assert small.pixelColor(10, 10).blue() > 150  # sus colores, no un gris
-    assert app._scaled_jpeg(big.tobytes("png"), 1260, 480) is None
+    assert qtk.scaled_jpeg(big.tobytes("png"), 1260, 480) is None
 
 
 def test_editor_opens_without_extra_work_and_without_holes():
@@ -3725,6 +3726,7 @@ def test_window_illustrations_list_rows_are_even():
     from PySide6.QtCore import Qt
 
     import app
+    import illustrations
 
     B = convert.Block
     title = "Capítulo II: ¡Esta Vez Seguro Que No Descubren Nuestro Escondite En El Bosque Del Norte!"
@@ -3736,12 +3738,12 @@ def test_window_illustrations_list_rows_are_even():
     root.update()
     listing = root.dialogs()[-1].parts["list"]
     rows = [listing.visualItemRect(listing.item(n)).height() for n in range(listing.count())]
-    icons = [listing.item(n).icon().pixmap(app.QSize(*app.THUMB_BOX)).size().toTuple() for n in range(listing.count())]
+    icons = [listing.item(n).icon().pixmap(app.QSize(*illustrations.THUMB_BOX)).size().toTuple() for n in range(listing.count())]
     scroll = listing.horizontalScrollBar().isVisible(), listing.horizontalScrollBarPolicy()
     tip = listing.item(0).toolTip()
     window.close()
-    assert len(set(rows)) == 1 and rows[0] >= app.THUMB_BOX[1], rows
-    assert set(icons) == {app.THUMB_BOX}, icons
+    assert len(set(rows)) == 1 and rows[0] >= illustrations.THUMB_BOX[1], rows
+    assert set(icons) == {illustrations.THUMB_BOX}, icons
     assert scroll == (False, Qt.ScrollBarPolicy.ScrollBarAlwaysOff), scroll
     assert title in tip, tip
 
@@ -19613,6 +19615,7 @@ def test_window_improve_small_illustrations():
     las que no llegan al tamaño del perfil, enseña el antes y el después y lo aceptado se deshace con un Ctrl+Z. La
     nueva queda guardada en la carpeta de ilustraciones (la revisión apunta ahí)."""
     import app
+    import illustrations
     import upscale
 
     small, big = _picture(300, 400), _picture(1600, 1200)
@@ -19654,7 +19657,7 @@ def test_window_improve_small_illustrations():
         window.close()
     assert "45 MB" in no_download[0][0] and no_download[1] == [], no_download
     assert "Ya tiene buen tamaño" in big_note and len(calls) == 1, (big_note, calls)
-    assert shown == [(1, False)] and max(app._image_size(improved)) == 1400, (shown, app._image_size(improved))
+    assert shown == [(1, False)] and max(illustrations.image_size(improved)) == 1400, (shown, illustrations.image_size(improved))
     assert "1 ilustración mejorada" in note, note
     assert stored and Path(stored[-1][2]).read_bytes() == improved and undone == small, stored
 
