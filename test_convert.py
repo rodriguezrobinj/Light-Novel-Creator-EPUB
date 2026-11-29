@@ -7806,6 +7806,81 @@ def test_window_editor_accept_with_steps_that_change_nothing():
     assert undone == ["Uno.", "Dos."], undone
 
 
+def test_window_editor_noop_format_adds_no_undo():
+    """Una orden de formato que no cambia nada (alinear a la izquierda lo que ya está a la izquierda, centrar dos
+    veces, quitar recuadro/lista inexistente, etc.) no crea un paso de deshacer: un solo Ctrl+Z deshace el cambio real anterior."""
+    import app
+    from PySide6.QtGui import QTextCursor
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Párrafo uno."), B("p", 2, "Párrafo dos.")], [0])
+    doc = editor.sheet.document()
+    block = doc.findBlockByNumber(1)
+
+    # 1. Cambio real de texto
+    cursor = QTextCursor(block)
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+    cursor.insertText(" Editado.")
+    root.update()
+    assert block.text() == "Párrafo uno. Editado."
+
+    # 2. Alinear a la izquierda un párrafo que ya está a la izquierda (no-op)
+    editor.sheet.setTextCursor(QTextCursor(block))
+    editor.do("set_align", None)
+    root.update()
+
+    # Un solo Ctrl+Z / undo debe deshacer el cambio real de texto
+    editor.do("undo")
+    root.update()
+    assert block.text() == "Párrafo uno."
+
+    # 3. Rehacer el cambio de texto para probar con formato centrado
+    editor.do("redo")
+    root.update()
+    assert block.text() == "Párrafo uno. Editado."
+
+    # 4. Centrar el párrafo (cambio real de formato: 1 paso de deshacer)
+    editor.do("set_align", "center")
+    root.update()
+    assert editor.sheet.is_centered()
+
+    # 5. Centrarlo otra vez (orden no-op: ya está centrado)
+    editor.do("set_align", "center")
+    root.update()
+    assert editor.sheet.is_centered()
+
+    # 6. Otras órdenes no-op sobre el mismo párrafo para verificar que tampoco añaden pasos
+    editor.do("set_frame", None)  # ya está fuera de recuadro
+    editor.do("set_list", None)   # ya está fuera de lista
+    root.update()
+
+    # Un solo deshacer revierte el centrado real (vuelve a la izquierda)
+    editor.do("undo")
+    root.update()
+    assert not editor.sheet.is_centered()
+
+    # El siguiente deshacer revierte el texto real
+    editor.do("undo")
+    root.update()
+    assert block.text() == "Párrafo uno."
+
+    # 7. Selección múltiple: alinear a la izquierda dos párrafos que ya están a la izquierda no añade pasos
+    b2 = doc.findBlockByNumber(2)
+    cur = QTextCursor(doc)
+    cur.setPosition(block.position())
+    cur.setPosition(b2.position() + b2.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+    editor.sheet.setTextCursor(cur)
+    editor.do("set_align", None)
+    root.update()
+    # Rehacer debe seguir disponible para rehacer el texto real si no se introdujo ningún paso no-op
+    assert editor.redo_btn.isEnabled()
+    editor.do("redo")
+    root.update()
+    assert block.text() == "Párrafo uno. Editado."
+
+    editor.win.done(0)
+    window.close()
+
+
 def test_window_editor_undo_after_accepting_a_scene_break_or_picture():
     """Tras poner un separador de escena o una imagen nueva y aceptar, al reabrir el editor Ctrl+Z los quita: la hoja
     los enseña como [Separador N] e [Ilustración N], no como se escribieron («* * *», [Imagen x.jpg]), y el deshacer

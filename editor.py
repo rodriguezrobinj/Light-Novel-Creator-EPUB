@@ -3545,8 +3545,8 @@ class Sheet(QTextEdit):
             return
         start, end = cursor.selectionStart(), cursor.selectionEnd()
         piece = QTextCursor(self.document())
-        piece.beginEditBlock()
         block = self.document().findBlock(start)
+        changes = []
         while block.isValid() and block.position() < end:
             it = block.begin()
             while not it.atEnd():
@@ -3554,10 +3554,19 @@ class Sheet(QTextEdit):
                 it += 1
                 a, b = max(start, fragment.position()), min(end, fragment.position() + fragment.length())
                 if a < b and not fragment.charFormat().isImageFormat():
-                    piece.setPosition(a)
-                    piece.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
-                    piece.setCharFormat(change(QTextCharFormat(fragment.charFormat())))
+                    f = fragment.charFormat()
+                    new_f = change(QTextCharFormat(f))
+                    # solo los trozos donde el formato cambia realmente para no añadir pasos vacíos
+                    if new_f != f:
+                        changes.append((a, b, new_f))
             block = block.next()
+        if not changes:
+            return
+        piece.beginEditBlock()
+        for a, b, new_f in changes:
+            piece.setPosition(a)
+            piece.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
+            piece.setCharFormat(new_f)
         piece.endEditBlock()
 
     def _user_style(self, f, key, value):
@@ -3661,10 +3670,14 @@ class Sheet(QTextEdit):
         new_tag = {"Normal": "p", "Cita": "blockquote", "Título 3": "h3", "Título 4": "h4",
                    "Capítulo": tag if heading else "h1", "Subtítulo": tag if heading and tag != "h1" else "h2"}[name]
         level = {"Capítulo": "Capítulo", "Subtítulo": "Subtítulo", "Título 3": "Subtítulo", "Título 4": "Subtítulo"}.get(name)
-        cursor = QTextCursor(block)
-        cursor.beginEditBlock()
         if opening or name in ("Título 3", "Título 4", "Cita"):
             new = _retag(opening or "<p>", new_tag)
+            cur_level = f.property(LEVEL) if f.property(HEADING) else None
+            # si ni la etiqueta ni el nivel cambian, no hay edición que registrar
+            if new == opening and cur_level == level:
+                return
+            cursor = QTextCursor(block)
+            cursor.beginEditBlock()
             self._restyle(block, opening, new)
             f = block.blockFormat()
             if level:
@@ -3675,10 +3688,10 @@ class Sheet(QTextEdit):
                 f.clearProperty(LEVEL)
             f.setTopMargin(SPACE * 2 if level else 0)
             cursor.setBlockFormat(f)
+            cursor.endEditBlock()
+            self.look.rehighlightBlock(block)
         else:
             self.set_heading(level)
-        cursor.endEditBlock()
-        self.look.rehighlightBlock(block)
 
     def set_opening(self, opening):
         """Estilo del original (EPUB): la etiqueta de apertura opening («<p class="no-indent">», o "" para un párrafo
@@ -3686,19 +3699,25 @@ class Sheet(QTextEdit):
         cursor = self.textCursor()
         first = self.document().findBlock(cursor.selectionStart())
         last = self.document().findBlock(cursor.selectionEnd())
-        edit = QTextCursor(self.document())
-        edit.beginEditBlock()
+        changes = []
         block = first
         while block.isValid():
             f = block.blockFormat()
             old = f.property(OPENING) or ""
             tag = (convert.OPENING.match(old) or [None, "p"])[1].lower()
             if not objects_of(block) and block.text().strip() and not f.property(HEADING) and tag == "p":
-                self._restyle(block, old, opening)
-                self.look.rehighlightBlock(block)
+                if old != opening:
+                    changes.append((block, old))
             if block == last:
                 break
             block = block.next()
+        if not changes:
+            return
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        for block, old in changes:
+            self._restyle(block, old, opening)
+            self.look.rehighlightBlock(block)
         edit.endEditBlock()
 
     def _restyle(self, block, old, new):
@@ -3738,17 +3757,26 @@ class Sheet(QTextEdit):
         if not blocks:
             QApplication.beep()
             return
-        edit = QTextCursor(self.document())
-        edit.beginEditBlock()
+        changes = []
         for block in blocks:
             f = block.blockFormat()
             old = f.property(OPENING) or ""
+            new = _with_style(old or "<p>", key, value)
+            if old and new == old:
+                continue
+            changes.append((block, old, new))
+        if not changes:
+            return
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        for block, old, new in changes:
+            f = block.blockFormat()
             if not old:  # un párrafo de un PDF: deja su centrado o su recuadro y pasa a llevar su etiqueta
                 f.clearProperty(CENTERED)
                 f.clearProperty(RIGHTED)
                 edit.setPosition(block.position())
                 edit.setBlockFormat(f)
-            self._restyle(block, old, _with_style(old or "<p>", key, value))
+            self._restyle(block, old, new)
         edit.endEditBlock()
         self.viewport().update()
 
@@ -3788,6 +3816,11 @@ class Sheet(QTextEdit):
             return
         if block.blockFormat().property(OPENING):  # con su etiqueta: <p class="x"> pasa a <h2 class="x"> y al revés,
             self.set_paragraph_style(level or "Normal")  # con sus atributos (quitarla perdía la clase del párrafo)
+            return
+        cur_f = block.blockFormat()
+        cur_level = cur_f.property(LEVEL) if cur_f.property(HEADING) else None
+        # si ya tiene ese nivel y no está en recuadro ni lista, no-op para no añadir paso de deshacer
+        if level == cur_level and (not level or (not cur_f.property(FRAMED) and cur_f.objectIndex() == -1)):
             return
         cursor.beginEditBlock()
         f = block.blockFormat()
@@ -3842,21 +3875,35 @@ class Sheet(QTextEdit):
         if not blocks:
             QApplication.beep()
             return
-        edit = QTextCursor(self.document())
-        edit.beginEditBlock()
+        changes = []
         for block in blocks:
             old = block.blockFormat().property(OPENING)
             if old:  # con su etiqueta (EPUB, o estilo de la cinta): en su style, que gana a sus clases
                 new = _with_style(old, "text-align", how)
                 if not how and paragraph_look(new)[1]["align"] not in ("", "left", "start"):
                     new = _with_style(old, "text-align", "left")
-                self._restyle(block, old, new)
+                if new != old:
+                    changes.append((block, old, new, None))
                 continue
-            f = align_format(block.blockFormat(), how)
+            cur = block.blockFormat()
+            cur_align = "center" if cur.property(CENTERED) else ("right" if cur.property(RIGHTED) else None)
+            if cur_align == how and (not how or cur.objectIndex() == -1):
+                continue
+            f = align_format(QTextBlockFormat(cur), how)
             if how:
                 f.setObjectIndex(-1)
-            edit.setPosition(block.position())
-            edit.setBlockFormat(f)
+            if f != cur:
+                changes.append((block, None, None, f))
+        if not changes:
+            return
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        for block, old, new, f in changes:
+            if old is not None:
+                self._restyle(block, old, new)
+            else:
+                edit.setPosition(block.position())
+                edit.setBlockFormat(f)
         edit.endEditBlock()
 
     def toggle_center(self):
@@ -3887,6 +3934,9 @@ class Sheet(QTextEdit):
             return
         if style == list_style(blocks[0]):
             style = None
+        # si se pide quitar la lista y ningún párrafo está en lista, no se crea paso de deshacer
+        if not style and all(list_style(b) is None and b.blockFormat().objectIndex() == -1 for b in blocks):
+            return
         edit = QTextCursor(self.document())
         edit.beginEditBlock()
         group = None
@@ -4035,6 +4085,17 @@ class Sheet(QTextEdit):
             QApplication.beep()
             return
         on = kind is not None
+        # si se pide quitar recuadro y ninguno lo lleva, o ponerlo y ya lo llevan exactamente igual, no-op
+        if not on and all(not b.blockFormat().property(FRAMED) for b in blocks):
+            return
+        if on and all(not b.blockFormat().property(OPENING) and not b.blockFormat().property(HEADING)
+                     and b.blockFormat().objectIndex() == -1
+                     and frame_format(QTextBlockFormat(b.blockFormat()),
+                                      n == 0 and not b.previous().blockFormat().property(FRAMED),
+                                      n == len(blocks) - 1 and not b.next().blockFormat().property(FRAMED),
+                                      kind=kind) == b.blockFormat()
+                     for n, b in enumerate(blocks)):
+            return
         edit = QTextCursor(doc)
         edit.beginEditBlock()
         for n, block in enumerate(blocks):
@@ -4049,8 +4110,9 @@ class Sheet(QTextEdit):
                              n == len(blocks) - 1 and not block.next().blockFormat().property(FRAMED), kind=kind)
             else:
                 unframe_format(f)
-            edit.setPosition(block.position())
-            edit.setBlockFormat(f)
+            if f != block.blockFormat():
+                edit.setPosition(block.position())
+                edit.setBlockFormat(f)
         edit.endEditBlock()
         self.viewport().update()
 
@@ -4081,12 +4143,11 @@ class Sheet(QTextEdit):
                     cursor.setPosition(fragment.position() + fragment.length(), QTextCursor.MoveMode.KeepAnchor)
                     break
                 it += 1
-        cursor.beginEditBlock()
         if href:
-            cursor.mergeCharFormat(link_format(href))
-        else:  # mergeCharFormat no borra el color: quitado el enlace, el texto se quedaba azul
+            target_format = link_format(href)
+            # si todos los caracteres de la selección ya tienen exactamente ese enlace, no-op
             start, end = cursor.selectionStart(), cursor.selectionEnd()
-            piece = QTextCursor(self.document())
+            all_same = True
             block = self.document().findBlock(start)
             while block.isValid() and block.position() < end:
                 it = block.begin()
@@ -4094,12 +4155,41 @@ class Sheet(QTextEdit):
                     fragment = it.fragment()
                     a, b = max(start, fragment.position()), min(end, fragment.position() + fragment.length())
                     if a < b:
-                        piece.setPosition(a)
-                        piece.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
-                        piece.setCharFormat(link_format("", fragment.charFormat()))
+                        cf = fragment.charFormat()
+                        if not cf.isAnchor() or cf.anchorHref() != href:
+                            all_same = False
+                            break
+                    it += 1
+                if not all_same:
+                    break
+                block = block.next()
+            if all_same and cursor.hasSelection():
+                return
+            cursor.beginEditBlock()
+            cursor.mergeCharFormat(target_format)
+            cursor.endEditBlock()
+        else:  # mergeCharFormat no borra el color: quitado el enlace, el texto se quedaba azul
+            start, end = cursor.selectionStart(), cursor.selectionEnd()
+            piece = QTextCursor(self.document())
+            block = self.document().findBlock(start)
+            changes = []
+            while block.isValid() and block.position() < end:
+                it = block.begin()
+                while not it.atEnd():
+                    fragment = it.fragment()
+                    a, b = max(start, fragment.position()), min(end, fragment.position() + fragment.length())
+                    if a < b and fragment.charFormat().isAnchor():
+                        changes.append((a, b, link_format("", fragment.charFormat())))
                     it += 1
                 block = block.next()
-        cursor.endEditBlock()
+            if not changes:
+                return
+            cursor.beginEditBlock()
+            for a, b, new_fmt in changes:
+                piece.setPosition(a)
+                piece.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
+                piece.setCharFormat(new_fmt)
+            cursor.endEditBlock()
 
     def note_at(self, position):
         """(inicio, fin, texto) de la nota «[Nota: …]» que contiene position, o None."""
