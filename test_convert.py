@@ -1078,8 +1078,8 @@ def test_separator_icon_traces_the_ornament_as_inline_svg():
     graded = convert.trace_svg(page.get_pixmap(dpi=72).tobytes("jpg"))
     width, height = map(float, re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', graded).groups())
     assert graded.count("M") == 2 and width / height < 3.2, graded[:200]  # rombo y línea, sin la mota de la derecha
-    import app
-    assert app._data_changes({}, {"separator_icon": svg}) == [[("Icono del separador: puesto", None)]]
+    import versions
+    assert versions._data_changes({}, {"separator_icon": svg}) == [[("Icono del separador: puesto", None)]]
     assert re.search(r'<item [^>]*href="Text/capitulo01.xhtml"[^>]*properties="svg"', own_opf), own_opf
 
 
@@ -13883,6 +13883,7 @@ def test_window_omnibus_result_stays_out_of_the_open_book():
     """El recopilatorio no es el libro abierto: sus avisos y su versión automática no se apuntan en él (el panel
     de serie mostraba los avisos del recopilatorio en el tomo abierto)."""
     import app
+    import versions
 
     root, window = versioned_window()
     out = str(TMP / "Recopilatorio.epub")
@@ -13896,7 +13897,7 @@ def test_window_omnibus_result_stays_out_of_the_open_book():
     finally:
         app.filedialog.askopenfilenames, app.filedialog.asksaveasfilename, window.run = saved
     result = [d.windowTitle() for d in root.dialogs()]
-    kept = window.last_problems, app._load_versions(window.pdf)[0], window.status.text()
+    kept = window.last_problems, versions.load(window.pdf)[0], window.status.text()
     window.close()
     assert kept[:2] == (None, []) and "Recopilatorio.epub" in kept[2], kept
     assert result, "sin el diálogo del EPUB generado"
@@ -14615,6 +14616,7 @@ def test_review_field_lists_agree():
 
     import app
     import options
+    import versions
 
     class Window:  # sin ventana: cada atributo es un Var que devuelve su propio nombre
         fields = app.App.fields
@@ -14634,7 +14636,7 @@ def test_review_field_lists_agree():
     assert set(app.INHERITED) <= state, set(app.INHERITED) - state
     assert set(app.SERIES_VOCAB) <= set(app.INHERITED)
     shown_apart = {"blocks", "edits", "rows"}  # análisis, ediciones y filas: no son datos ni opciones del libro
-    unlabeled = state - shown_apart - set(app.VERSION_NOISE) - set(app.FIELD_LABELS)
+    unlabeled = state - shown_apart - set(versions.NOISE) - set(versions.FIELD_LABELS)
     assert not unlabeled, unlabeled
 
 
@@ -17682,11 +17684,11 @@ def test_qtk_dialog_filters():
 
 def versioned_window():
     """Ventana con la novela de prueba abierta y sin versiones de otras pruebas."""
-    import app
+    import versions
 
     root, window = visible_window()
     window.pdf = make_novel()
-    app._versions_path(window.pdf).unlink(missing_ok=True)
+    versions.path(window.pdf).unlink(missing_ok=True)
     window.show_book(convert.analyze(window.pdf))
     return root, window
 
@@ -17699,6 +17701,7 @@ def test_window_versions_compare_and_restore():
     """Como commits de git: se guarda el estado, se compara con lo de ahora (dato, fila y palabras del texto) y
     se restaura sin perder nada: lo de antes de restaurar queda como versión, y se puede volver a ello."""
     import app
+    import versions
 
     root, window = versioned_window()
     item = first_title(window)
@@ -17712,7 +17715,7 @@ def test_window_versions_compare_and_restore():
     window.publisher_var.set("Grupo X")
     window.pdf_page = 2
     window.cover_from_page()
-    first = app._load_versions(window.pdf)[0][0]
+    first = versions.load(window.pdf)[0][0]
     segments = window.compare(first["state"], None)
     shown = "".join(t for t, _ in segments)
     assert "Grupo: (vacío) → «Grupo X»" in shown and "Capítulo uno" in shown and "Portada" in shown, shown
@@ -17721,7 +17724,7 @@ def test_window_versions_compare_and_restore():
     assert window.restore_version(0)
     back = (window.tree.set(item, "title"), window.publisher_var.get(), window.cover_choice, window.cover_label.text(),
             window.book.cover == original_cover, "final del primer" in book_text(window), window.history)
-    names = [v["name"] for v in app._load_versions(window.pdf)[0]]
+    names = [v["name"] for v in versions.load(window.pdf)[0]]
     assert back == ("Capitulo 1: Inicio", "", None, "Portada: la del PDF", True, False, []), back
     assert names == ["Primera", "Antes de restaurar otra versión"], names
 
@@ -17737,21 +17740,21 @@ def test_window_versions_compare_and_restore():
 def test_window_version_after_each_new_epub():
     """Generar el EPUB deja una versión automática (la publicada); generar otra vez sin cambios no la repite. Cada
     una se añade al zip sin reescribir las anteriores."""
-    import app
+    import versions
 
     root, window = versioned_window()
-    rewrite, app._write_versions = app._write_versions, None  # añadir una no debe rehacer el zip entero
+    rewrite, versions.write = versions.write, None  # añadir una no debe rehacer el zip entero
     try:
         window.saved(str(TMP / "publicado.epub"), [])
         window.saved(str(TMP / "publicado.epub"), ["un aviso"])  # solo cambian los avisos: no es otra versión
         window.publisher_var.set("Grupo Y")
         window.saved(str(TMP / "publicado.epub"), [])
     finally:
-        app._write_versions = rewrite
-    versions = app._load_versions(window.pdf)[0]
-    changes = app._version_changes(versions[0]["state"], versions[1]["state"])
+        versions.write = rewrite
+    saved = versions.load(window.pdf)[0]
+    changes = versions.changes(saved[0]["state"], saved[1]["state"])
     window.close()
-    assert [(v["name"], v["auto"]) for v in versions] == [("EPUB generado · publicado.epub", True)] * 2, versions
+    assert [(v["name"], v["auto"]) for v in saved] == [("EPUB generado · publicado.epub", True)] * 2, saved
     assert changes == "1 dato", changes
 
 
@@ -17776,6 +17779,8 @@ def test_window_versions_empty_delete_looks_disabled():
 
 def test_window_versions_dialog_saves_renames_and_deletes():
     import app
+    import qtk
+    import versions
 
     root, window = versioned_window()
     window.versions()
@@ -17789,12 +17794,12 @@ def test_window_versions_dialog_saves_renames_and_deletes():
     rows = [parts["table"].set(i, "name") for i in parts["table"].get_children()]
     parts["table"].selection_set("0")
     compared = parts["box"].toPlainText()
-    orig_ask = app._ask_line
-    app._ask_line = lambda *a, **kw: "Sin grupo"
+    orig_ask = qtk.ask_line
+    qtk.ask_line = lambda *a, **kw: "Sin grupo"
     try:
         parts["rename"].click()
     finally:
-        app._ask_line = orig_ask
+        qtk.ask_line = orig_ask
     original = app.messagebox.askyesno
     app.messagebox.askyesno = lambda *args, **kwargs: True
     try:
@@ -17802,7 +17807,7 @@ def test_window_versions_dialog_saves_renames_and_deletes():
         parts["delete"].click()
     finally:
         app.messagebox.askyesno = original
-    names = [v["name"] for v in app._load_versions(window.pdf)[0]]
+    names = [v["name"] for v in versions.load(window.pdf)[0]]
     title = win.windowTitle()
     window.close()
     assert rows == ["Con grupo", "Antes de corregir"], rows  # la más nueva arriba, como git log
@@ -17812,55 +17817,56 @@ def test_window_versions_dialog_saves_renames_and_deletes():
 
 def test_damaged_versions_file_is_set_aside():
     """Un zip de versiones roto no se pisa: se aparta en .bak y se empieza otro."""
-    import app
+    import versions
 
     root, window = versioned_window()
-    path = app._versions_path(window.pdf)
+    path = versions.path(window.pdf)
     path.write_bytes(b"no es un zip")
     assert window.add_version("Nueva")
     status = window.status.text()
-    versions = app._load_versions(window.pdf)[0]
+    saved = versions.load(window.pdf)[0]
     window.close()
     backup = path.with_name(path.name + ".bak")
     assert backup.read_bytes() == b"no es un zip" and backup.name in status, status
-    assert [v["name"] for v in versions] == ["Nueva"], versions
+    assert [v["name"] for v in saved] == ["Nueva"], saved
     path.write_bytes(b"otro roto")  # el segundo .bak no pisa el primero
-    assert app._load_versions(window.pdf)[1].name == path.name + ".2.bak" and backup.read_bytes() == b"no es un zip"
+    assert versions.load(window.pdf)[1].name == path.name + ".2.bak" and backup.read_bytes() == b"no es un zip"
 
 
 def test_appending_a_version_never_breaks_the_saved_ones():
     """Añadir una versión escribe sobre una copia: si se corta a medias, el zip de antes sigue entero."""
-    import app
+    import versions
 
     pdf = TMP / "versiones-cortadas.pdf"
     pdf.write_bytes(b"%PDF")
-    app._versions_path(pdf).unlink(missing_ok=True)
-    app._append_version(pdf, {"name": "Una", "state": {}})
-    app._append_version(pdf, {"name": "Dos", "state": {}})
-    before = app._versions_path(pdf).read_bytes()
-    saved = app.os.replace
-    app.os.replace = lambda *a: (_ for _ in ()).throw(OSError("corte"))
+    versions.path(pdf).unlink(missing_ok=True)
+    versions.append(pdf, {"name": "Una", "state": {}})
+    versions.append(pdf, {"name": "Dos", "state": {}})
+    before = versions.path(pdf).read_bytes()
+    saved = versions.os.replace
+    versions.os.replace = lambda *a: (_ for _ in ()).throw(OSError("corte"))
     try:
-        app._append_version(pdf, {"name": "Tres", "state": {}})
+        versions.append(pdf, {"name": "Tres", "state": {}})
         raise AssertionError("debía fallar")
     except OSError:
         pass
     finally:
-        app.os.replace = saved
-    assert app._versions_path(pdf).read_bytes() == before
-    assert not list(app._versions_path(pdf).parent.glob(app._versions_path(pdf).name + "*.tmp"))
-    assert [v["name"] for v in app._load_versions(pdf)[0]] == ["Una", "Dos"]
+        versions.os.replace = saved
+    assert versions.path(pdf).read_bytes() == before
+    assert not list(versions.path(pdf).parent.glob(versions.path(pdf).name + "*.tmp"))
+    assert [v["name"] for v in versions.load(pdf)[0]] == ["Una", "Dos"]
 
 
 def test_version_of_another_analysis_is_not_restored():
     """Una versión con otros bloques (otro PDF u otra forma de leerlo) se compara, pero no se aplica."""
     import app
+    import versions
 
     root, window = versioned_window()
     window.add_version("Vieja")
-    versions = app._load_versions(window.pdf)[0]
-    versions[0]["state"]["blocks"] += 1
-    app._write_versions(window.pdf, versions)
+    saved = versions.load(window.pdf)[0]
+    saved[0]["state"]["blocks"] += 1
+    versions.write(window.pdf, saved)
     window.publisher_var.set("Grupo X")
     errors = []
     original = app.messagebox.showerror
@@ -17869,7 +17875,7 @@ def test_version_of_another_analysis_is_not_restored():
         restored = window.restore_version(0)
     finally:
         app.messagebox.showerror = original
-    shown = "".join(t for t, _ in window.compare(versions[0]["state"], None))
+    shown = "".join(t for t, _ in window.compare(saved[0]["state"], None))
     publisher = window.publisher_var.get()
     window.close()
     assert restored is False and publisher == "Grupo X" and "otro análisis" in errors[0], (restored, errors)
@@ -18419,6 +18425,7 @@ def test_window_translate_apply_and_undo():
     clave queda cifrada en las preferencias y lo traducido, guardado para la próxima vez."""
     import app
     import translate
+    import versions
 
     root, window = versioned_window()
     app._translation_path(window.pdf).unlink(missing_ok=True)
@@ -18450,7 +18457,7 @@ def test_window_translate_apply_and_undo():
         assert "ES:" in text and "Corregido a mano." in text and "fin del primer parrafo" not in text, text
         assert [window.tree.set(i, "inc") for i in window.tree.get_children()] == kinds
         assert window.tree.set(first_title(window), "title").startswith("ES:"), "el título de la lista no cambió"
-        assert window.lang_var.get() == "en" and app._load_versions(window.pdf)[0][-1]["name"] == "Antes de traducir"
+        assert window.lang_var.get() == "en" and versions.load(window.pdf)[0][-1]["name"] == "Antes de traducir"
         assert {table.set(i, "state") for i in table.get_children()} == {"Aplicado"}
         saved = app._read_translation(window.pdf)
         assert saved["dst"] == "en" and any(v["hand"] and "a mano" in v["text"] for v in saved["done"].values())
@@ -21773,6 +21780,7 @@ def test_epub_next_to_its_pdf_has_its_own_review():
     apartaba a .bak y al volver al PDF se perdía lo revisado. El de un EPUB lleva su extensión; uno de antes, sin
     ella, sigue valiendo si no hay un PDF del mismo nombre."""
     import app
+    import versions
     folder = TMP / "revision-propia"
     folder.mkdir()
     pdf, epub = folder / "Libro.pdf", folder / "Libro.epub"
@@ -21785,7 +21793,7 @@ def test_epub_next_to_its_pdf_has_its_own_review():
     alone.write_bytes(b"PK")
     (folder / "Solo.lnepub.json").write_text("{}", encoding="utf-8")
     assert app._review_path(alone).name == "Solo.lnepub.json"  # la de antes, sin perderla
-    assert app._versions_path(alone).name == "Solo.lnepub.versiones.zip"
+    assert versions.path(alone).name == "Solo.lnepub.versiones.zip"
 
 
 def test_window_failed_analysis_goes_back_home():
