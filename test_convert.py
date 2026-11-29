@@ -22223,6 +22223,44 @@ def test_palette_runs_options_dialog():
     assert palette_closed and opts_open, (palette_closed, opts_open)
 
 
+def test_palette_double_click_on_command_with_modal_dialog():
+    """Doble clic en «Vigilar una carpeta» abre el diálogo nativo «Elegir carpeta». Su bucle borra la paleta
+    (cerrada con WA_DeleteOnClose) y, al cancelar, la lista volvía a un objeto borrado: la app se cerraba sola."""
+    import shiboken6
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    import palette
+
+    root, window = visible_window()
+    ran = []
+
+    def modal_dialog():  # lo que hace el diálogo nativo de carpetas: su bucle atiende los borrados pendientes
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        ran.append(True)
+        return ""  # cancelar
+
+    window.watch = ""
+    window.ask_folder = modal_dialog  # el menú llama a watch_folder, y este a ask_folder al momento
+    try:
+        dlg = window.open_palette()
+        dlg.parts["entry"].setText("vigilar una carpeta")
+        root.update()
+        listing = dlg.parts["list"]
+        first = listing.item(0).data(palette.COMMAND_ROLE)
+        rect = listing.visualItemRect(listing.item(0))
+        QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())  # como el ratón: clic
+        QTest.mouseDClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())  # y doble clic
+        for _ in range(5):
+            root.update()
+        closed = not shiboken6.isValid(dlg) or not dlg.isVisible()
+    finally:
+        window.close()
+    assert first.name == "Vigilar una carpeta", first
+    assert ran == [True] and closed, (ran, closed)
+
+
 def test_palette_in_text_editor_italicizes_selection():
     """En el editor, Ctrl+Mayús+P abre la paleta (con comandos de todas las pestañas de la cinta), encuentra
     «Cursiva» y ejecutarla con texto seleccionado lo pone en cursiva."""
