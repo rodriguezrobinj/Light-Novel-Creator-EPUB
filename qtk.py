@@ -11,8 +11,8 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QItemSelectionModel, QObject, 
                             QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPalette,
                            QPen, QPixmap, QPolygonF, QTextCharFormat, QTextCursor, QTextFormat)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
-                               QInputDialog, QLabel, QLayout, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout,
+                               QHeaderView, QInputDialog, QLabel, QLayout, QPushButton,
                                QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem, QTabBar, QTextEdit, QToolButton, QToolTip, QTreeWidget,
                                QTreeWidgetItem, QWidget)
@@ -1318,6 +1318,20 @@ def scaled_jpeg(data, width, height):
     return None if image.isNull() else image
 
 
+class _Filter(QObject):
+    def __init__(self, parent, handler):
+        super().__init__(parent)
+        self.handler = handler
+
+    def eventFilter(self, obj, event):
+        return bool(self.handler(event))
+
+
+def watch(widget, handler):
+    """handler(evento) para cada evento de widget; True lo consume (Ctrl+rueda, cambio de tamaño)."""
+    widget.installEventFilter(_Filter(widget, handler))
+
+
 def menu_button(text, menu):
     w = QToolButton(objectName="menu")  # con la flecha de las listas (QSS), no «▾» de texto
     w.setText(text)
@@ -1330,7 +1344,6 @@ def menu_button(text, menu):
 def attach(button, menu):
     """El menú sale pegado al botón y al menos de su ancho, y el botón se queda marcado (:open en el QSS): se ve
     como el botón que se despliega, no como otra ventana."""
-    import editor  # aquí: editor importa qtk
     menu.setObjectName("drop")  # sin borde arriba: sigue al botón (QSS)
     menu.aboutToShow.connect(lambda: menu.setMinimumWidth(button.width()))
     # Un menú más ancho que su botón lleva su borde de arriba solo donde el botón ya no lo tapa: a la derecha y, si
@@ -1351,10 +1364,81 @@ def attach(button, menu):
             left.setGeometry(0, y, max(0, dx), 1)
         return False
 
-    editor.watch(menu, place)
+    watch(menu, place)
     # El clic en el botón que cierra el menú no lo vuelve a abrir: tras cerrar otra lista con Esc, Qt repetía ese
     # clic sobre el botón, ya en otra vuelta de eventos (de ahí el plazo y no un aviso inmediato)
     closed = [0.0]
     menu.aboutToHide.connect(lambda: closed.__setitem__(0, time.monotonic()))
-    editor.watch(button, lambda event: event.type() == QEvent.Type.MouseButtonPress
-                 and time.monotonic() - closed[0] < 0.25)
+    watch(button, lambda event: event.type() == QEvent.Type.MouseButtonPress
+          and time.monotonic() - closed[0] < 0.25)
+
+
+class StatusLabel(QLabel):
+    """Línea de estado: si no cabe acaba en «…», y el texto entero sale al pasar el ratón. text() sigue
+    siendo el texto entero."""
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text)
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width()))
+
+
+class Dialog(QDialog):
+    """QDialog que pregunta a on_reject antes de cerrarse con Esc o con la X de la ventana, y que al
+    abrirse cabe en la pantalla (con el zoom de Windows a 125 % en 1366x768 solo quedan 1093x582)."""
+    on_reject = None
+    caption = None
+    closing = asked = False  # dentro de closeEvent; on_reject pidió cerrar ahí dentro
+
+    def close(self):
+        if self.closing:  # Qt no cierra dos veces a la vez: lo acepta closeEvent (la ✕ pedía un segundo clic)
+            self.asked = True
+            return True
+        return super().close()
+
+    def closeEvent(self, event):
+        self.closing, self.asked = True, False
+        try:
+            super().closeEvent(event)  # reject() -> on_reject
+        finally:
+            self.closing = False
+        if self.asked:
+            event.accept()
+
+    def nativeEvent(self, kind, message):
+        handled, result = caption_event(self, kind, message)
+        return (handled, result) if handled else super().nativeEvent(kind, message)
+
+    def showEvent(self, event):
+        use_caption(self)  # barra de título del tema, con los botones que tenga la ventana
+        if self.layout():  # con el alto de la barra ya sumado: si no, se medía sin ella y luego crecía 32 px
+            self.layout().activate()
+        super().showEvent(event)
+        if self.windowState() & Qt.WindowState.WindowMaximized:  # moverla la sacaría de maximizada
+            return
+        area = self.screen().availableGeometry()
+        frame = self.frameGeometry().size() - self.size()  # barra de título y bordes
+        width = max(self.minimumWidth(), min(self.width(), area.width() - frame.width()))
+        height = max(self.minimumHeight(), min(self.height(), area.height() - frame.height()))
+        if (width, height) != (self.width(), self.height()):
+            self.resize(width, height)
+        box = self.frameGeometry()
+        # Si aun así no cabe, que se vea el principio: la barra de título y la esquina izquierda
+        x = max(area.x(), min(box.x(), area.right() - box.width() + 1))
+        y = max(area.y(), min(box.y(), area.bottom() - box.height() + 1))
+        if (x, y) != (box.x(), box.y()):
+            self.move(x, y)
+
+    def reject(self):
+        if self.on_reject:
+            self.on_reject()
+        else:
+            super().reject()

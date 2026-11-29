@@ -7,6 +7,8 @@ import collections
 import difflib
 import hashlib
 import html
+import multiprocessing
+import queue
 import re
 import unicodedata
 from pathlib import Path
@@ -19,7 +21,7 @@ from PySide6.QtGui import (QColor, QFont, QFontInfo, QFontMetrics, QImage, QPain
 from PySide6.QtWidgets import QApplication, QCompleter, QTextEdit, QToolTip, QWidget
 
 import convert
-from qtk import u16
+from qtk import u16, watch
 
 _USER = QTextFormat.Property.UserProperty.value
 SOURCE = _USER + 1    # párrafo: índice del bloque del libro del que viene (el PDF sigue al cursor)
@@ -2896,20 +2898,6 @@ class Look(QSyntaxHighlighter):
             block.userData().deleted = self.deleted.get(block.blockNumber()) if self.changes else None
 
 
-class _Filter(QObject):
-    def __init__(self, parent, handler):
-        super().__init__(parent)
-        self.handler = handler
-
-    def eventFilter(self, obj, event):
-        return bool(self.handler(event))
-
-
-def watch(widget, handler):
-    """handler(evento) para cada evento de widget; True lo consume (Ctrl+rueda, cambio de tamaño)."""
-    widget.installEventFilter(_Filter(widget, handler))
-
-
 class Sheet(QTextEdit):
     """La hoja: un QTextEdit con atajos de Word en español, pegar solo texto de fuera y objetos únicos."""
     command = Signal(str)  # atajos que resuelve la ventana: "link" (Ctrl+Alt+K), "find" (Ctrl+F), "replace" (Ctrl+H)
@@ -4874,3 +4862,57 @@ class Sheet(QTextEdit):
             cursor.insertBlock()
         cursor.endEditBlock()
         self.setTextCursor(cursor)
+
+
+def _spell_server(requests, replies):
+    """Proceso de ortografía del editor: carga Hunspell una vez (~4 s) y responde mientras el editor está
+    abierto. ("check", [palabras]) -> ("unknown", [las que no están]); ("suggest", palabra) -> ("suggestions",
+    palabra, [sugerencias]); ("first", palabra): la misma, antes que las demás (clic derecho); ("reset",): el
+    editor se cerró, se olvida lo pedido (el proceso sigue para el siguiente, App.spell_process); None termina.
+    Las revisiones pasan antes que las sugerencias pendientes (~1 s cada una): lo que se escribe se subraya
+    enseguida."""
+    spell, pending, done, good = convert._hunspell(), [], set(), set()  # good: las correctas, para sugerir
+    parent = multiprocessing.parent_process()  # None si corre en un hilo (pruebas)
+    while True:
+        if not pending:
+            try:
+                pending.append(requests.get(timeout=2))
+            except queue.Empty:
+                if parent is not None and not parent.is_alive():
+                    return  # la ventana murió sin avisar: la cola no se cierra y esperaría para siempre
+                continue
+        while True:
+            try:
+                pending.append(requests.get_nowait())
+            except queue.Empty:
+                break
+        if None in pending:
+            return
+        if ("reset",) in pending:  # lo de antes era del editor cerrado: sus sugerencias ya no hacen falta
+            pending = pending[len(pending) - pending[::-1].index(("reset",)):]
+            done.clear()
+            good.clear()
+        for _, words in [r for r in pending if r[0] == "check"]:
+            unknown = [w for w in words if not spell.lookup(w)]
+            good.update(set(words) - set(unknown))
+            replies.put(("unknown", unknown))
+        firsts = [r[1] for r in pending if r[0] == "first"]
+        pending = [("suggest", w) for w in reversed(firsts)] + [r for r in pending if r[0] == "suggest"]
+        pending = [r for n, r in enumerate(pending) if r[1] not in done and r not in pending[:n]]
+        if pending:
+            word = pending.pop(0)[1]
+            done.add(word)
+            replies.put(("suggestions", word, convert.spell_suggestions(word, good)))
+
+
+def start_spell_process():
+    """(peticiones, respuestas, proceso) de _spell_server, o None si no arranca: el editor sigue sin él."""
+    try:
+        requests, replies = multiprocessing.Queue(), multiprocessing.Queue()
+        # al cerrar, el servidor se detiene y nadie lee lo que quedó por enviar: sin esto, la app no termina
+        requests.cancel_join_thread()
+        proc = multiprocessing.Process(target=_spell_server, args=(requests, replies), daemon=True)
+        proc.start()
+        return requests, replies, proc
+    except Exception:
+        return None
