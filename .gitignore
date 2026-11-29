@@ -13,6 +13,7 @@ CLAUDE.md
 
 # Herramientas locales de IA (agentes, skills, reglas, MCP): nunca al repositorio
 .mcp.json
+.agents/
 AGENTS.md
 GEMINI.md
 .gemini/
