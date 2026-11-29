@@ -97,12 +97,13 @@ def install_mode(frozen=None, executable=None):
 
 
 def trusted_url(url):
-    """Solo HTTPS hacia github.com o subdominios oficiales de githubusercontent.com."""
+    """Solo HTTPS hacia github.com o los hosts de descarga de sus releases: cualquier *.githubusercontent.com
+    también dejaba pasar gist. y raw., que publica cualquiera."""
     if not isinstance(url, str) or not url:
         return False
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower()
-    return parsed.scheme == "https" and (host in TRUSTED_HOSTS or host.endswith(".githubusercontent.com"))
+    return parsed.scheme == "https" and host in TRUSTED_HOSTS
 
 
 def should_auto_check(settings, now=None):

@@ -357,9 +357,12 @@ def _request(name, call, tip="", model=""):
             if e.code != 429 and e.code < 500:
                 detail = e.read().decode("utf-8", "replace")[:300] if e.fp else ""
                 if model and e.code in (400, 404) and "model" in detail.lower():
-                    raise TranslateError(f"{name}: el modelo «{model}» no existe o no está disponible. Pulsa «Buscar "
-                                         f"modelos» y elige otro.") from e
-                error = TranslateError(f"{name} respondió con un error {e.code}. {detail}".strip())
+                    error = TranslateError(f"{name}: el modelo «{model}» no existe o no está disponible. Pulsa "
+                                           f"«Buscar modelos» y elige otro.")
+                else:
+                    error = TranslateError(f"{name} respondió con un error {e.code}. {detail}".strip())
+                # también en el del modelo: «'temperature' does not support 0.3 with this model» nombra el modelo y
+                # _chat debe poder quitar el parámetro y repetir
                 error.code, error.detail = e.code, detail
                 raise error from e
             reason = f"error {e.code}" + (" (demasiadas peticiones)" if e.code == 429 else "")
@@ -779,12 +782,21 @@ def _dpapi(data, protect):
 
 def protect(text):
     """Clave API cifrada, en base64, para guardarla en las preferencias."""
+    registro.secret(text)
     return base64.b64encode(_dpapi(text.encode("utf-8"), True)).decode("ascii") if text else ""
+
+
+def kept_key(stored, typed):
+    """Lo que se guarda como clave: typed, cifrada. Con el campo vacío se borra solo la de este equipo: en modo
+    portable, la de otro PC (que aquí no se lee y el campo muestra vacío) se conserva. Lanza OSError sin DPAPI."""
+    if typed:
+        return protect(typed)
+    return "" if unprotect(stored) else (stored or "")
 
 
 def unprotect(data):
     """La clave guardada con protect; "" si no se puede leer (otro usuario u otro equipo)."""
     try:
-        return _dpapi(base64.b64decode(data), False).decode("utf-8") if data else ""
+        return registro.secret(_dpapi(base64.b64decode(data), False).decode("utf-8") if data else "")
     except (OSError, ValueError, AttributeError):
         return ""

@@ -1905,7 +1905,10 @@ def load(document, lines, pictures, color="#888888", levels=None):
     """Llena la hoja con las líneas de section_text de cada bloque ([(k, línea)]); pictures: {N: QImage o
     texto del separador}; levels: {k: tipo de fila} de los títulos. Deshacer empieza vacío."""
     document.clear()
-    insert_lines(QTextCursor(document), lines, pictures, remember=True, color=color, levels=levels)
+    cursor = QTextCursor(document)
+    cursor.beginEditBlock()  # un solo aviso de cambio: Qt rehacía la maquetación en cada párrafo (−30 % al abrir)
+    insert_lines(cursor, lines, pictures, remember=True, color=color, levels=levels)
+    cursor.endEditBlock()
     document.clearUndoRedoStacks()
 
 
@@ -3327,13 +3330,20 @@ class Sheet(QTextEdit):
 
     # Acciones de la cinta: cada una es un solo paso de deshacer
     def _selected_chars(self, cursor):
+        """El formato de cada trozo con letras de la selección (sin espacios ni imágenes). Por fragmentos: letra a
+        letra, quitar la negrita de un capítulo entero tardaba 0,2 s."""
         doc, start, end = self.document(), cursor.selectionStart(), cursor.selectionEnd()
-        probe = QTextCursor(doc)
-        for pos in range(start, end):
-            if doc.characterAt(pos) in (" ", "￼"):
-                continue
-            probe.setPosition(pos + 1)
-            yield probe.charFormat()
+        block = doc.findBlock(start)
+        while block.isValid() and block.position() < end:
+            it = block.begin()
+            while not it.atEnd():
+                fragment = it.fragment()
+                it += 1
+                at = fragment.position()
+                text = fragment.text()[max(start - at, 0):max(min(end - at, fragment.length()), 0)]
+                if text.strip(" ￼"):
+                    yield fragment.charFormat()
+            block = block.next()
 
     def _toggle(self, has, make):
         cursor = self.textCursor()
@@ -4200,11 +4210,19 @@ class Sheet(QTextEdit):
         return QTextCursor() if found.isNull() else found
 
     @staticmethod
-    def _replacement(term, new, selected, case=False, regex=False):
-        """Lo que va en lugar de selected, o None si selected no es una aparición de term. Con regex, new admite
-        \\1 o \\g<nombre> de los grupos."""
+    def _replacement(term, new, cursor, case=False, regex=False):
+        """Lo que va en lugar de lo elegido en cursor, o None si no es una aparición de term. Con regex, new admite
+        \\1 o \\g<nombre> de los grupos, y la expresión se mira en su párrafo: suelto, «foo(?=bar)» no casaba con
+        «foo» y Reemplazar no hacía nada aunque Buscar lo hallara."""
+        selected = cursor.selectedText()
         if regex:
-            m = re.fullmatch(term, selected, 0 if case else re.I)
+            block = cursor.document().findBlock(cursor.selectionStart())
+            text, start = block.text(), cursor.selectionStart() - block.position()
+            end = cursor.selectionEnd() - block.position()
+            pattern = re.compile(term, 0 if case else re.I)
+            m = pattern.match(text, start)
+            if not (m and m.end() == end):  # «a|ab» en «ab»: match se queda en «a»
+                m = pattern.fullmatch(text, start, end)
             return m.expand(new) if m else None
         return new if (selected == term if case else selected.lower() == term.lower()) else None
 
@@ -4220,7 +4238,7 @@ class Sheet(QTextEdit):
     def replace_current(self, term, new, whole=False, case=False, regex=False):
         """Si la selección es term, la cambia por new (con su formato). True si cambió algo."""
         cursor = self.textCursor()
-        text = self._replacement(term, new, cursor.selectedText(), case, regex) if cursor.hasSelection() else None
+        text = self._replacement(term, new, cursor, case, regex) if cursor.hasSelection() else None
         if text is None:
             return False
         cursor.beginEditBlock()
@@ -4238,8 +4256,8 @@ class Sheet(QTextEdit):
             cursor = self._find(term, cursor, False, whole, case, regex)
             if cursor.isNull():
                 break
-            text = self._replacement(term, new, cursor.selectedText(), case, regex)
-            if text is not None:  # una expresión con (?<=…) no casa con lo elegido suelto: se deja como está
+            text = self._replacement(term, new, cursor, case, regex)
+            if text is not None:
                 cursor.insertText(text, cursor.charFormat())
                 count += 1
         edit.endEditBlock()

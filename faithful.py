@@ -14,10 +14,18 @@ from dataclasses import replace
 import convert
 import registro
 
+MAX_ZIP_ENTRY_BYTES = convert.MAX_ZIP_ENTRY_BYTES
+MAX_ZIP_TOTAL_BYTES = convert.MAX_ZIP_TOTAL_BYTES
+MAX_IMAGE_PIXELS = convert.MAX_IMAGE_PIXELS
+decode_xml = convert.decode_xml
+xml_to_utf8 = convert.xml_to_utf8
+
 OPF_NS = "{http://www.idpf.org/2007/opf}"
 DC = "{http://purl.org/dc/elements/1.1/}"
+
+
 # Etiqueta, comentario, CDATA o instrucción: el resto es texto
-TOKEN = re.compile(r"<!--.*?-->|<!\[CDATA\[.*?\]\]>|<[?!][^>]*>|<(/?)([A-Za-z][\w:.-]*)((?:\s+[^\s=>/]+(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'))?)*)\s*(/?)>",
+TOKEN = re.compile(r"<!--.*?-->|<!\[CDATA\[.*?\]\]>|<[?!][^>]*>|<(/?)([A-Za-z][\w:.-]*)((?:\s+[^\s=>/<]+(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'))?)*)\s*(/?)>",
                    re.S)
 INLINE_TAGS = {"a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q",
                "rp", "rt", "rtc", "ruby", "rb", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u",
@@ -157,14 +165,15 @@ def _plain(inner):
 
 def package(z):
     """(ruta del OPF, árbol del OPF, {id: (ruta, media-type, properties)}, [ids del spine], id del toc NCX)."""
-    container = ET.fromstring(z.read("META-INF/container.xml"))
+    container = ET.fromstring(decode_xml(z.read("META-INF/container.xml")))
     path = next(e.get("full-path") for e in container.iter() if e.tag.endswith("rootfile"))
-    opf = ET.fromstring(z.read(path))
+    opf = ET.fromstring(decode_xml(z.read(path)))
+    # Acepta prefijos opcionales en el tag (<opf:item> o <item>)
     items = {i.get("id"): (_resolve(path, i.get("href", "")), i.get("media-type", ""), i.get("properties", ""))
-             for i in opf.iter(OPF_NS + "item")}
-    spine = opf.find(OPF_NS + "spine")
-    order = [r.get("idref") for r in spine.iter(OPF_NS + "itemref") if r.get("idref") in items]
-    return path, opf, items, order, spine.get("toc", "")
+             for i in opf.iter() if i.tag.split("}")[-1] == "item" and i.get("id")}
+    spine = next((e for e in opf.iter() if e.tag.split("}")[-1] == "spine"), None)
+    order = [r.get("idref") for r in spine.iter() if r.tag.split("}")[-1] == "itemref" and r.get("idref") in items] if spine is not None else []
+    return path, opf, items, order, (spine.get("toc", "") if spine is not None else "")
 
 
 FILE_GROUPS = (("Texto", (".xhtml", ".html", ".htm")), ("Estilos", (".css",)),
@@ -213,22 +222,29 @@ def file_shell(text):
 
 
 def toc_labels(z, items, ncx_id):
-    """{archivo: nombre en el índice}: del nav de EPUB 3 o, si no hay, del toc.ncx. El primero de cada archivo."""
+    """{archivo: nombre en el índice}: del nav de EPUB 3 o, si no hay, del toc.ncx. El primero de cada archivo.
+    Un nav o toc.ncx roto o ausente no impide abrir el libro (se ignora la tabla)."""
     labels = {}
     nav = next((p for p, kind, props in items.values() if "nav" in props.split()), None)
     if nav:
-        text = z.read(nav).decode("utf-8", "replace")
-        toc = re.search(r"<nav\b[^>]*epub:type=\"[^\"]*\btoc\b[^\"]*\"[^>]*>(.*?)</nav>", text, re.S)
-        for href, label in re.findall(r"<a\b[^>]*href=\"([^\"]*)\"[^>]*>(.*?)</a>", toc.group(1) if toc else "", re.S):
-            labels.setdefault(_resolve(nav, href), _plain(label))
+        try:
+            text = decode_xml(z.read(nav))
+            toc = re.search(r"<nav\b[^>]*epub:type=\"[^\"]*\btoc\b[^\"]*\"[^>]*>(.*?)</nav>", text, re.S)
+            for href, label in re.findall(r"<a\b[^>]*href=\"([^\"]*)\"[^>]*>(.*?)</a>", toc.group(1) if toc else "", re.S):
+                labels.setdefault(_resolve(nav, href), _plain(label))
+        except (KeyError, *ZIP_ERRORS):
+            pass  # nav ausente o roto: el libro se abre sin sus nombres
     if not labels and ncx_id in items:
         ncx = items[ncx_id][0]
-        for point in ET.fromstring(z.read(ncx)).iter():
-            if point.tag.endswith("navPoint"):
-                text = next((t.text for t in point.iter() if t.tag.endswith("text")), "") or ""
-                content = next((c.get("src") for c in point if c.tag.endswith("content")), "")
-                if content:
-                    labels.setdefault(_resolve(ncx, content), " ".join(text.split()))
+        try:
+            for point in ET.fromstring(decode_xml(z.read(ncx))).iter():
+                if point.tag.endswith("navPoint"):
+                    text = next((t.text for t in point.iter() if t.tag.endswith("text")), "") or ""
+                    content = next((c.get("src") for c in point if c.tag.endswith("content")), "")
+                    if content:
+                        labels.setdefault(_resolve(ncx, content), " ".join(text.split()))
+        except (KeyError, ET.ParseError, ValueError, *ZIP_ERRORS):
+            pass  # NCX ausente o roto (KeyError «There is no item named…»): el libro se abre sin sus nombres
     return labels
 
 
@@ -321,7 +337,7 @@ def _repeated(z, items, order, names):
     for ident in order:
         name, kind, _ = items[ident]
         if "html" in kind and name in names:
-            text = z.read(name).decode("utf-8", "replace")
+            text = decode_xml(z.read(name))
             here = collections.Counter(_resolve(name, href) for href in
                                        re.findall(r"<(?:img|image)\b[^>]*?(?:src|href)=\"([^\"]+)\"", text))
             uses.update(here)
@@ -335,29 +351,47 @@ def _repeated(z, items, order, names):
         if most[ref] >= 2:
             return True
         try:
-            pix = convert.pymupdf.Pixmap(z.read(ref))
+            from PIL import Image
+            import io
+            with Image.open(io.BytesIO(z.read(ref))) as im:
+                w, h = im.size
+                if w * h > MAX_IMAGE_PIXELS:
+                    return False  # imagen descomunal tratada como no procesable
+                return max(w, h) >= 4 * min(w, h)
         except Exception:
             return False
-        return max(pix.width, pix.height) >= 4 * min(pix.width, pix.height)
     return ({ref for ref, n in uses.items() if n >= ORNAMENT_USES and ref in names and ornament(ref)},
             {title for title, n in titles.items() if n >= 3})
 
 
+# Lo que zipfile lanza con una entrada rota, cifrada o con otra compresión: su texto va en inglés
+ZIP_ERRORS = (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError, EOFError)
+
+
+def _zip_problem(e):
+    """La causa de un fallo del zip, en español, para BookError."""
+    if isinstance(e, NotImplementedError):
+        return "No se pudo abrir el EPUB: usa un método de compresión que la aplicación no admite."
+    if isinstance(e, RuntimeError) and ("encrypted" in str(e).lower() or "password" in str(e).lower()):
+        return "No se pudo abrir el EPUB: está cifrado con contraseña."
+    return "No se pudo abrir el EPUB: no es un EPUB o está dañado."
+
+
 def _turned(image):
     """La imagen de un separador alto y estrecho (una raya vertical) girada un cuarto de vuelta, en su formato; o b""
-    si no es alta (ya va bien en horizontal)."""
+    si no es alta (ya va bien en horizontal). Lee solo la cabecera para no decodificar bombas en memoria."""
     try:
-        pix = convert.pymupdf.Pixmap(image)
+        from PIL import Image
+        import io
+        with Image.open(io.BytesIO(image)) as picture:
+            w, h = picture.size
+            if w * h > MAX_IMAGE_PIXELS or h < 2 * w:
+                return b""
+            out = io.BytesIO()
+            picture.rotate(90, expand=True).save(out, format=picture.format or "PNG")
+            return out.getvalue()
     except Exception:
         return b""
-    if pix.height < 2 * pix.width:
-        return b""
-    from PIL import Image
-    import io
-    picture = Image.open(io.BytesIO(image))
-    out = io.BytesIO()
-    picture.rotate(90, expand=True).save(out, format=picture.format or "PNG")
-    return out.getvalue()
 
 
 def _file_title(text):
@@ -377,10 +411,25 @@ def read_epub(path, progress=None):
         # el texto de zipfile va en inglés («File is not a zip file»): al usuario, la causa en español
         raise convert.BookError("No se pudo abrir el EPUB: no es un EPUB o está dañado.") from e
     with z:
+        total_size = 0
+        for info in z.infolist():
+            if info.file_size > MAX_ZIP_ENTRY_BYTES:
+                raise convert.BookError(
+                    f"No se pudo abrir el EPUB: la entrada '{info.filename}' supera el tamaño máximo permitido (300 MB)."
+                )
+            total_size += info.file_size
+            if total_size > MAX_ZIP_TOTAL_BYTES:
+                raise convert.BookError(
+                    "No se pudo abrir el EPUB: el tamaño total descomprimido supera el límite de 1 GB."
+                )
         try:
             opf_path, opf, items, order, ncx_id = package(z)
+        except convert.BookError:
+            raise
         except (KeyError, StopIteration, ET.ParseError, AttributeError) as e:
             raise convert.BookError("El EPUB está dañado: no se puede leer su lista de archivos.") from e
+        except ZIP_ERRORS as e:
+            raise convert.BookError(_zip_problem(e)) from e
         names = set(z.namelist())
         labels = toc_labels(z, items, ncx_id)
         ornaments, generic = _repeated(z, items, order, names)
@@ -390,7 +439,10 @@ def read_epub(path, progress=None):
             name, kind, props = items[ident]
             if "html" not in kind or name not in names or "nav" in props.split():
                 continue
-            text = z.read(name).decode("utf-8", "replace")
+            try:
+                text = decode_xml(z.read(name))
+            except ZIP_ERRORS as e:
+                raise convert.BookError(_zip_problem(e)) from e
             root = parse(text)
             if root is None:
                 continue
@@ -456,7 +508,7 @@ def read_epub(path, progress=None):
             raise convert.BookError("El EPUB no tiene texto.")
         book = convert.Book("", "", b"", blocks, candidates, origin=str(path))
         # En vertical: el spine de derecha a izquierda o alguna hoja de estilo con writing-mode vertical
-        book.vertical = 'page-progression-direction="rtl"' in z.read(opf_path).decode("utf-8", "replace") or any(
+        book.vertical = 'page-progression-direction="rtl"' in decode_xml(z.read(opf_path)) or any(
             VERTICAL.search(z.read(n).decode("utf-8", "replace")) for n in names if n.lower().endswith(".css"))
         _meta(opf, book)
         if not book.series:
@@ -717,7 +769,7 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
         return convert._hyphenate(s) if hyphenate else s
 
     with zipfile.ZipFile(book.origin) as z:
-        names = z.namelist()
+        names = list(dict.fromkeys(z.namelist()))
         opf_path, opf, items, order, ncx_id = package(z)
         root_dir = posixpath.dirname(opf_path)
         lnc = posixpath.join(root_dir, LNC) if root_dir else LNC
@@ -728,7 +780,7 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
 
         def source(name):
             if name not in originals:
-                originals[name] = z.read(name).decode("utf-8", "replace")
+                originals[name] = decode_xml(z.read(name))
             return originals[name]
 
         # Archivos con bloques en el original: los que read_epub convirtió en secciones
@@ -1080,18 +1132,18 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
                 texts[path] = new
 
         # OPF: spine, manifiesto, guía y, si cambiaron, los datos del libro
-        opf_text = z.read(opf_path).decode("utf-8")
+        opf_text = decode_xml(z.read(opf_path))
         new_opf = _patch_opf(opf_text, opf, opf_path, items, order, gone, file_order, new_items,
                              cover_page and cover_page[0], [p for p, _ in pages], notes_page and notes_page[0], book, lang)
         for ident, (path, kind, props) in items.items():  # un separador hecho icono: SVG en el XHTML (EPUB 3)
             if path in texts and "<svg" in texts[path] and "svg" not in props.split():
-                new_opf = re.sub(rf'(<item\b(?=[^>]*\bid="{re.escape(ident)}")[^>]*?)(\s*/?>)',
-                                 lambda m: (re.sub(r'properties="([^"]*)"', r'properties="\1 svg"', m[1])
+                new_opf = re.sub(rf'(<(?:\w+:)?item\b(?=[^>]*\bid=[\"\']{re.escape(ident)}[\"\'])[^>]*?)(\s*/?>)',
+                                 lambda m: (re.sub(r'properties=(["\'])([^"\']*)\1', r'properties="\2 svg"', m[1])
                                             if "properties=" in m[1] else m[1] + ' properties="svg"') + m[2],
                                  new_opf, count=1)
         nav_id = next((i for i, (p, *_) in items.items() if p == nav_path), None) if nav_path else None
         if preview and nav_id:  # el índice del libro en el spine (linear="no"): MuPDF lo dibujaba tras la sección
-            new_opf = re.sub(rf'\s*<itemref\b[^>]*\bidref="{re.escape(nav_id)}"[^>]*/>', "", new_opf)
+            new_opf = re.sub(rf'\s*<(?:\w+:)?itemref\b[^>]*\bidref=[\"\']{re.escape(nav_id)}[\"\'][^>]*/>', "", new_opf)
         if horizontal and book.vertical:  # las páginas se pasan de izquierda a derecha
             new_opf = new_opf.replace('page-progression-direction="rtl"', 'page-progression-direction="ltr"')
             new_opf = re.sub(r'(<meta\b[^>]*name="primary-writing-mode"[^>]*content=")[^"]*', r"\1horizontal-lr", new_opf)
@@ -1133,11 +1185,11 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
                     if name == "mimetype" or name in gone or name in unused:
                         continue
                     if name == opf_path:
-                        out.writestr(name, new_opf)
+                        out.writestr(name, xml_to_utf8(new_opf))
                     elif name in (book.css_overrides or {}):
                         out.writestr(name, book.css_overrides[name])
                     elif name in texts:
-                        out.writestr(name, texts[name])
+                        out.writestr(name, xml_to_utf8(texts[name]))
                     elif name in turned:
                         out.writestr(name, turned[name])
                     elif name in images and (gray or trim or limit or name == cover_item):
@@ -1162,7 +1214,7 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
                     done += 1
                     if progress:
                         progress(done, total)
-                    out.writestr(path, data)
+                    out.writestr(path, xml_to_utf8(data) if isinstance(data, str) else data)
                 if fonts and "META-INF/com.apple.ibooks.display-options.xml" not in names:
                     out.writestr("META-INF/com.apple.ibooks.display-options.xml", convert.APPLE_OPTIONS)
             convert.os.replace(tmp, out_path)
@@ -1180,13 +1232,18 @@ def _patch_opf(text, opf, opf_path, items, order, gone, file_order, new_items, c
     gone_ids = {by_path[p] for p in gone if p in by_path}
     # manifiesto
     # una pasada para todos: en la vista previa de una sección se quitan casi todos (era una por archivo)
-    text = re.sub(r"\s*<item\b[^>]*\bid=\"([^\"]+)\"[^>]*/>", lambda m: "" if m[1] in gone_ids else m[0], text)
+    text = re.sub(r"\s*<(?:\w+:)?item\b[^>]*\bid=[\"']([^\"']+)[\"'][^>]*/>", lambda m: "" if m[1] in gone_ids else m[0], text)
     root_dir = posixpath.dirname(opf_path)
-    lines = "".join(f'\n    <item id="{ident}" href="{_rel(opf_path, path)}" media-type="{media}"/>'
+    man_match = re.search(r"</((\w+:)?manifest)>", text)
+    pfx = man_match.group(2) if man_match and man_match.group(2) else ""
+    lines = "".join(f'\n    <{pfx}item id="{ident}" href="{_rel(opf_path, path)}" media-type="{media}"/>'
                     for ident, path, media in new_items)
-    text = text.replace("</manifest>", lines + "\n  </manifest>", 1) if lines else text
+    if man_match and lines:
+        text = text.replace(man_match.group(0), lines + f"\n  {man_match.group(0)}", 1)
+    elif lines:
+        text = text.replace("</manifest>", lines + "\n  </manifest>", 1)
     # spine: los archivos con secciones en el orden de la lista; los demás en su sitio
-    refs = {m.group(1): m.group(0) for m in re.finditer(r"<itemref\b[^>]*\bidref=\"([^\"]+)\"[^>]*/>", text)}
+    refs = {m.group(1): m.group(0) for m in re.finditer(r"<(?:\w+:)?itemref\b[^>]*\bidref=[\"']([^\"']+)[\"'][^>]*/>", text)}
     moving = [by_path[p] for p in file_order if p in by_path and p not in gone]
     queue = iter(moving)
     new_order = []
@@ -1195,16 +1252,17 @@ def _patch_opf(text, opf, opf_path, items, order, gone, file_order, new_items, c
             continue
         new_order.append(next(queue) if ident in moving else ident)
     by_new = {path: ident for ident, path, _ in new_items}
-    ref = lambda path: f'<itemref idref="{by_new[path]}"/>'
-    body = [refs.get(i, f'<itemref idref="{i}"/>') for i in new_order]
+    ref = lambda path: f'<{pfx}itemref idref="{by_new[path]}"/>'
+    body = [refs.get(i, f'<{pfx}itemref idref="{i}"/>') for i in new_order]
     body = ([ref(cover)] if cover else []) + body
     body = body[:1] + [ref(p) for p in front] + body[1:] + ([ref(notes)] if notes else [])
     if new_order != order or cover or front or notes:
-        text = re.sub(r"(<spine\b[^>]*>).*?(</spine>)", lambda m: m[1] + "\n    " + "\n    ".join(body) + "\n  " + m[2],
+        text = re.sub(r"(<(?:\w+:)?spine\b[^>]*>).*?(</(?:\w+:)?spine>)",
+                      lambda m: m[1] + "\n    " + "\n    ".join(body) + "\n  " + m[2],
                       text, count=1, flags=re.S)
     # guía: sin referencias a archivos quitados
     gone_refs = {_rel(opf_path, path) for path in gone}
-    text = re.sub(r"\s*<reference\b[^>]*href=\"([^\"#]*)(?:#[^\"]*)?\"[^>]*/>",
+    text = re.sub(r"\s*<(?:\w+:)?reference\b[^>]*href=[\"']([^\"'#]*)(?:#[^\"']*)?[\"'][^>]*/>",
                   lambda m: "" if m[1] in gone_refs else m[0], text)
     # datos: si alguno cambió, los suyos se escriben de nuevo; lo demás (accesibilidad, Sigil…) se queda
     fresh = _book_meta(opf, book.origin)

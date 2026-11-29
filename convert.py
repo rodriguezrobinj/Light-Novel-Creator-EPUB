@@ -28,6 +28,42 @@ import pymupdf
 from PIL import Image, ImageChops, ImageOps
 import registro
 
+MAX_ZIP_ENTRY_BYTES = 300 * 1024 * 1024   # 300 MB límite por entrada de zip
+MAX_ZIP_TOTAL_BYTES = 1024 * 1024 * 1024  # 1 GB límite total descomprimido
+MAX_IMAGE_PIXELS = 75_000_000             # píxeles máximos para proteger contra bombas de imagen
+
+
+def decode_xml(raw):
+    """Decodifica texto XML (XHTML, OPF, NCX): respeta el BOM (utf-8/utf-16), la declaración
+    XML de encoding si existe, utf-8 si no, y cp1252 como último recurso."""
+    if not raw:
+        return ""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig")
+    m = re.search(rb"""<\?xml\b[^>]*\bencoding\s*=\s*["']([^"']+)["']""", raw[:1024], re.I)
+    if m:
+        enc = m.group(1).decode("ascii", "ignore").strip()
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            pass
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    return raw.decode("cp1252", "replace")
+
+
+def xml_to_utf8(text):
+    """Convierte texto XML a bytes en UTF-8 asegurando que la declaración encoding diga utf-8."""
+    if isinstance(text, str):
+        text = re.sub(r"""(<\?xml\b[^>]*\bencoding\s*=\s*)["'][^"']+["']""", r'\1"utf-8"', text, count=1, flags=re.I)
+        return text.encode("utf-8")
+    return text
+
+
 MEMO_SIZE = 50000  # resultados por función de _memo: de sobra para varios libros
 
 
@@ -1264,10 +1300,20 @@ def is_wide(data):
     """Ilustración doble (dos páginas del libro en una imagen apaisada): en un celular en vertical
     se ve diminuta, así que la ventana ofrece dividirla o girarla."""
     try:
-        width, height = Image.open(io.BytesIO(data)).size  # solo la cabecera: decodificarla costaba ~30 ms
+        with Image.open(io.BytesIO(data)) as im:
+            width, height = im.size
+            if width * height > MAX_IMAGE_PIXELS:
+                return False
+    except Image.DecompressionBombError:
+        return False
     except Exception:  # un formato que Pillow no lee
-        pix = pymupdf.Pixmap(data)
-        width, height = pix.width, pix.height
+        try:
+            pix = pymupdf.Pixmap(data)
+            if pix.width * pix.height > MAX_IMAGE_PIXELS:
+                return False
+            width, height = pix.width, pix.height
+        except Exception:
+            return False
     return width > height * 1.15
 
 
@@ -1469,8 +1515,28 @@ def table_row(body, head=False):
     """Fila de tabla del editor («Nivel | 5») en XHTML: una tabla de una fila de ancho fijo, para que las de un mismo
     número de columnas casen unas con otras (el escritor fiel parchea párrafo a párrafo, sin agruparlos)."""
     tag = "th" if head else "td"
-    cells = "".join(f"<{tag}>{cell.strip()}</{tag}>" for cell in TABLE_CELL.split(body))
-    return f'<table class="tabla"><tr>{cells}</tr></table>'
+    cells, carried = [], ""
+    for cell in TABLE_CELL.split(body):
+        # una negrita que cruza celdas («<b>A | B</b>», Ctrl+B en la fila entera) se cierra y se reabre en cada una:
+        # partida tal cual daba <td><b>A</td><td>B</b></td>, XHTML roto
+        cell = carried + cell.strip()
+        opened = _unclosed(cell)
+        cells.append(f"<{tag}>{cell}{''.join(f'</{name}>' for name, _ in reversed(opened))}</{tag}>")
+        carried = "".join(whole for _, whole in opened)
+    return f'<table class="tabla"><tr>{"".join(cells)}</tr></table>'
+
+
+def _unclosed(text):
+    """Las etiquetas que text deja abiertas, en orden: [(nombre, etiqueta entera)]. Un cierre de más se ignora."""
+    stack = []
+    for m in re.finditer(r"<(/?)([A-Za-z][\w:.-]*)[^<>]*?(/?)>", text):
+        if m[3] or m[2].lower() in VOID_ELEMENTS:
+            continue
+        if not m[1]:
+            stack.append((m[2], m[0]))
+        elif stack and stack[-1][0] == m[2]:
+            stack.pop()
+    return stack
 
 
 def link_targets(text, resolve):
@@ -4299,7 +4365,13 @@ def _fit_style(data, page):
     """Tamaño de una ilustración para la vista previa, que cabe en la página (ancho, alto en pt). MuPDF no entiende
     max-height: una más alta que la página pasaba entera a la siguiente y dejaba la primera en blanco con un borde
     de la imagen abajo (Eminence 7, pág. 23). Solo encoge: una pequeña se ve a su tamaño, como en un lector."""
-    width, height = Image.open(io.BytesIO(data)).size
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            width, height = im.size
+            if width * height > MAX_IMAGE_PIXELS:
+                return ""
+    except Exception:
+        return ""
     scale = min(1, page[0] * 0.78 / width, page[1] * 0.85 / height)  # dentro de los márgenes de MuPDF (~8 %)
     return f' style="width: {width * scale:.0f}px; height: {height * scale:.0f}px"'
 
@@ -5156,36 +5228,63 @@ def check_epub(path):
     ni enlace (también «#ancla» del mismo archivo) que falte, imágenes del tipo declarado y ningún capítulo
     vacío (salvo portadillas como "Parte uno"). Devuelve los problemas, en español."""
     problems = []
+    manifest = {}
     with zipfile.ZipFile(path) as z:
-        names = set(z.namelist())
-        trees = {}
-        for name in sorted(n for n in names if n.endswith((".xhtml", ".opf", ".ncx"))):
-            try:
-                trees[name] = ET.fromstring(z.read(name))
-            except ET.ParseError as e:
-                problems.append(f"{name}: XML no válido ({e})")
+        raw_names = z.namelist()
+        names = set(raw_names)
+        counts = collections.Counter(raw_names)
+        for name, count in counts.items():
+            if count > 1:
+                problems.append(f"Entrada duplicada en el zip: {name}")
+
         first = z.infolist()[0] if z.infolist() else None
         if first is None or first.filename != "mimetype" or first.compress_type != zipfile.ZIP_STORED:
             problems.append("El archivo mimetype no va el primero y sin comprimir: algunos lectores no abren el libro")
+
         # El OPF donde diga container.xml (Sigil y Calibre no usan OEBPS/content.opf); las rutas, desde cada archivo
         try:
-            container = ET.fromstring(z.read("META-INF/container.xml"))
+            container = ET.fromstring(decode_xml(z.read("META-INF/container.xml")))
             opf_path = next(e.get("full-path") for e in container.iter() if e.tag.endswith("rootfile"))
         except (KeyError, StopIteration, ET.ParseError):
             opf_path = "OEBPS/content.opf"
         base = posixpath.dirname(opf_path) + "/" if "/" in opf_path else ""
-        opf = trees.get(opf_path)
-        if opf is not None:
-            for item in opf.iter("{http://www.idpf.org/2007/opf}item"):
-                href, kind = _zip_path(opf_path, item.get("href", "")), item.get("media-type", "")
-                if href not in names:
-                    problems.append(f"Falta {item.get('href')}, declarado en content.opf")
-                # vacía (libro sin portada) no es de otro tipo
-                elif kind in IMAGE_MAGIC and (head := z.open(href).read(4)) and not head.startswith(IMAGE_MAGIC[kind]):
-                    problems.append(f"{item.get('href')} no es una imagen {kind[6:].upper()}, aunque así se declara")
+
+        trees = {}
+        if opf_path in names:
+            try:
+                opf = ET.fromstring(decode_xml(z.read(opf_path)))
+                trees[opf_path] = opf
+                for item in opf.iter():
+                    if item.tag.split("}")[-1] == "item":
+                        href, kind = _zip_path(opf_path, item.get("href", "")), item.get("media-type", "")
+                        manifest[href] = kind
+                        if href not in names:
+                            problems.append(f"Falta {item.get('href')}, declarado en content.opf")
+                        # vacía (libro sin portada) no es de otro tipo
+                        elif kind in IMAGE_MAGIC and (head := z.open(href).read(4)) and not head.startswith(IMAGE_MAGIC[kind]):
+                            problems.append(f"{item.get('href')} no es una imagen {kind[6:].upper()}, aunque así se declara")
+            except ET.ParseError as e:
+                problems.append(f"{opf_path}: XML no válido ({e})")
+
+        # Validar XML de .xhtml, .opf, .ncx y archivos declarados como application/xhtml+xml (.html, .htm)
+        xml_targets = sorted({n for n in names if n.endswith((".xhtml", ".opf", ".ncx"))} |
+                             {href for href, kind in manifest.items() if kind == "application/xhtml+xml" and href in names})
+        for name in xml_targets:
+            if name not in trees:
+                try:
+                    trees[name] = ET.fromstring(decode_xml(z.read(name)))
+                except ET.ParseError as e:
+                    problems.append(f"{name}: XML no válido ({e})")
+
+        # Avisar de los XHTML del zip que no están en el manifiesto
+        if opf_path in trees:
+            for name in sorted(n for n in names if n.endswith(".xhtml")):
+                if name not in manifest:
+                    problems.append(f"El archivo {name} no está en el manifiesto")
+
     ids = {name: {e.get("id") for e in tree.iter() if e.get("id")} for name, tree in trees.items()}
     for name, tree in trees.items():
-        if not name.endswith((".xhtml", ".html", ".htm")):
+        if not (name.endswith((".xhtml", ".html", ".htm")) or manifest.get(name) == "application/xhtml+xml"):
             continue
         shown = name.removeprefix(base)
         for img in tree.iter(XHTML + "img"):

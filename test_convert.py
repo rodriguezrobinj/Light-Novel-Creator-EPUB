@@ -14512,7 +14512,7 @@ def test_window_warns_when_the_review_cannot_be_saved():
         app.os.replace = replace
     window.close()
     assert saved is False and "No se pudo guardar la revisión" in status, status
-    assert not list(TMP.glob("*.json.tmp")), "quedó un temporal"
+    assert not list(TMP.glob("*.json*.tmp")), "quedó un temporal"
     assert [t for t, _ in asked] == ["Abrir", "Cerrar"] and status in asked[1][1], asked
     assert opened and closed is False, (opened, closed)
     assert retried and len(tries) == 3 and review.is_file(), tries
@@ -17773,7 +17773,7 @@ def test_appending_a_version_never_breaks_the_saved_ones():
     finally:
         app.os.replace = saved
     assert app._versions_path(pdf).read_bytes() == before
-    assert not app._versions_path(pdf).with_name(app._versions_path(pdf).name + ".tmp").exists()
+    assert not list(app._versions_path(pdf).parent.glob(app._versions_path(pdf).name + "*.tmp"))
     assert [v["name"] for v in app._load_versions(pdf)[0]] == ["Una", "Dos"]
 
 
@@ -21289,6 +21289,509 @@ def test_window_replacements_and_glossary_moved_to_tools_menu():
     assert "Reemplazos…" not in panel_buttons and "Glosario…" not in panel_buttons, panel_buttons
     assert "Portada…" in panel_buttons and "Más datos…" in panel_buttons, panel_buttons
     assert repl_open == (True, "Reemplazos") and gloss_open == (True, "Glosario"), (repl_open, gloss_open)
+
+
+def test_faithful_epub_encoding_cp1252_latin1_and_utf16():
+    """Un EPUB con XHTML en windows-1252, OPF en iso-8859-1 o XHTML en UTF-16 con BOM se lee
+    sin perder caracteres (tildes, comillas angulares) y al escribir se guarda en UTF-8 con
+    su cabecera actualizada."""
+    cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
+    def opf_doc(enc="utf-8", title="Título"):
+        return (f'<?xml version="1.0" encoding="{enc}"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+                f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{title}</dc:title><dc:identifier id="id">x</dc:identifier><dc:language>es</dc:language></metadata>'
+                f'<manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>')
+    def xhtml_doc(body, enc="utf-8"):
+        return f'<?xml version="1.0" encoding="{enc}"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>c</title></head><body>{body}</body></html>'
+
+    # Caso windows-1252: sin cambios se conserva idéntico byte a byte; con cambios se reescribe en UTF-8
+    p_1252 = TMP / "cp1252.epub"
+    raw_original = xhtml_doc("<h1>Capítulo</h1><p>Él dijo: «¿Qué?»</p>", "windows-1252").encode("cp1252")
+    with zipfile.ZipFile(p_1252, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", cont)
+        z.writestr("OEBPS/content.opf", opf_doc().encode("utf-8"))
+        z.writestr("OEBPS/c.xhtml", raw_original)
+    b_1252 = convert.analyze(p_1252)
+    assert any("Capítulo" in bl.html for bl in b_1252.blocks)
+    assert any("«¿Qué?»" in bl.html for bl in b_1252.blocks)
+    # Sin cambios: archivo no cambiado sigue byte a byte idéntico
+    out_1252_same = TMP / "cp1252-same.epub"
+    convert.write_epub(b_1252, [(c, b_1252.blocks[c].title) for c in b_1252.candidates], out_1252_same, style=convert.ORIGINAL)
+    with zipfile.ZipFile(out_1252_same) as z:
+        assert z.read("OEBPS/c.xhtml") == raw_original
+    # Con cambios: archivo cambiado se reescribe en UTF-8 con encoding="utf-8"
+    p_block = next(b for b in b_1252.blocks if b.kind == "p")
+    p_block.html = "<p>Él dijo: «¡Modificado!»</p>"
+    out_1252_changed = TMP / "cp1252-changed.epub"
+    convert.write_epub(b_1252, [(c, b_1252.blocks[c].title) for c in b_1252.candidates], out_1252_changed, style=convert.ORIGINAL)
+    with zipfile.ZipFile(out_1252_changed) as z:
+        raw_changed = z.read("OEBPS/c.xhtml")
+        assert b"Cap\xc3\xadtulo" in raw_changed
+        assert b"\xc2\xab\xc2\xa1Modificado!\xc2\xbb" in raw_changed
+        assert b'encoding="utf-8"' in raw_changed
+
+    # Caso OPF iso-8859-1
+    p_latin1 = TMP / "latin1.epub"
+    with zipfile.ZipFile(p_latin1, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", cont)
+        z.writestr("OEBPS/content.opf", opf_doc(enc="iso-8859-1", title="Canción").encode("latin-1"))
+        z.writestr("OEBPS/c.xhtml", xhtml_doc("<h1>A</h1><p>b</p>").encode("utf-8"))
+    b_latin1 = convert.analyze(p_latin1)
+    assert b_latin1.title == "Canción"
+    out_latin1 = TMP / "latin1-out.epub"
+    convert.write_epub(b_latin1, [(c, b_latin1.blocks[c].title) for c in b_latin1.candidates], out_latin1, style=convert.ORIGINAL)
+    with zipfile.ZipFile(out_latin1) as z:
+        raw_opf = z.read("OEBPS/content.opf")
+        assert b"Canci\xc3\xb3n" in raw_opf and b'encoding="utf-8"' in raw_opf
+
+    # Caso UTF-16 con BOM
+    p_u16 = TMP / "u16.epub"
+    with zipfile.ZipFile(p_u16, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", cont)
+        z.writestr("OEBPS/content.opf", opf_doc().encode("utf-8"))
+        z.writestr("OEBPS/c.xhtml", xhtml_doc("<h1>Capítulo</h1><p>Hola mundo</p>", "utf-16").encode("utf-16"))
+    b_u16 = convert.analyze(p_u16)
+    assert any("Capítulo" in bl.html for bl in b_u16.blocks)
+
+
+def test_faithful_parse_redos_linear_time():
+    """faithful.TOKEN no sufre de retroceso catastrófico cuando hay atributos repetidos sin cerrar:
+    parsear 8000 repeticiones tarda menos de 0.5 s."""
+    import faithful, time
+    t0 = time.perf_counter()
+    faithful.parse("<html><body>" + "<b x " * 8000)
+    dt = time.perf_counter() - t0
+    assert dt < 0.5, f"faithful.parse tardó demasiado ({dt:.3f} s)"
+
+
+def test_faithful_opf_namespace_prefix_and_single_quotes():
+    """Un OPF con prefijos de namespace (<opf:package>, <opf:manifest>, <opf:item>, <opf:spine>,
+    <opf:itemref>) y comillas simples se lee y parchea correctamente conservando el prefijo al
+    añadir páginas (como contenido.xhtml)."""
+    import faithful
+    cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
+    o = ("<?xml version='1.0' encoding='utf-8'?>"
+         "<opf:package xmlns:opf='http://www.idpf.org/2007/opf' xmlns:dc='http://purl.org/dc/elements/1.1/' version='2.0' unique-identifier='id'>"
+         "<opf:metadata><dc:title>Prefijo</dc:title><dc:identifier id='id'>x</dc:identifier><dc:language>es</dc:language></opf:metadata>"
+         "<opf:manifest>"
+         "<opf:item id='a' href='a.xhtml' media-type='application/xhtml+xml'/>"
+         "<opf:item id='b' href='b.xhtml' media-type='application/xhtml+xml'/>"
+         "</opf:manifest>"
+         "<opf:spine><opf:itemref idref='a'/><opf:itemref idref='b'/></opf:spine></opf:package>")
+    p = TMP / "prefijo.epub"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", cont)
+        z.writestr("OEBPS/content.opf", o)
+        z.writestr("OEBPS/a.xhtml", '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>A</h1><p>a</p></body></html>')
+        z.writestr("OEBPS/b.xhtml", '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>B</h1><p>b</p></body></html>')
+    book = convert.analyze(p)
+    out = TMP / "prefijo-out.epub"
+    faithful.write_faithful(book, [(c, book.blocks[c].title) for c in book.candidates], out, contents=True)
+    with zipfile.ZipFile(out) as z:
+        opf_str = z.read("OEBPS/content.opf").decode()
+        assert "lnc/contenido.xhtml" in opf_str, opf_str
+        assert "<opf:item " in opf_str
+    probs = convert.check_epub(out)
+    assert not probs, probs
+
+
+def test_check_epub_validates_html_and_unmanifested_xhtml():
+    """check_epub valida el XML de archivos .html/.htm declarados como application/xhtml+xml y avisa
+    en español de archivos XHTML presentes en el zip que no están en el manifiesto."""
+    cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
+    opf = ('<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+           '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title><dc:identifier id="id">x</dc:identifier><dc:language>es</dc:language></metadata>'
+           '<manifest><item id="c" href="c.html" media-type="application/xhtml+xml"/></manifest>'
+           '<spine><itemref idref="c"/></spine></package>')
+    # 1. c.html con XML roto
+    p1 = TMP / "html_roto.epub"
+    with zipfile.ZipFile(p1, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", cont)
+        z.writestr("OEBPS/content.opf", opf)
+        z.writestr("OEBPS/c.html", "<html><body><p>sin cerrar<br></body></html>")
+    probs1 = convert.check_epub(p1)
+    assert any("c.html: XML no válido" in pr for pr in probs1), probs1
+
+    # 2. archivo .xhtml huérfano en el zip no declarado en content.opf
+    p2 = TMP / "xhtml_huerfano.epub"
+    with zipfile.ZipFile(p2, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", cont)
+        z.writestr("OEBPS/content.opf", opf)
+        z.writestr("OEBPS/c.html", '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>ok</p></body></html>')
+        z.writestr("OEBPS/extra.xhtml", '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>huérfano</p></body></html>')
+    probs2 = convert.check_epub(p2)
+    assert any("OEBPS/extra.xhtml no está en el manifiesto" in pr for pr in probs2), probs2
+
+
+def test_faithful_read_epub_missing_ncx_and_zip_errors():
+    """read_epub tolera NCX ausente o roto ignorando la tabla sin fallar, y convierte fallos de zip
+    (BadZipFile, cifrado) en BookError con mensaje en español."""
+    import faithful
+    cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
+    opf_ncx = ('<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">'
+               '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title><dc:identifier id="id">x</dc:identifier><dc:language>es</dc:language></metadata>'
+               '<manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/><item id="n" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>'
+               '<spine toc="n"><itemref idref="c"/></spine></package>')
+    # NCX ausente del zip
+    p_ncx = TMP / "ncx_ausente.epub"
+    with zipfile.ZipFile(p_ncx, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", cont)
+        z.writestr("OEBPS/content.opf", opf_ncx)
+        z.writestr("OEBPS/c.xhtml", '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Título</h1><p>Texto</p></body></html>')
+    book = faithful.read_epub(p_ncx)
+    assert book.blocks
+
+    # Archivo que no es zip / corrupto
+    p_bad = TMP / "corrupto.epub"
+    p_bad.write_bytes(b"PK\x03\x04este archivo esta truncado")
+    try:
+        faithful.read_epub(p_bad)
+        assert False, "debió lanzar BookError"
+    except convert.BookError as e:
+        assert "no es un EPUB o está dañado" in str(e)
+
+
+def test_faithful_epub_duplicate_zip_entries():
+    """Un EPUB con entradas de zip duplicadas (mismo nombre dos veces) no revienta en write_faithful
+    por colisión de CRC, y check_epub avisa de la entrada duplicada."""
+    import faithful
+    cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
+    opf = ('<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+           '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title><dc:identifier id="id">x</dc:identifier><dc:language>es</dc:language></metadata>'
+           '<manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>')
+    p = TMP / "dup.epub"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", cont)
+        z.writestr("OEBPS/content.opf", opf)
+        z.writestr("OEBPS/c.xhtml", '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Uno</h1><p>primero</p></body></html>')
+        z.writestr("OEBPS/c.xhtml", '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Dos</h1><p>segundo</p></body></html>')
+    probs = convert.check_epub(p)
+    assert any("Entrada duplicada en el zip: OEBPS/c.xhtml" in pr for pr in probs), probs
+    book = faithful.read_epub(p)
+    out = TMP / "dup-out.epub"
+    faithful.write_faithful(book, [(c, book.blocks[c].title) for c in book.candidates], out)
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+        assert len(names) == len(set(names)), f"El archivo de salida tiene duplicados: {names}"
+    probs_out = convert.check_epub(out)
+    assert not any("Entrada duplicada" in pr for pr in probs_out), probs_out
+
+
+def test_image_decompression_bomb_protection():
+    """Imágenes gigantes (bomba de descompresión 20000x20000) son manejadas sin reventar
+    por DecompressionBombError y sin decodificar toda la imagen en memoria."""
+    import struct, zlib, time, faithful
+    def make_bomb_png(w, h):
+        ch = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+        co = zlib.compressobj(9)
+        row = b"\0" * (1 + (w + 7) // 8)
+        return b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 1, 0, 0, 0, 0)) + ch(b"IDAT", b"".join(co.compress(row) for _ in range(h)) + co.flush()) + ch(b"IEND", b"")
+    bomb = make_bomb_png(20000, 20000)
+    t0 = time.perf_counter()
+    assert convert.is_wide(bomb) is False
+    assert time.perf_counter() - t0 < 0.2, "is_wide tardó demasiado con la imagen bomba"
+    assert convert._fit_style(bomb, (600, 800)) == ""
+    assert faithful._turned(bomb) == b""
+
+
+def test_faithful_read_epub_zip_bomb_rejection():
+    """read_epub rechaza con BookError en español si una entrada individual supera 300 MB
+    o si la suma de entradas descomprimidas supera 1 GB."""
+    import faithful
+    cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
+    opf = ('<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+           '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title><dc:identifier id="id">x</dc:identifier><dc:language>es</dc:language></metadata>'
+           '<manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>')
+    p = TMP / "bomba_zip.epub"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", cont)
+        z.writestr("OEBPS/content.opf", opf)
+        z.writestr("OEBPS/c.xhtml", '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>A</h1><p>b</p></body></html>')
+    # Añadir entrada de 301 MB de ceros muy comprimida
+    with zipfile.ZipFile(p, "a", zipfile.ZIP_DEFLATED) as z, z.open("OEBPS/huge.bin", "w") as f:
+        f.write(b"\0" * (301 * 1024 * 1024))
+    try:
+        faithful.read_epub(p)
+        assert False, "debió rechazar la bomba zip"
+    except convert.BookError as e:
+        assert "supera el tamaño máximo permitido (300 MB)" in str(e)
+
+
+def test_table_row_closes_tags_in_each_cell():
+    """Ctrl+B en una fila de tabla entera («<b>A | B</b>»): partida tal cual daba <td><b>A</td><td>B</b></td>, un
+    XHTML roto que algunos lectores no abren. Cada celda cierra y reabre lo que cruza."""
+    row = convert.table_row("<b>A | <i>B | C</i></b> | D")
+    ET.fromstring(row)
+    assert row == ('<table class="tabla"><tr><td><b>A</b></td><td><b><i>B</i></b></td><td><b><i>C</i></b></td>'
+                   "<td>D</td></tr></table>"), row
+    assert convert.table_row("Nivel | 5", head=True) == '<table class="tabla"><tr><th>Nivel</th><th>5</th></tr></table>'
+
+
+def _wait_work(window, seconds=90):
+    """Deja correr la ventana hasta que acabe el trabajo en curso (análisis, generar)."""
+    import time
+    import qtk
+    deadline = time.time() + seconds
+    while window.done and time.time() < deadline:
+        qtk.pump()
+        time.sleep(0.05)
+    qtk.pump()
+
+
+def test_editor_regex_replace_sees_lookarounds():
+    """Reemplazar con «foo(?=bar)» o «(?<=foo)ba»: Buscar los hallaba, pero la expresión se probaba con lo elegido
+    suelto, sin lo de alrededor, y no cambiaba nada."""
+    from PySide6.QtWidgets import QApplication
+    import editor
+    QApplication.instance() or QApplication([])
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "foobar foobaz")], {})
+    assert sheet.replace_all(r"foo(?=bar)", "X", regex=True) == 1 and sheet.dumped() == "Xbar foobaz", sheet.dumped()
+    sheet.set_content([(1, "foobar foobaz")], {})
+    assert sheet.replace_all(r"(?<=foo)ba", "Y", regex=True) == 2 and sheet.dumped() == "fooYr fooYz", sheet.dumped()
+    sheet.set_content([(1, "ab ab")], {})
+    assert sheet.replace_all(r"(\w)(\w)", r"\2\1", regex=True) == 2 and sheet.dumped() == "ba ba", sheet.dumped()
+
+
+def test_window_editor_bad_replacement_group_is_told_not_raised():
+    """Con Regex, «\\2» o «\\g<x>» sin ese grupo: al reemplazar, m.expand reventaba en «Algo falló». Ahora la barra lo
+    dice en rojo y Reemplazar no hace nada. Y Buscar halla «Las leyendas» en un capítulo sin abrir aunque lleve
+    «<i>» en medio (miraba su texto con etiquetas y lo saltaba)."""
+    import app
+    src = sigil_epub(TMP / "Sigil - Volumen 14 reemplazo.epub")
+    root, window = visible_window()
+    try:
+        window.pdf = src
+        window.show_book(convert.analyze(src))
+        ed = app.TextEditor(window, str(window.book.candidates[1]), *window.section_bounds(window.book.candidates[1]))
+        ed.regex_box.setChecked(True)
+        ed.find_entry.setText(r"(\w+)")
+        said = []
+        for bad in (r"\2", r"\g<x>"):
+            ed.replace_entry.setText(bad)
+            said.append(ed.regex_error())
+            ed.replace_everywhere()
+            ed.replace_one()
+        ed.regex_box.setChecked(False)
+        ed.replace_entry.setText("")
+        before = ed.current
+        ed.find_entry.setText("Las leyendas")
+        found = ed.find(1)
+        moved, picked = ed.current != before, ed.sheet.textCursor().selectedText()
+        ed.win.done(0)
+    finally:
+        window.close()
+    assert all(s.startswith("Reemplazo no válido") for s in said), said
+    assert found and moved and picked == "Las leyendas", (found, moved, picked)
+
+
+def test_registro_hides_keys_by_value():
+    """crash_details solo ocultaba variables con nombres de una lista: «key», «typed» o job["key"] salían en claro
+    en errores.log, y una clave larga, cortada por reprlib, dejaba ver su final."""
+    import registro
+    long_key = "sk-proj-" + "Q7w" * 52
+    for value in ("Ab12Cd34Ef56Gh78", "8f3c2a10-1b2c-4d5e-9f00-112233445566"):
+        registro.secret(value)
+
+    def check_grammar():
+        key = "Ab12Cd34Ef56Gh78"
+        job = {"engine": "DeepL", "key": "8f3c2a10-1b2c-4d5e-9f00-112233445566"}
+        typed = long_key
+        raise AttributeError(f"{key} {job} {typed}")
+
+    try:
+        check_grammar()
+    except AttributeError as e:
+        shown = registro.crash_details(e.__traceback__)
+    assert "Variables en check_grammar" in shown, shown
+    assert "Ab12Cd34" not in shown and "8f3c2a10" not in shown and "Q7wQ7w" not in shown, shown
+    assert registro.redact("clave Ab12Cd34Ef56Gh78 aquí") == "clave <oculto> aquí"
+
+
+def test_translate_keeps_the_key_of_another_pc():
+    """Modo portable: en otro PC la clave guardada no se puede descifrar y el campo sale vacío; cerrar «Traducir…»
+    la cambiaba por "" y en el PC de antes ya no había clave."""
+    import base64
+    import translate
+    foreign = base64.b64encode(os.urandom(64)).decode()
+    assert translate.unprotect(foreign) == ""
+    assert translate.kept_key(foreign, "") == foreign
+    assert translate.kept_key(translate.protect("clave-de-este-pc"), "") == ""
+    assert translate.unprotect(translate.kept_key(foreign, "nueva-clave-1")) == "nueva-clave-1"
+    assert translate.kept_key("", "") == ""
+
+
+def test_translate_retries_without_temperature_the_model_rejects():
+    """Un modelo de razonamiento rechaza «temperature» con «…does not support 0.3 with this model»: como el texto
+    dice «model», salía «el modelo no existe» en vez de repetir sin ese parámetro."""
+    import http.server
+    import threading
+    import urllib.request
+    import translate
+    sent = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            sent.append(sorted(body))
+            out, code = (({"error": {"message": "Unsupported value: 'temperature' does not support 0.3 with this "
+                                                "model."}}, 400) if "temperature" in body else
+                         ({"choices": [{"message": {"content": '{"1": "Hola, amigo."}'}}]}, 200))
+            data = json.dumps(out).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    saved = urllib.request._opener
+    urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+    try:
+        name = next(n for n, e in translate.ENGINES.items() if e.get("custom"))
+        got = translate.translate(name, ["Hello, friend."], "en", "es", model="o4-mini-prueba",
+                                  base=f"http://127.0.0.1:{server.server_port}/v1")
+    finally:
+        urllib.request.install_opener(saved)
+        server.shutdown()
+    assert got == ["Hola, amigo."], got
+    assert "temperature" in sent[0] and "temperature" not in sent[-1], sent
+
+
+def test_upscale_cmyk_picture_does_not_break_the_batch():
+    """Una ilustración CMYK de un EPUB: el PNG de entrada de Real-ESRGAN no la admite y «Mejorar» caía con un
+    ValueError de MuPDF que se llevaba las ya mejoradas. Se pasa a RGB; una que MuPDF no abre se deja."""
+    import io
+    from PIL import Image
+    import upscale
+    buffer = io.BytesIO()
+    Image.new("CMYK", (200, 150), (0, 50, 100, 0)).save(buffer, "JPEG")
+    try:
+        upscale.upscale(str(TMP / "sin-realesrgan"), buffer.getvalue(), 2000)
+        raise AssertionError("sin Real-ESRGAN debía avisar")
+    except upscale.UpscaleError as e:  # llega a ejecutar el programa: la conversión no falló antes
+        assert "Real-ESRGAN" in str(e)
+    assert upscale.upscale(str(TMP / "sin-realesrgan"), b"no es una imagen", 2000) is None
+
+
+def test_updater_trusts_only_release_download_hosts():
+    """*.githubusercontent.com dejaba pasar gist. y raw., donde publica cualquiera."""
+    import updater
+    assert updater.trusted_url("https://release-assets.githubusercontent.com/x/setup.exe")
+    assert not updater.trusted_url("https://gist.githubusercontent.com/a/x/setup.exe")
+    assert not updater.trusted_url("https://raw.githubusercontent.com/a/x/setup.exe")
+
+
+def test_epub_next_to_its_pdf_has_its_own_review():
+    """«Libro.epub», el generado de «Libro.pdf», usaba «Libro.lnepub.json», la revisión del PDF: al abrirlo se
+    apartaba a .bak y al volver al PDF se perdía lo revisado. El de un EPUB lleva su extensión; uno de antes, sin
+    ella, sigue valiendo si no hay un PDF del mismo nombre."""
+    import app
+    folder = TMP / "revision-propia"
+    folder.mkdir()
+    pdf, epub = folder / "Libro.pdf", folder / "Libro.epub"
+    pdf.write_bytes(b"%PDF")
+    epub.write_bytes(b"PK")
+    assert app._review_path(pdf).name == "Libro.lnepub.json"
+    assert app._review_path(epub).name == "Libro.epub.lnepub.json"
+    assert app._draft_path(epub).name == "Libro.epub.lnepub.borrador.json"
+    alone = folder / "Solo.epub"
+    alone.write_bytes(b"PK")
+    (folder / "Solo.lnepub.json").write_text("{}", encoding="utf-8")
+    assert app._review_path(alone).name == "Solo.lnepub.json"  # la de antes, sin perderla
+    assert app._versions_path(alone).name == "Solo.lnepub.versiones.zip"
+
+
+def test_window_failed_analysis_goes_back_home():
+    """Con un libro abierto, abrir un PDF dañado: la ventana se quedaba en la página de un libro vacío, con el
+    candado del archivo roto puesto (otra ventana no podía abrirlo). Ahora vuelve al inicio, como al cancelar."""
+    import app
+    good, bad = TMP / "Bueno analisis.pdf", TMP / "Roto analisis.pdf"
+    make_novel().replace(good)
+    bad.write_bytes(b"%PDF-1.4\nbasura" * 10)
+    root, window = visible_window()
+    errors = []
+    saved = app.messagebox.showerror
+    app.messagebox.showerror = lambda title, message, **kw: errors.append(message)
+    try:
+        window.open_path(str(good))
+        _wait_work(window)
+        window.open_path(str(bad))
+        _wait_work(window)
+        state = (window.book, window.pdf, window.stack.currentIndex(), window.lock_key)
+    finally:
+        app.messagebox.showerror = saved
+        window.close()
+    assert errors and "dañado" in errors[0], errors
+    assert state == (None, None, 0, None), state
+
+
+def test_worker_disk_errors_are_in_spanish():
+    """Una carpeta de solo lectura o un disco lleno: el proceso de trabajo pasaba «[Errno 13] Permission denied» tal
+    cual y lo apuntaba como fallo de la aplicación."""
+    import errno
+    import app
+    said = app._disk_error(PermissionError(errno.EACCES, "Permission denied", "C:/libros/Libro.epub.tmp"))
+    assert "solo lectura" in said and "Libro.epub.tmp" in said and "Errno" not in said, said
+    assert "espacio" in app._disk_error(OSError(errno.ENOSPC, "No space left on device", "x.epub"))
+    assert "No se encontró" in app._disk_error(FileNotFoundError(errno.ENOENT, "No such file", "y.pdf"))
+
+
+def test_two_windows_keep_each_others_settings():
+    """Con dos ventanas, la que guardaba escribía todas sus preferencias leídas al abrir: lo que la otra había
+    cambiado (Recientes, carpeta vigilada) se perdía. De lo guardado se toma lo que esta no tocó."""
+    settings = TMP / "ajustes-dos-ventanas.json"
+    settings.write_text("{}", encoding="utf-8")
+    _, first = visible_window(settings)
+    _, second = visible_window(settings)
+    try:
+        first.settings["watch"] = "C:/vigilada"
+        first.save_settings()
+        second.settings["out_folder"] = "C:/salida"
+        second.save_settings()
+        saved = json.loads(settings.read_text(encoding="utf-8"))
+    finally:
+        second.close()
+        first.close()
+    assert saved.get("watch") == "C:/vigilada" and saved.get("out_folder") == "C:/salida", saved
+    assert not list(settings.parent.glob("ajustes-dos-ventanas.json*.tmp")), "quedó un temporal"
+
+
+def test_epub_view_does_not_run_the_book_scripts():
+    """Chromium ejecutaba los <script> y onerror= de un EPUB junto a window.lnc (podían cambiar lo que se guarda) y
+    cargaba imágenes de file:// (sabía qué archivos hay en el equipo). La CSP lo frena; el JS de la app sigue."""
+    import io
+    with with_chromium():
+        import webview
+        if not webview.AVAILABLE:
+            return
+        body = ('<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>c'
+                '</title></head><body><script>window.__ran=1;</script><p>x</p><img src="data:image/gif;base64,R0lG'
+                'ODlhAQABAAAAACw=" onerror="window.__h=1" onload="window.__h=2"/></body></html>')
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            z.writestr("OEBPS/c.xhtml", body)
+        view = webview.EpubView()
+        view.resize(400, 600)
+        view.show()
+        loaded = []
+        view.loadFinished.connect(loaded.append)
+        view.show_file(data.getvalue(), "OEBPS/c.xhtml", (300, 400))
+        wait_for(lambda: loaded, 10)
+        got = js(view, "JSON.stringify([window.__ran || null, window.__h || null, 1 + 1])")
+        view.close()
+    assert got == "[null,null,2]", got
 
 
 def _run_tests(part, parts):
