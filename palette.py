@@ -569,7 +569,9 @@ def show(window, extra=()):
             return False
         record_recent(cmd.path)
         win.close()
-        cmd.run()
+        # Fuera del manejador del doble clic o de Intro: un diálogo modal (nativo, como «Elegir carpeta») borra la
+        # paleta en su bucle y, al cancelarlo, Qt volvía a la lista ya borrada y la app se cerraba sola
+        qtk.after(0, cmd.run)
         return True
 
     def on_entry_key(event):
