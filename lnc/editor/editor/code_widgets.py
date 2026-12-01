@@ -99,7 +99,7 @@ class CodeLook(QSyntaxHighlighter):
                 paint(m.start(3) + a.start(1), len(a[1]), "attr")
                 paint(m.start(3) + a.start(2), 1, "punct")
                 paint(m.start(3) + a.start(3), len(a[3]), "value")
-        for m in re.finditer(r"<!--.*?-->", text):
+        for m in re.finditer(r"<!--.*?-->", text, re.S):  # un bloque no trae saltos; re.S por si un día los trae
             paint(m.start(), m.end() - m.start(), "comment")
 
 
