@@ -47,9 +47,9 @@ jobs:
         run: |
           $ver = $env:GITHUB_REF_NAME -replace '^v', ''
           # Así el .exe conoce exactamente su versión al buscar actualizaciones
-          $content = (Get-Content updater.py -Raw -Encoding utf8) -replace 'APP_VERSION = "[^"]+"', ('APP_VERSION = "' + $ver + '"')
-          [System.IO.File]::WriteAllText((Resolve-Path updater.py).Path, $content, [System.Text.UTF8Encoding]::new($false))
-          Select-String -Path updater.py -Pattern '^APP_VERSION ='
+          $content = (Get-Content lnc/util/updater.py -Raw -Encoding utf8) -replace 'APP_VERSION = "[^"]+"', ('APP_VERSION = "' + $ver + '"')
+          [System.IO.File]::WriteAllText((Resolve-Path lnc/util/updater.py).Path, $content, [System.Text.UTF8Encoding]::new($false))
+          Select-String -Path lnc/util/updater.py -Pattern '^APP_VERSION ='
       - run: python -m PyInstaller --noconfirm "PDF a EPUB.spec"
       - name: Comprobar Chromium en el .exe
         timeout-minutes: 5

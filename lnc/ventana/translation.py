@@ -18,13 +18,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 import shiboken6
 
-import convert
-import editor
-import qtk
-import sidefiles
-import theme
-import translate
-from qtk import messagebox
+from lnc.motor import convert
+from lnc.editor import editor
+from lnc.qt import qtk
+from lnc.util import sidefiles
+from lnc.qt import theme
+from lnc.motor import translate
+from lnc.qt.qtk import messagebox
 
 
 def path(pdf):

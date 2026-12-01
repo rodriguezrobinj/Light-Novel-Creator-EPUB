@@ -16,7 +16,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-import convert
+from lnc.motor import convert
 
 LT_VERSION = "6.6"
 LT_URL = f"https://languagetool.org/download/LanguageTool-{LT_VERSION}.zip"

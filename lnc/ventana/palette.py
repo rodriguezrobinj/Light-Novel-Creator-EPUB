@@ -12,9 +12,9 @@ from PySide6.QtWidgets import (QApplication, QLineEdit, QListWidget, QListWidget
                                QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabBar, QTabWidget,
                                QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
-import qtk
-import sidefiles
-import theme
+from lnc.qt import qtk
+from lnc.util import sidefiles
+from lnc.qt import theme
 
 RECENT_KEY = "palette_recent"
 RECENT_LIMIT = 8

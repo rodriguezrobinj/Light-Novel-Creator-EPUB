@@ -491,7 +491,7 @@ if AVAILABLE:
 
         def load_sheet(self, files, path, text):
             """Muestra text (la página de websheet.page) como el archivo path, con files (ruta -> bytes) a mano."""
-            import websheet  # noqa: F401  (solo para que el .exe lo incluya junto a esta vista)
+            from lnc.editor import websheet  # noqa: F401  (solo para que el .exe lo incluya junto a esta vista)
             self.hold()
             self.zip.files = dict(files)
             self.zip.files[path] = text.encode("utf-8")
@@ -514,7 +514,7 @@ if AVAILABLE:
         def show_note(self, text):
             """Un aviso en lugar del capítulo (lo que no se edita aquí)."""
             import html
-            import theme
+            from lnc.qt import theme
             self.loaded = False
             if self.dead:  # setHtml con el proceso muerto cerraba la aplicación (Chromium, 0x80000003): encima, en Qt
                 self.cover.setPixmap(QPixmap())
@@ -533,7 +533,7 @@ if AVAILABLE:
                          f"{html.escape(text)}</p></body></html>")
 
         def _loaded(self, ok):
-            import websheet
+            from lnc.editor import websheet
             if ok:
                 self.page().runJavaScript(SCROLL_JS, 0)
                 self.page().runJavaScript(websheet.SHEET_JS, 0, _alive(self, lambda _: self._ready()))
@@ -629,7 +629,7 @@ def section_path(data):
     """Ruta en el zip de la sección de un EPUB de vista previa: la segunda del spine (la primera es la portada)."""
     import io
 
-    import faithful
+    from lnc.motor import faithful
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         _, _, items, order, _ = faithful.package(z)
     paths = [items[i][0] for i in order if "html" in items[i][1]]

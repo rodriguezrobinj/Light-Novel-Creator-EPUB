@@ -157,7 +157,7 @@ cd Light-Novel-Creator-EPUB
 
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe app.py
+.venv\Scripts\python.exe main.py
 ```
 
 ### Pruebas automáticas
@@ -189,7 +189,7 @@ La suite incluye más de 500 pruebas automatizadas (conversión con PDF sintéti
 ### Integración continua y versiones
 
 - **Tests** ([`tests.yml`](.github/workflows/tests.yml)): cada PR y cada push a `master` ejecutan la suite en Windows. `master` solo acepta PR con el check `tests` en verde.
-- **Release** ([`release.yml`](.github/workflows/release.yml)): al empujar un tag `v*`, GitHub fija la versión en `updater.py`, construye el `.exe`, comprueba Chromium, compila el instalador `LightNovelCreator_<versión>_x64-setup.exe` con Inno Setup, arma `LightNovelCreator-portable.zip`, genera `SHA256SUMS.txt` y publica todo en la release con las notas de los PR:
+- **Release** ([`release.yml`](.github/workflows/release.yml)): al empujar un tag `v*`, GitHub fija la versión en `lnc/util/updater.py`, construye el `.exe`, comprueba Chromium, compila el instalador `LightNovelCreator_<versión>_x64-setup.exe` con Inno Setup, arma `LightNovelCreator-portable.zip`, genera `SHA256SUMS.txt` y publica todo en la release con las notas de los PR:
   ```powershell
   git tag v0.5.0; git push origin v0.5.0
   ```
@@ -203,28 +203,23 @@ La suite incluye más de 500 pruebas automatizadas (conversión con PDF sintéti
 La aplicación guarda un registro rotativo en `registro.log` (junto a los ajustes), accesible desde **Herramientas › Registro de la aplicación**. Para imprimir un resumen de auditoría (errores, congelamientos y operaciones lentas) desde consola:
 
 ```powershell
-.venv\Scripts\python.exe registro.py
+.venv\Scripts\python.exe -m lnc.util.registro
 ```
 
 ---
 
 ## Arquitectura del proyecto
 
+El código está en el paquete [`lnc/`](lnc/), por áreas; en la raíz quedan el arranque, el build y las pruebas.
+
 | Archivo / Carpeta | Responsabilidad |
 | :--- | :--- |
-| [`app.py`](app.py) | Ventana principal (`Light Novel Creator`), diálogos, gestión de series, lotes, ómnibus, QR, EPUBCheck y proceso trabajador aislado. |
-| [`convert.py`](convert.py) | Motor de análisis de PDF (sin interfaz), generación de EPUB 3 / EPUB 2 / KEPUB / PDF, OCR, limpieza tipográfica, ortografía e informe de calidad. |
-| [`faithful.py`](faithful.py) | Lectura y escritura fiel de EPUB de entrada parcheando únicamente los bloques modificados. |
-| [`editor.py`](editor.py) | Hoja de edición visual tipo Word (`Sheet`), conversión bidireccional con texto/HTML y vista **Código HTML**. |
-| [`webview.py`](webview.py) | Integración con Chromium (`QtWebEngine`) para la vista previa real de EPUB y la hoja web. |
-| [`websheet.py`](websheet.py) | Pestaña **Hoja web** editable con sincronización en vivo respecto a la hoja de texto y la cinta. |
-| [`translate.py`](translate.py) | Motor de traducción por lotes sin interfaz (Google, Google Cloud, DeepL, OpenAI, DeepSeek, Claude, Gemini, OpenRouter y APIs locales). |
-| [`updater.py`](updater.py) | Comprobación de nuevas versiones en GitHub Releases, verificación `SHA-256` y lanzamiento silencioso del instalador. |
-| [`options.py`](options.py) | Ventana centralizada de **Opciones** por categorías, con buscador y alcance por libro o global. |
-| [`report.py`](report.py) | Componentes gráficos del informe de calidad (anillo de nota, barras por tipo de aviso y mapa de capítulos). |
-| [`theme.py`](theme.py) | Paletas Fluent claro/oscuro, acentos y hojas de estilo QSS consistentes en Windows 10 y 11. |
-| [`qtk.py`](qtk.py) | Capa de widgets Qt reutilizables y registro de acciones de usuario. |
-| [`registro.py`](registro.py) | Sistema de logging rotativo, detector de bloqueos de interfaz y utilidad de auditoría CLI. |
+| [`main.py`](main.py) | Arranque de la app: `python main.py [libro]`. |
+| [`lnc/motor/`](lnc/motor/) | Sin interfaz. `convert.py`: análisis de PDF, generación de EPUB 3 / EPUB 2 / KEPUB / PDF, OCR, limpieza tipográfica, ortografía e informe de calidad. `faithful.py`: lectura y escritura fiel de EPUB de entrada parcheando solo lo que cambió. `translate.py`: traducción por lotes (Google, DeepL, OpenAI, DeepSeek, Claude, Gemini, OpenRouter y APIs locales). `grammar.py` (LanguageTool) y `upscale.py` (Real-ESRGAN). |
+| [`lnc/ventana/`](lnc/ventana/) | `app.py`: ventana principal, series, lotes, ómnibus, QR, EPUBCheck y proceso trabajador aislado. Sus diálogos: `options.py` (**Opciones**), `versions.py`, `illustrations.py`, `translation.py`, `palette.py` (paleta de comandos) y `report.py` (gráficos del informe de calidad); `rows.py` y `pages.py`, piezas compartidas con el editor. |
+| [`lnc/editor/`](lnc/editor/) | **Editar texto…**: `texteditor.py` (la ventana), `editor.py` (hoja tipo Word y **Código HTML**), `websheet.py` (**Hoja web**), `webview.py` (Chromium: vista previa del EPUB) y `speech.py` (lectura en voz alta). |
+| [`lnc/qt/`](lnc/qt/) | `qtk.py`: widgets Qt reutilizables y registro de acciones. `theme.py`: paletas Fluent claro/oscuro y QSS. |
+| [`lnc/util/`](lnc/util/) | `sidefiles.py` (archivos junto al libro y ajustes), `registro.py` (registro rotativo, congelaciones y resumen por consola) y `updater.py` (actualizaciones desde GitHub Releases). |
 | [`test_convert.py`](test_convert.py) | Suite completa de pruebas unitarias, de conversión y de interfaz. |
 | [`fonts/`](fonts/) · [`dict/`](dict/) · [`tessdata/`](tessdata/) | Tipografías SIL OFL, diccionario Hunspell `es_ES` + tesauro de sinónimos y modelo OCR `spa` incluidos. |
 

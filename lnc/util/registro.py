@@ -2,7 +2,7 @@
 qué pasó cuando algo falla. Cada parte escribe con su nombre: app (la ventana), trabajo (el proceso de trabajo),
 convert y faithful (el motor), translate, chromium y qt; el editor, en app como «Editor: …»; acciones (clics, atajos
 y ventanas que se abren) y congelada (la ventana que no responde). El .exe no tiene consola: sin esto, solo quedaba
-errores.log con los fallos, sin lo que pasó antes. `python registro.py [carpeta]` resume el registro."""
+errores.log con los fallos, sin lo que pasó antes. `python -m lnc.util.registro [carpeta]` resume el registro."""
 import collections
 import contextlib
 import functools
@@ -299,10 +299,16 @@ def crash_details(tb):
     return "Variables en " + tb.tb_frame.f_code.co_name + ":\n" + "\n".join(lines) if lines else ""
 
 
+def part(module):
+    """El nombre de la parte para un módulo: lnc.motor.convert (y sus submódulos) apunta como convert."""
+    names = module.split(".")
+    return names[2] if names[0] == "lnc" and len(names) > 2 else module
+
+
 def timed(fn):
     """Apunta cada llamada a fn: su archivo o nombre (el primer argumento de texto), cuánto tardó y, si falló, por
     qué. Lo rápido va en DEBUG; lo que tarda más de 1 s, en INFO."""
-    log = logging.getLogger(fn.__module__)
+    log = logging.getLogger(part(fn.__module__))
 
     @functools.wraps(fn)
     def run(*args, **kwargs):
@@ -373,7 +379,7 @@ def summary(text):
     return "\n".join(out)
 
 
-if __name__ == "__main__":  # python registro.py [carpeta]: el resumen de registro.log y sus copias rotadas
+if __name__ == "__main__":  # python -m lnc.util.registro [carpeta]: el resumen de registro.log y sus copias rotadas
     import os
     here = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get("APPDATA", Path.home())) / "PDF a EPUB"
     files = sorted(here.glob("registro.log*"), key=lambda p: p.stat().st_mtime)

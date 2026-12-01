@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import time
 
-import registro
+from lnc.util import registro
 
 
 def data_dir():

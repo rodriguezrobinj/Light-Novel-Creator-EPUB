@@ -7,10 +7,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QLabel, 
                                QSizePolicy, QVBoxLayout)
 import shiboken6
 
-import convert
-import qtk
-import theme
-from qtk import filedialog, messagebox
+from lnc.motor import convert
+from lnc.qt import qtk
+from lnc.qt import theme
+from lnc.qt.qtk import filedialog, messagebox
 
 IMAGE_TYPES = [("Imagen", "*.jpg *.jpeg *.png *.webp")]
 THUMB_BOX = (72, 72)  # miniatura de la lista de ilustraciones: marco cuadrado, igual para verticales y apaisadas

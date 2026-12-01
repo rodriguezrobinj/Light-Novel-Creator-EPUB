@@ -8,8 +8,8 @@ from PySide6.QtCore import QEvent, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
-import convert
-import theme
+from lnc.motor import convert
+from lnc.qt import theme
 
 # Nombres de gravedad en español: el color de las barras y la franja no va solo
 LEVEL_LABELS = {"Grave": "Grave", "Revisar": "Por revisar", "Menor": "Menor"}

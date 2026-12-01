@@ -10,8 +10,8 @@ import posixpath
 import re
 import zipfile
 
-import convert
-import editor
+from lnc.motor import convert
+from lnc.editor import editor
 
 SHEET_CSS = """
 #lnc-sheet { outline: none; min-height: 90vh; position: relative; z-index: 1; }
@@ -823,7 +823,7 @@ def sources(book, start, end, lines, pictures, horizontal=False):
             # separador dibujado: su imagen (girada, si el libro vertical se lee en horizontal)
             data = book.blocks[int(token[2])].image
             if horizontal and book.vertical:
-                import faithful
+                from lnc.motor import faithful
                 data = faithful._turned(data) or data
             name = posixpath.join(folder, f"lnc-obj/{token[2]}.{'png' if data[:4] == b'\x89PNG' else 'jpg'}")
             files[name], objects[bare] = data, (name, data)

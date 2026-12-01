@@ -13,12 +13,12 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QLabel, QLineEdit, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
-import convert
-import editor
-import qtk
-import sidefiles
-import theme
-from qtk import messagebox
+from lnc.motor import convert
+from lnc.editor import editor
+from lnc.qt import qtk
+from lnc.util import sidefiles
+from lnc.qt import theme
+from lnc.qt.qtk import messagebox
 
 # Versiones del trabajo de un libro, como los commits de git: copias completas de la revisión en un zip junto al
 # PDF. Restaurar una no borra las posteriores: así conviven alternativas del mismo tomo.
