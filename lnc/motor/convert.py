@@ -27,9 +27,10 @@ from pathlib import Path
 
 import pymupdf
 from PIL import Image, ImageChops, ImageOps
-import registro
+from lnc import ROOT
+from lnc.util import registro
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("convert")
 
 MAX_ZIP_ENTRY_BYTES = 300 * 1024 * 1024   # 300 MB límite por entrada de zip
 MAX_ZIP_TOTAL_BYTES = 1024 * 1024 * 1024  # 1 GB límite total descomprimido
@@ -462,7 +463,7 @@ def _norm(text):
     return re.sub(r"\d+", "#", " ".join(text.lower().split()))
 
 
-OCR_DIR = Path(__file__).parent / "tessdata"  # modelo de español de Tesseract (tessdata_fast); en el .exe, junto a los módulos
+OCR_DIR = ROOT / "tessdata"  # modelo de español de Tesseract (tessdata_fast); en el .exe, junto a los módulos
 OCR_SATURATION = 60  # de 255: por encima, letra de color; el gris de la sombra y el blanco del fondo quedan debajo
 OCR_BORDER = 20  # píxeles de blanco alrededor: pegado al borde, Tesseract leía «El Btague» por «El Ataque»
 OCR_SHADOW = 0.05  # gris oscuro por píxel de color: Mitsuha 4 a 6, 0,18 o más; Farming Life 2 y Oukoku, 0
@@ -1896,7 +1897,7 @@ def honorific_fixes(texts):
     return fixes
 
 
-SPELL_DIR = Path(__file__).parent / "dict"  # Hunspell es_ES de LibreOffice (RLA-ES); en el .exe, junto a los módulos
+SPELL_DIR = ROOT / "dict"  # Hunspell es_ES de LibreOffice (RLA-ES); en el .exe, junto a los módulos
 
 
 @functools.lru_cache(maxsize=1)
@@ -3256,7 +3257,7 @@ def combine(parts, title):
 
 # tipografías libres (OFL) en la carpeta fonts; Liberation Serif se parece a Times New Roman
 FONTS = {"Literata": "literata", "Bitter": "bitter", "Liberation Serif": "liberation"}
-FONT_DIR = Path(__file__).parent / "fonts"  # en el .exe, junto a los módulos (--add-data fonts;fonts)
+FONT_DIR = ROOT / "fonts"  # en el .exe, junto a los módulos (--add-data fonts;fonts)
 
 
 # «・» entre letras latinas: MuPDF lo busca en su letra latina de reserva, que no lo tiene, y sale un cuadro (Date A
@@ -3334,7 +3335,7 @@ def analyze(pdf_path, progress=None):
     """Lee el PDF (o un EPUB, que PyMuPDF compone en páginas) y lo devuelve como bloques, con los títulos de
     capítulo candidatos."""
     if str(pdf_path).lower().endswith(".epub"):  # su HTML tal cual: el libro sale igual, con lo que se cambie
-        import faithful
+        from lnc.motor import faithful
         return faithful.read_epub(pdf_path, progress)
     kind = "PDF"
     try:
@@ -5248,7 +5249,7 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
     Un libro leído de un EPUB (book.origin) se escribe parcheando el original (faithful.write_faithful), salvo en
     EPUB 2, que no puede llevar su HTML de EPUB 3 y se rehace."""
     if book.origin and Path(book.origin).is_file():
-        import faithful
+        from lnc.motor import faithful
         if not epub2:
             return faithful.write_faithful(book, chapters, out_path, **{
                 k: v for k, v in locals().items() if k not in ("book", "chapters", "out_path", "faithful", "epub2")})

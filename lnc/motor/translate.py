@@ -13,8 +13,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import convert
-import registro
+from lnc.motor import convert
+from lnc.util import registro
 
 # Nombre visible -> tipo de API, URL base y modelo por defecto (los modelos se pueden cambiar en la ventana)
 ENGINES = {

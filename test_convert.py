@@ -1,4 +1,4 @@
-"""Pruebas de convert.py con PDFs sintéticos. Ejecutar: python test_convert.py"""
+"""Pruebas de lnc/ con PDFs sintéticos (el motor, la ventana y el editor). Ejecutar: python test_convert.py"""
 import html
 import io
 import json
@@ -18,7 +18,7 @@ for _unused in ("pymupdf.layout", "pymupdf4llm"):
 
 import pymupdf
 
-import convert
+from lnc.motor import convert
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # las ventanas Qt de las pruebas no salen en pantalla
 
@@ -639,10 +639,10 @@ def test_unknown_inline_icon_is_kept_as_image():
     """Un icono en imagen dentro de la línea que no se parece a ningún símbolo de GLYPHS (dos puntos, como unos
     ojos) se perdía sin aviso. Va en el párrafo como imagen pequeña, sobrevive al editor, a edit_section y a los
     reemplazos, sale en el EPUB como archivo y el informe de calidad lo avisa."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextDocument
 
-    import editor
+    from lnc.editor import editor
 
     icon = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), False)
     icon.set_rect(icon.irect, (255, 255, 255))
@@ -1079,7 +1079,7 @@ def test_separator_icon_traces_the_ornament_as_inline_svg():
     graded = convert.trace_svg(page.get_pixmap(dpi=72).tobytes("jpg"))
     width, height = map(float, re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', graded).groups())
     assert graded.count("M") == 2 and width / height < 3.2, graded[:200]  # rombo y línea, sin la mota de la derecha
-    import versions
+    from lnc.ventana import versions
     assert versions._data_changes({}, {"separator_icon": svg}) == [[("Icono del separador: puesto", None)]]
     assert re.search(r'<item [^>]*href="Text/capitulo01.xhtml"[^>]*properties="svg"', own_opf), own_opf
 
@@ -1645,7 +1645,7 @@ class Root:
         self.window = window
 
     def update(self):
-        import qtk
+        from lnc.qt import qtk
         qtk.pump()
 
     def geometry(self, spec):
@@ -1673,9 +1673,9 @@ class Root:
 def visible_window(settings=None):
     """Ventana Qt sin pantalla (QT_QPA_PLATFORM=offscreen), con su tamaño: la lista calcula posiciones.
     settings: ajustes.json ya escrito, para probar lo que la ventana hace con él."""
-    import app
-    import editor
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.editor import editor
+    from lnc.util import sidefiles
 
     sidefiles.SETTINGS = settings or TMP / f"ajustes-{time_ns()}.json"  # cada ventana sin preferencias de otra prueba
     editor.start_spell_process = lambda: None  # sin el proceso de ortografía del editor (su prueba pone uno falso)
@@ -1844,7 +1844,7 @@ def test_removed_chapter_takes_its_subtitles_and_index_entry():
 
 def test_window_lists_all_headings_with_chapters_checked():
     """La lista muestra también los subtítulos, desmarcados, para poder convertirlos en capítulo."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     book = convert.Book("Libro", "", b"", [
@@ -1863,7 +1863,7 @@ def test_window_subtitles_continue_their_chapter():
     """Maryoku 6: la vista previa de un capítulo sigue con sus subtítulos («El lado del gran anciano»), no se
     corta en el primero; un subtítulo quitado no sale. En la columna Tipo, una flecha baja de cada capítulo a
     sus filas (subtítulos, quitados…); lo de antes del primer capítulo no cuelga de nada."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     book = convert.Book("Libro", "", b"", [
@@ -1935,8 +1935,8 @@ def test_window_bottom_bar_stays_visible_with_previews():
 
 def test_window_fits_the_free_screen_area():
     """Al abrir, la ventana cabe en la pantalla sin la barra de tareas (1366×768: «Generar EPUB» a la vista)."""
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
 
     sidefiles.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
     window = app.App(app.Window())
@@ -1970,7 +1970,7 @@ def test_window_series_fields_reach_the_epub():
     """La ventana muestra serie y volumen deducidos; lo que el usuario escriba llega al EPUB."""
     import time
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = TMP / "Mi Serie - Volumen 03.pdf"
@@ -2002,7 +2002,7 @@ def test_window_removed_section_preview_and_epub():
     """Un título en "Quitar": la vista previa lo avisa y la sección no llega al EPUB."""
     import time
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -2036,7 +2036,7 @@ def test_window_typography_checkbox_reaches_the_epub():
     """La casilla viene marcada; desmarcada, el EPUB conserva la tipografía original."""
     import time
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -2112,9 +2112,9 @@ def test_log_records_each_part_of_the_app():
     que el proceso de trabajo manda por su cola (ToQueue) se escribe con el nombre de su parte."""
     import logging
     import queue as queue_
-    import app
-    import sidefiles
-    import registro
+    from lnc.ventana import app
+    from lnc.util import sidefiles
+    from lnc.util import registro
     folder = TMP / f"registro-{time_ns()}"
     registro.setup(folder)
     handler = next(h for h in logging.getLogger().handlers if isinstance(h, logging.handlers.RotatingFileHandler))
@@ -2139,7 +2139,7 @@ def test_window_work_uses_the_prepared_process():
     que arranque, 1,7 s en el .exe), da su resultado y, al terminar, queda otro preparado para el siguiente."""
     import time
 
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     app.STANDBY = True
     try:
@@ -2168,7 +2168,7 @@ def test_log_notes_window_freezes_with_where_it_was():
     """registro.Freezes: si entre dos latidos de la ventana pasa más del límite, apunta cuánto y dónde estaba (la pila
     que tomó su hilo mientras tanto). El primer latido mide el arranque: no cuenta."""
     import logging
-    import registro
+    from lnc.util import registro
     seen = []
 
     class Keep(logging.Handler):
@@ -2199,7 +2199,7 @@ def test_freeze_watcher_never_collects_garbage_in_its_thread():
     import gc
     import threading
     import time
-    import registro
+    from lnc.util import registro
     where = []
 
     def note(phase, info):
@@ -2232,7 +2232,7 @@ def test_freeze_watcher_reads_the_stack_without_frame_objects():
     hilo solo la escribe y se lee en el de la ventana."""
     import sys
     import time
-    import registro
+    from lnc.util import registro
     calls = []
     orig = sys._current_frames
     sys._current_frames = lambda: calls.append(1) or orig()
@@ -2262,7 +2262,7 @@ def test_log_freezes_skip_windows_dialogs_and_say_after_what():
     (salía una por cada EPUB guardado). La que sí lo es dice tras qué acción pasó y la pila más vista contando las
     funciones, no las líneas."""
     import logging
-    import registro
+    from lnc.util import registro
     seen = []
 
     class Keep(logging.Handler):
@@ -2298,9 +2298,9 @@ def test_log_keeps_library_debug_out_and_crash_variables_in():
     solo van los avisos. Un fallo apunta las variables de donde saltó (el .exe no trae el código en la pila) y tras
     qué acción."""
     import logging
-    import app
-    import sidefiles
-    import registro
+    from lnc.ventana import app
+    from lnc.util import sidefiles
+    from lnc.util import registro
     folder = TMP / f"registro-ruido-{time_ns()}"
     registro.setup(folder)
     handler = next(h for h in logging.getLogger().handlers if isinstance(h, logging.handlers.RotatingFileHandler))
@@ -2333,9 +2333,9 @@ def test_log_keeps_library_debug_out_and_crash_variables_in():
 
 
 def test_log_summary_groups_errors_freezes_and_slow_work():
-    """python registro.py: el resumen cuenta sesiones, agrupa los fallos por su última línea, las congelaciones por
+    """python -m lnc.util.registro: el resumen cuenta sesiones, agrupa los fallos por su última línea, las congelaciones por
     la función de la app más adentro y las operaciones por veces, media y peor."""
-    import registro
+    from lnc.util import registro
     text = "\n".join([
         "2026-11-20 18:00:00,000 INFO    10 [app] === Light Novel Creator · exe",
         "2026-11-20 18:00:01,000 DEBUG   10 [convert] write_epub(a.epub): 0.02 s",
@@ -2364,8 +2364,8 @@ def test_window_actions_go_to_the_log():
     from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import QPushButton, QTabBar
-    import qtk
-    import registro
+    from lnc.qt import qtk
+    from lnc.util import registro
     seen = []
     saved = registro.note_action
     registro.note_action = seen.append
@@ -2419,7 +2419,7 @@ def test_window_contents_row_looks_for_the_printed_index_once():
 def test_window_printed_index_comes_from_the_worker():
     """Strange Grief 1: aun una vez, leer sus 30 primeras páginas buscando el índice congelaba la ventana 0,8 s al
     mostrar el libro (registro.log, .exe). Lo busca el proceso de trabajo con el análisis (_analyze)."""
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     try:
         window.pdf = make_novel()
@@ -2466,8 +2466,8 @@ def test_window_spell_words_of_the_book_once():
 def test_editor_pictures_are_read_once_and_reduced():
     """Las láminas del capítulo se leían enteras cada vez que se abría el editor (registro.log: 1,6 s congelada con
     5 láminas a color) para verse de 160 px de alto. Se leen una vez, reducidas a 3 veces lo que se ve."""
-    import app
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import editor
     root, window = visible_window()
     try:
         big = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 1600, 2400), 0)
@@ -2492,7 +2492,7 @@ def test_editor_pictures_are_read_once_and_reduced():
     # Un JPEG, Qt lo descodifica ya reducido (2,4 veces más rápido); lo demás va por MuPDF
     import io
     from PIL import Image
-    import qtk
+    from lnc.qt import qtk
     data = io.BytesIO()
     Image.new("RGB", (1600, 2400), (120, 30, 200)).save(data, "JPEG")
     small = qtk.scaled_jpeg(data.getvalue(), 1260, 3 * editor.THUMB)
@@ -2507,8 +2507,8 @@ def test_editor_opens_without_extra_work_and_without_holes():
     tomar su ancho) y volcar todos los párrafos para saber que ninguno había cambiado. Sin huecos: cada párrafo
     con texto tiene sus líneas al mostrarse."""
     from PySide6.QtCore import Qt
-    import app
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import editor
     root, window = visible_window()
     blocks = [convert.Block("heading", 1, "Capítulo 1")] + [
         convert.Block("p", 1, f"Párrafo {n} con <i>cursiva</i> y algo más de texto para que ocupe.") for n in range(200)]
@@ -2545,8 +2545,8 @@ def test_editor_code_view_paints_each_line_once():
     """Hoja → «Código HTML» congelaba la ventana 8 s con un capítulo de 900 párrafos: cargar el código lo coloreaba,
     darle aire entre párrafos lo volvía a colorear y «Mostrar cambios» otra vez, y cada línea subía hasta la primera
     buscando su línea de antes. Ahora cada línea se colorea una vez al abrirlo."""
-    import app
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import editor
     root, window = visible_window()
     blocks = [convert.Block("heading", 1, "Capítulo 1")] + [
         convert.Block("p", 1, f"Párrafo {n} con <i>cursiva</i> y <b>negrita</b>.") for n in range(300)]
@@ -2573,7 +2573,7 @@ def test_editor_code_view_paints_each_line_once():
 def test_window_thumbnails_stop_each_batch_in_time():
     """Re:Zero 1 (EPUB): la primera tanda de miniaturas eran sus 6 láminas a color y paraba la ventana 0,9 s. Una
     tanda dibuja al menos una página y deja el resto para la siguiente cuando se le acaba el tiempo."""
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     window.pdf = make_novel()
     window.show_book(convert.analyze(window.pdf))
@@ -2592,7 +2592,7 @@ def test_window_thumbnails_stop_each_batch_in_time():
 def test_editor_undo_buttons_work_in_code_view():
     """«Código HTML» apagaba la pestaña Inicio entera: Deshacer y Rehacer se quedaban grises aunque el código tenía
     qué deshacer. Ahora siguen al código y lo deshacen; de vuelta en la hoja, siguen a la hoja."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     root, window = visible_window()
     window.pdf = make_novel()
@@ -2626,7 +2626,7 @@ def test_editor_undo_buttons_work_in_code_view():
 
 def code_editor_on(chapters=2):
     """Editor en «Código HTML» del capítulo 1 de un libro de chapters capítulos (Uno 0.…, Dos 0.…)."""
-    import app
+    from lnc.ventana import app
     names = ["Uno", "Dos", "Tres"][:chapters]
     blocks, heads = [], []
     for n, name in enumerate(names):
@@ -2676,7 +2676,7 @@ def test_window_editor_accept_takes_what_the_code_view_has():
     """Aceptar en «Código HTML» guardaba solo la cabecera: lo escrito hacía menos de 30 ms se perdía, una etiqueta
     sin cerrar se descartaba sin aviso (y cerrar no preguntaba) y lo deshecho con el botón de la cinta seguía en la
     hoja. Ahora Aceptar vuelca el código como al volver a la hoja, y uno roto se avisa sin cerrar."""
-    import app
+    from lnc.ventana import app
     warned = []
     original = app.messagebox.showwarning
     app.messagebox.showwarning = lambda title, message, **kw: warned.append(message)
@@ -2720,7 +2720,7 @@ def test_window_editor_accept_takes_what_the_code_view_has():
 def test_window_editor_ribbon_style_beats_the_book_tag():
     """Un párrafo con su etiqueta del libro (EPUB, o PDF tras quitarle la sangría): Título, lista o recuadro de la
     cinta se veían en la hoja, pero al volcar ganaba <p class="x"> y se perdían al aceptar."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     blocks = [convert.Block("heading", 1, "Capítulo 1")] + [convert.Block("p", 1, f"Uno {n}.") for n in range(4)]
     for b in blocks[1:]:
@@ -2751,8 +2751,8 @@ def test_window_editor_ribbon_style_beats_the_book_tag():
 def test_window_editor_saves_a_title_that_only_changes_its_type():
     """Pasar un título de Capítulo a Subtítulo con la cinta, sin tocar nada más, no contaba como cambio: Aceptar
     no hacía nada, Cancelar no preguntaba y la fila seguía como Capítulo."""
-    import app
-    import texteditor
+    from lnc.ventana import app
+    from lnc.editor import texteditor
     from PySide6.QtGui import QTextCursor
     blocks = [convert.Block("heading", 1, "Capítulo 1"), convert.Block("p", 1, "Uno."),
               convert.Block("heading", 1, "Parte dos"), convert.Block("p", 1, "Dos.")]
@@ -2774,8 +2774,8 @@ def test_window_editor_saves_a_title_that_only_changes_its_type():
 def test_window_editor_selection_up_to_a_picture_keeps_them_apart():
     """Hoja de Qt: elegir desde un párrafo hasta justo antes de una ilustración (o desde justo tras ella) y escribir,
     borrar o cortar se llevaba el salto de párrafo: el texto quedaba en el párrafo de la imagen, centrado con ella."""
-    import app
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import editor
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCursor
     from PySide6.QtTest import QTest
@@ -2821,7 +2821,7 @@ def test_window_editor_selection_up_to_a_picture_keeps_them_apart():
 def test_window_editor_reopens_a_retyped_subtitle_as_subtitle():
     """Quitar un subtítulo y volver a escribirlo, aceptar y reabrir el editor: el historial volvía a poner el título
     sin su tipo (Sheet.set_text pisaba los levels de la carga) y al aceptar otra cosa pasaba a Capítulo."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     blocks = [convert.Block("heading", 1, "Capítulo 1"), convert.Block("p", 1, "Uno."),
               convert.Block("heading", 1, "Parte dos"), convert.Block("p", 1, "Dos.")]
@@ -2853,7 +2853,7 @@ def test_editor_fast_page_turns_skip_one_chapter_at_a_time():
     """Pestaña EPUB del editor: ‹ › al final de un capítulo pasan al siguiente, pero la barra sigue siendo la del
     capítulo de antes (al final) hasta que Chromium carga el nuevo: pulsando rápido, cada clic saltaba otro capítulo.
     Hasta que la vista del nuevo carga, los clics de más no hacen nada."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QScrollBar
     root, window = visible_window()
     window.pdf = make_novel()
@@ -2897,7 +2897,7 @@ def editor_book(window, chapters=3):
 def test_editor_undo_of_the_whole_book():
     """Opciones → Editor → «Deshacer y rehacer»: «Todo el libro» deshace el último cambio en el capítulo que sea y lo
     abre (Ctrl+Z también); Rehacer vuelve por el mismo camino. «Por capítulo» (como antes) solo deshace el suyo."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCursor
     from PySide6.QtTest import QTest
@@ -2949,8 +2949,8 @@ def test_editor_undo_of_the_whole_book():
 def test_options_editor_page_shapes_the_editor():
     """Opciones → La aplicación → «Editor»: lo elegido se guarda en los ajustes al aceptar y el editor lo usa al
     abrir: tamaño de la hoja, Mostrar cambios, sin «Lo dejaste en…», sin corrector y la pestaña EPUB del panel."""
-    import app
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import editor
     root, window = visible_window()
     editor_book(window)
     window.open_options("Editor")
@@ -3153,7 +3153,7 @@ def test_window_strip_cover_thumbnail_shows_the_cover_in_the_epub():
     """Nageki 1: clic en la miniatura de la portada dejaba en el EPUB la ilustración que estaba antes. La portada
     no es un bloque: su miniatura elige la fila «Portada». Y desde la portada, una página de en medio de un capítulo
     elige ese capítulo, no deja la portada en el EPUB."""
-    import app
+    from lnc.ventana import app
 
     doc = pymupdf.open()
     add_page(doc, 1, [(72, 100, "PORTADA", 30, "hebo")])
@@ -3203,7 +3203,7 @@ def test_window_quality_report_e_key_opens_the_editor():
 
 
 def app_colors():
-    import app
+    from lnc.ventana import app
     return app.MARK_COLORS
 
 
@@ -3242,7 +3242,7 @@ def test_window_reviews_illustrations():
     import time
     from types import SimpleNamespace
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_covers()
@@ -3287,7 +3287,7 @@ def test_window_reviews_illustrations():
 def test_window_style_reaches_preview_and_epub():
     import time
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -3332,7 +3332,7 @@ def test_window_preview_shows_the_section_not_the_contents_page():
 def test_window_own_icon_separator_from_an_image():
     """«Icono propio» en el desplegable «Separador»: pide una imagen y la hace icono, que sale en la vista previa y se
     guarda con la revisión. Cancelar sin icono vuelve al separador de antes; una imagen sin figura lo avisa."""
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     image, blank = TMP / "mi separador.png", TMP / "en blanco.png"
     image.write_bytes(ornament_png())
@@ -3371,7 +3371,7 @@ def test_window_own_icon_separator_from_an_image():
 def test_editor_separator_menu_turns_separators_into_icons():
     """Editor, Insertar › «Separador ▾»: «Separadores del libro como icono» pone la opción «Icono del original» del
     libro, e «Icono propio desde una imagen…» la de la imagen elegida; el primero sigue insertando un separador."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 1, "Dos.")], [0])
@@ -3400,14 +3400,14 @@ def test_editor_separator_menu_turns_separators_into_icons():
 
 
 def editor_dump(editor):
-    import editor as ed
+    from lnc.editor import editor as ed
     return ed.dump(editor.sheet.document())
 
 
 def test_window_separator_reaches_preview_and_epub():
     import time
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()  # su capítulo 1 tiene un separador "* * *"
@@ -3440,7 +3440,7 @@ def test_window_double_click_on_include_toggles_twice():
     a <Double-1>: también cuenta."""
     from types import SimpleNamespace
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.tree.insert("", "end", iid="0", values=(app.ON, "Uno", 1))
@@ -3461,7 +3461,7 @@ def test_window_title_editor_closes_on_scroll():
 
     from PySide6.QtWidgets import QLineEdit
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     for i in range(60):
@@ -3482,7 +3482,7 @@ def test_window_title_editor_closes_on_scroll():
 
 
 def test_window_error_resets_progress_bar():
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     original = app.messagebox.showerror
@@ -3502,7 +3502,7 @@ def test_window_error_resets_progress_bar():
 def test_worker_error_without_message_names_the_exception():
     import queue
 
-    import app
+    from lnc.ventana import app
 
     def boom():
         raise MemoryError()
@@ -3528,7 +3528,7 @@ def test_window_runs_work_in_another_process():
     """PyMuPDF retiene el GIL: en un hilo traba la ventana, así que el trabajo va en otro proceso."""
     import os
     import time
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     result = []
@@ -3546,8 +3546,8 @@ def test_window_open_file_with_too_long_path():
     puede encontrar el archivo», aunque estaba ahí: Windows y los visores (Foxit) no abren rutas de 260 o más. La
     ventana lo explica y ofrece abrir su carpeta; «Abrir carpeta» abre la carpeta sin seleccionar el archivo, que
     con esa ruta tampoco funciona."""
-    import app
-    import speech
+    from lnc.ventana import app
+    from lnc.editor import speech
 
     folder = TMP / ("carpeta muy larga de una serie " * 4).strip() / ("otra carpeta larga con el nombre " * 3).strip()
     folder.mkdir(parents=True, exist_ok=True)
@@ -3580,7 +3580,7 @@ def test_window_reports_worker_crash():
     """Si el proceso de trabajo muere sin avisar, la ventana muestra el error y se desbloquea."""
     import os
     import time
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     shown = []
@@ -3626,7 +3626,7 @@ def test_window_cancels_work_and_cleans_up():
     import tempfile
     import time
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     shown, original = [], app.messagebox.showerror
@@ -3678,7 +3678,7 @@ def test_window_cancels_work_and_cleans_up():
 def test_window_quality_report_not_repeated_for_the_same_text():
     """El informe tarda ~1 s en un libro largo: deshacer, cambiar de tema o abrir el informe con el mismo
     texto no lo calculan otra vez (la ventana se congelaba cada vez). Un cambio del texto sí."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     calls = []
@@ -4009,7 +4009,7 @@ def test_window_illustrations_export_and_replace_with_comparison():
     """«Ilustraciones…»: exportar todas con nombres estables; «Reemplazar desde carpeta» empareja por nombre, se
     salta las que no cambiaron y pregunta con antes y después (aceptar una, saltar otra); cancelar no cambia nada;
     un Ctrl+Z lo deshace todo, y la revisión guarda una copia propia: borrar la carpeta no pierde el cambio."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QPushButton
 
@@ -4077,8 +4077,8 @@ def test_window_illustrations_list_rows_are_even():
     desiguales). El título entero, al pasar el ratón."""
     from PySide6.QtCore import Qt
 
-    import app
-    import illustrations
+    from lnc.ventana import app
+    from lnc.ventana import illustrations
 
     B = convert.Block
     title = "Capítulo II: ¡Esta Vez Seguro Que No Descubren Nuestro Escondite En El Bosque Del Norte!"
@@ -4102,7 +4102,7 @@ def test_window_illustrations_list_rows_are_even():
 def test_window_describe_image_reaches_the_epub():
     """«Describir…» en «Ilustraciones…» guarda la descripción por la imagen (no por la fila) en la revisión, la
     enseña bajo la vista previa, y el EPUB la lleva como texto alternativo."""
-    import app
+    from lnc.ventana import app
 
     pic = jpeg(300, 400)
     B = convert.Block
@@ -4141,7 +4141,7 @@ def test_window_describe_image_reaches_the_epub():
 
 def test_epubcheck_messages_in_spanish():
     """El informe JSON de EPUBCheck se lee como (gravedad, dónde, mensaje) en español."""
-    import app
+    from lnc.ventana import app
 
     data = {"messages": [{"severity": "ERROR", "message": "Falta el atributo «alt». ",
                           "locations": [{"path": "OEBPS/sec001.xhtml", "line": 12}]},
@@ -4155,7 +4155,7 @@ def test_epubcheck_messages_in_spanish():
 def test_window_epubcheck_asks_before_downloading():
     """Sin Java, un aviso dice cómo instalarlo; sin EPUBCheck, pregunta antes de descargar nada; el resultado se
     muestra en una lista o como «cumple el estándar»."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     told, asked, ran = [], [], []
@@ -4185,7 +4185,7 @@ def test_epubcheck_download_is_checked_and_replaced_whole():
     que traiga), y se pone en su sitio de una vez: un corte a mitad dejaba el .jar sin sus bibliotecas."""
     import io
 
-    import app
+    from lnc.ventana import app
 
     inside = f"epubcheck-{app.EPUBCHECK_VERSION}/"
     data = io.BytesIO()
@@ -4369,7 +4369,7 @@ def test_write_pdf_whole_words_never_splits_a_word():
             split[whole] = sum(line.rstrip().endswith(("-", "­")) for page in pdf
                                for line in page.get_text().splitlines())
     assert split[False] > 0 and split[True] == 0, split
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     window.show_book(book)
     window.pdf = TMP / "original.pdf"
@@ -4634,7 +4634,7 @@ def test_epub_png_cover_is_jpeg_and_identifier_is_stable():
 
 
 def test_window_keyboard_shortcuts_change_type():
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_covers()
@@ -4659,7 +4659,7 @@ def test_window_keyboard_shortcuts_change_type():
 def test_window_review_is_restored_when_reopening_the_pdf():
     """La revisión se guarda al cerrar y vuelve al abrir el mismo PDF, aunque OneDrive le cambie la fecha al
     sincronizar; si el PDF cambia, no."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -4698,7 +4698,7 @@ def test_window_autosaves_the_review():
     import json
     import time
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -4728,7 +4728,7 @@ def test_window_autosaves_the_review():
 def test_window_metadata_cover_and_shrink_reach_the_epub():
     import time
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -4766,7 +4766,7 @@ def test_window_more_data_title_page_and_options_reach_the_epub():
     página de título del EPUB. Las opciones nuevas llegan a write_epub, el logo borrado no, y el separador se escribe."""
     import time
 
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QLabel, QListWidget, QPushButton
 
     root, window = visible_window()
@@ -4891,7 +4891,7 @@ def wide_book():
 def test_window_wide_illustration_types():
     from types import SimpleNamespace
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     book = wide_book()
@@ -4921,7 +4921,7 @@ def test_window_wide_illustration_types():
 
 
 def test_window_undo_restores_type_and_title():
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.show_book(sectioned_book())
@@ -4972,8 +4972,8 @@ def review_volume_one(folder):
 
 def test_series_data_is_inherited_from_another_folder():
     """El tomo 2 en otra carpeta que el 1: hereda reemplazos y datos de la serie guardados al revisar el 1."""
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
 
     sidefiles.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
     other = TMP / f"otra-{time_ns()}"
@@ -4991,7 +4991,7 @@ def test_series_data_is_inherited_from_another_folder():
 def test_watched_folder_converts_new_pdfs_once():
     import time
 
-    import app
+    from lnc.ventana import app
 
     folder = TMP / f"vigilada-{time_ns()}"
     folder.mkdir()
@@ -5033,7 +5033,7 @@ ANILIST_SAMPLE = {"data": {"Page": {"media": [{
 
 
 def test_anilist_results_and_fill_only_empty_fields():
-    import app
+    from lnc.ventana import app
 
     found = app._anilist_results(ANILIST_SAMPLE)
     assert found == [{"name": "Maryoku Cheat na Majo ni Narimashita (2019) · I Became a Witch with Cheat Mana",
@@ -5074,7 +5074,7 @@ def test_anilist_results_and_fill_only_empty_fields():
 def test_window_character_page():
     """«Página de personajes»: solo los principales vienen marcados, cada fila cuenta cuántas veces sale el
     nombre en el libro (y se recalcula al escribir), la página va antes del primer capítulo y Ctrl+Z la quita."""
-    import app
+    from lnc.ventana import app
 
     pdf = TMP / "Personajes - Volumen 1.pdf"
     make_novel().replace(pdf)
@@ -5176,9 +5176,9 @@ def test_editor_panel_arrows_leave_room_above_the_status_bar():
 def test_alignment_icons_are_drawn_lines():
     """Los cuatro botones de alineación son rayas como en Word, del mismo trazo; los glifos «⇤ ≡ ⇥ ≣» no
     combinaban entre sí."""
-    import app
-    import texteditor
-    import theme
+    from lnc.ventana import app
+    from lnc.editor import texteditor
+    from lnc.qt import theme
 
     images = {k: texteditor._glyph_icon(theme.ICONS[k], "#000000", 16).pixmap(16, 16).toImage()
               for k in ("left", "center", "right", "justify")}
@@ -5211,7 +5211,7 @@ def test_window_series_translation_glossary_reaches_every_volume():
     convirtió la serie antes de traducir) toma el glosario y los personajes si los suyos están vacíos; si tiene los
     suyos, se quedan."""
     import json
-    import app
+    from lnc.ventana import app
 
     folder = series_folder()
     terms, notes = [["Lady Teto", "Señorita Teto"]], "Teto: chica alegre, trata de tú"
@@ -5244,7 +5244,7 @@ def test_window_series_translation_glossary_reaches_every_volume():
 
 
 def test_batch_converts_with_review_and_inherited_data():
-    import app
+    from lnc.ventana import app
 
     folder = series_folder()
     review_volume_one(folder)
@@ -5266,7 +5266,7 @@ def test_batch_converts_with_review_and_inherited_data():
 def test_window_convert_folder_skips_existing_epubs_on_no():
     import time
 
-    import app
+    from lnc.ventana import app
 
     folder = series_folder()
     (folder / "Mi Serie - Volumen 01.epub").write_bytes(b"mio")
@@ -5354,8 +5354,8 @@ def test_window_editor_tags_typed_as_text_stay_text():
     hace un capítulo nuevo): en el libro, al reabrir, en
     «Código HTML» y en un párrafo del libro que ya los traía como texto. Antes la línea del editor los tomaba por
     etiquetas: salía negrita o se perdían. «<Habilidad>» y «&lt;» de texto, igual que antes."""
-    import app
-    import editor as ed
+    from lnc.ventana import app
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno &lt;b&gt;x&lt;/b&gt; y &amp;lt; z."),
@@ -5390,7 +5390,7 @@ def test_edit_section_uncentered_paragraph_stays_uncentered():
     """Un párrafo centrado que se alinea a la izquierda en el editor se guarda así, también al reabrir el libro
     (la revisión): volvía centrado, porque casaba con el bloque de antes por su texto sin «<center>» (lo que solo
     vale para una revisión de antes de «<center>»)."""
-    import app
+    from lnc.ventana import app
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Cap"), B("p", 1, "Hola mundo.", align="center"),
                                       B("p", 1, "Otro.")], [0])
@@ -5525,11 +5525,11 @@ def test_sheet_repaints_when_height_changes_and_underlines_by_word():
     encontraba), hasta mover el divisor. Al llegar las palabras del corrector, el subrayado letra a letra ensanchaba
     la palabra, un párrafo de arriba ganaba una línea, los de abajo se movían y lo visible no se volvía a pintar.
     Se subraya la palabra de una vez y, si el alto de la hoja cambia, se pinta entera."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtCore import QEvent, QObject
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     app = qtk.app()
     sheet = editor.Sheet()
@@ -5610,8 +5610,8 @@ def test_review_from_before_dropped_illustration_titles_is_carried_over():
     la fila del título quitado se va."""
     import json
 
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
 
     doc = pymupdf.open(make_novel())
     doc.set_toc([[1, "Insert", 2], [1, "Capitulo 1: Inicio", 3], [1, "Capitulo 2: Final", 4]])
@@ -5650,8 +5650,8 @@ def test_review_from_before_credit_pages_is_carried_over():
     editado, los títulos y la posición del editor siguen; un cambio en la página del grupo sí aparta la revisión."""
     import json
 
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
 
     doc = pymupdf.open()
     add_page(doc, 1, [(200, 100, "Creditos", 20, "helv"), (200, 140, "Visitanos en http://grupo.net/", 11, "helv")])
@@ -5779,7 +5779,7 @@ def make_group_pdf():
 
 
 def test_window_proposes_removing_group_sections():
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_group_pdf()
@@ -5792,7 +5792,7 @@ def test_window_proposes_removing_group_sections():
 
 
 def test_window_edited_text_survives_reopening_and_reaches_epub():
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_group_pdf()
@@ -5824,10 +5824,10 @@ def test_window_edited_text_survives_reopening_and_reaches_epub():
 
 def test_editor_sheet_round_trip():
     """La hoja WYSIWYG vuelve a dar el texto de section_text tal cual: aceptar sin cambios no toca el libro."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QImage, QTextDocument
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     lines = [(2, "Uno <i>dos</i> tres"), (3, "<b>uno <i>dos</i></b>"), (4, "# Capítulo <i>1</i>"),
@@ -5846,10 +5846,10 @@ def test_editor_shows_epub_tags_as_they_look_and_keeps_them():
     """Un párrafo de un EPUB con nota enlazada (<a … epub:type>…</a>) y furigana, editado en la hoja: las etiquetas,
     en gris, vuelven al libro enteras y el párrafo sigue en su elemento; antes el </a> se perdía y edit_section
     quitaba todas las etiquetas del párrafo."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor, QTextDocument
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     book = convert.analyze(sigil_epub(TMP / "Sigil - Volumen 14.epub"))
@@ -5881,10 +5881,10 @@ def test_editor_shows_epub_tags_as_they_look_and_keeps_them():
 def test_editor_long_separator_is_not_shrunk():
     """«◇◇◇…» de 42 rombos (Oukoku 4, pág. 107) se dibuja a la medida de la hoja: encogido como imagen, los
     trazos finos se perdían y el separador salía entrecortado."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -5900,11 +5900,11 @@ def test_editor_long_separator_is_not_shrunk():
 def test_editor_pastes_html_with_italics():
     """Pegar de Word o de la web (HTML) conserva cursiva, negrita (también la de un estilo font-weight) y
     superíndice; colores y tamaños no. «[Ilustración 1]» de fuera entra como texto, no como ilustración."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtCore import QMimeData
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -5922,11 +5922,11 @@ def test_editor_pastes_html_with_italics():
 def test_editor_sheet_actions_paste_and_undo():
     """Cursiva, negrita y título como en Word; Enter parte y el párrafo nuevo sigue apuntando a su bloque;
     unir deja un espacio; pegar de fuera trae solo texto; una ilustración no se duplica al pegarla."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtCore import QMimeData
     from PySide6.QtGui import QImage, QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -5995,10 +5995,10 @@ def test_editor_sheet_moves_whole_paragraphs_with_their_pages():
     también el de destino. Mover 300 de 800 no tarda: antes recorría la hoja entera por cada párrafo."""
     import time
 
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
 
@@ -6035,12 +6035,12 @@ def test_editor_sheet_moves_whole_paragraphs_with_their_pages():
 def test_editor_sheet_superscript_small_caps_right():
     """Superíndice, versalitas y párrafo a la derecha se cargan y vuelven igual; los botones de la hoja los ponen
     en lo elegido; derecha y centrado se excluyen; Ctrl+D pone a la derecha y Ctrl+Mayús+= el superíndice."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCursor
     from PySide6.QtTest import QTest
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -6086,10 +6086,10 @@ def test_editor_sheet_superscript_small_caps_right():
 def test_editor_sheet_note_box_sets_edits_and_removes():
     """«Nota…» de la cinta: la nota se escribe en un cuadro y va a la hoja como «[Nota: …]» (corchetes de dentro,
     entre paréntesis: cortarían la nota); con el cursor en ella se encuentra, se edita y, vacía, se quita."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -6111,10 +6111,10 @@ def test_editor_sheet_note_box_sets_edits_and_removes():
 def test_editor_sheet_original_class_on_paragraphs():
     """«Estilo del original» (EPUB): la clase de párrafo del libro va a los párrafos elegidos sin escribir código; los
     títulos no cambian, y «Párrafo normal» la quita."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -6134,10 +6134,10 @@ def test_editor_sheet_original_class_on_paragraphs():
 def test_editor_frame_kinds_reach_the_epub():
     """«Recuadro ▾»: cada recuadro con su tipo (carta, pantalla de juego…) sin escribir CSS. En la hoja va como
     «<marco carta>»; dos tipos seguidos son dos recuadros; en el EPUB, <div class="marco carta"> con su aspecto."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -6167,9 +6167,9 @@ def test_editor_table_and_chapter_link_reach_the_epub():
     """«Tabla…»: una fila por línea («<tabla>Nivel | 5») que en el EPUB es una tabla de verdad, con su cabecera.
     «Enlace» a otro capítulo: se guarda por su título (lnc:cap:…) y en el EPUB lleva a su archivo, también en el
     escritor fiel de un EPUB de entrada."""
-    import qtk
+    from lnc.qt import qtk
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -6237,10 +6237,10 @@ def test_faithful_index_drops_links_to_removed_anchors():
 def test_editor_sheet_links_center_levels_case_and_search():
     """Enlaces, párrafos centrados y tipo de título se ven en la hoja y vuelven al formato del texto; Mayús+F3
     cambia mayúsculas; buscar y reemplazar en la hoja, con un solo deshacer."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -6304,10 +6304,10 @@ def test_editor_sheet_change_case_with_emoji_and_long_letters():
     """Mayús+F3 con un emoji (dos posiciones en Qt) o con letras que al cambiar se alargan («ß» → «SS», «ﬁ» →
     «FI»): cambia lo demás sin descolocarse, deja esas como están y un Ctrl+Z lo deshace todo, sin llevarse
     lo que se escriba después."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -6336,9 +6336,9 @@ def test_editor_sheet_change_case_with_emoji_and_long_letters():
 
 def test_editor_sheet_looks_and_spelling():
     """Los títulos se ven grandes y en negrita sin guardar negrita; las palabras desconocidas salen subrayadas."""
-    import qtk
+    from lnc.qt import qtk
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -6356,12 +6356,12 @@ def test_editor_sheet_marks_the_right_word_after_emoji():
     puesto con «Mostrar cambios» y el trozo de un aviso del informe, no lo de al lado."""
     import types
 
-    import app
-    import qtk
+    from lnc.ventana import app
+    from lnc.qt import qtk
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCharFormat, QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -6392,9 +6392,9 @@ def test_editor_sheet_marks_the_right_word_after_emoji():
 def test_editor_sheet_colors_once_when_opening():
     """Abrir un capítulo colorea cada párrafo una vez, y la primera tecla solo el suyo: antes se coloreaba tres
     veces y la primera tecla congelaba la hoja más de un segundo en un capítulo largo."""
-    import qtk
+    from lnc.qt import qtk
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     calls = []
@@ -6429,7 +6429,7 @@ def test_editor_sheet_colors_once_when_opening():
 def test_text_editor_opens_section_and_saves_only_changes():
     """El editor muestra la sección como section_text; aceptar sin cambios no toca el libro (los párrafos
     conservan su página), un cambio llega al libro, y cancelar con cambios pregunta antes de descartarlos."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
 
     root, window = visible_window()
@@ -6478,7 +6478,7 @@ def test_text_editor_navigates_chapters_and_saves_only_changes():
     demás; hojear el PDF hasta otro capítulo lleva la hoja ahí. Lo editado en un capítulo sigue al volver y se
     marca con «•». Al aceptar se guarda solo lo cambiado: un título renombrado conserva su tipo y su ✓, todo se
     deshace con un Ctrl+Z. La página del PDF más pequeña que el panel queda en el medio."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -6543,7 +6543,7 @@ def test_text_editor_contents_page_renames_titles():
     """En el editor, «Contenido» va primero en la lista de capítulos: su hoja tiene los capítulos y subtítulos de la
     lista, uno por línea. Cambiar uno lo renombra en la lista (y en su capítulo); una línea añadida ahí no toca el
     libro."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -6580,7 +6580,7 @@ def test_text_editor_contents_page_renames_titles():
 def test_text_editor_steps_pdf_pages():
     """◀ ▶ bajo el PDF pasan de página (◀◀ ▶▶, de capítulo): la hoja va al primer párrafo de la página, cruzando
     al capítulo siguiente si hace falta, y el panel la dibuja. En la primera y la última página se apagan."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -6618,7 +6618,7 @@ def test_text_editor_pdf_click_syncs_and_copies():
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -6733,8 +6733,8 @@ def test_text_editor_chapter_list_is_a_small_popup():
     pequeño con scroll bajo el botón, que se filtra escribiendo y se cierra al elegir."""
     import shiboken6
 
-    import app
-    import qtk
+    from lnc.ventana import app
+    from lnc.qt import qtk
 
     root, window = visible_window()
     blocks = []
@@ -6778,8 +6778,8 @@ def test_text_editor_styles_links_and_find_reach_the_book():
     """La cinta del editor: un párrafo nuevo con estilo Subtítulo llega a la lista como subtítulo, un capítulo
     pasado a Subtítulo cambia su fila; un enlace puesto con la barra llega al libro (una dirección sin http
     no); buscar salta de capítulo y «Reemplazar todo» cambia todos los capítulos."""
-    import app
-    import texteditor
+    from lnc.ventana import app
+    from lnc.editor import texteditor
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -6831,8 +6831,8 @@ def test_text_editor_styles_links_and_find_reach_the_book():
 
 def test_text_editor_links_take_the_theme_blue():
     """Los enlaces de la hoja salen en el azul del tema: con el oscuro, el claro fijo apenas se leía (3:1)."""
-    import editor as ed
-    import theme
+    from lnc.editor import editor as ed
+    from lnc.qt import theme
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, 'Ver <a href="https://example.com">la web</a>.')]
@@ -6852,8 +6852,8 @@ def test_text_editor_links_take_the_theme_blue():
 
 def sheet_with(lines):
     """Hoja suelta con lines de section_text; el párrafo n viene del bloque n."""
-    import editor
-    import qtk
+    from lnc.editor import editor
+    from lnc.qt import qtk
     qtk.app()
     sheet = editor.Sheet()
     sheet.set_content(list(enumerate(lines)), {})
@@ -6884,7 +6884,7 @@ def test_sheet_regex_find_and_replace_with_groups():
 def test_window_editor_regex_box_marks_bad_expressions():
     """La casilla «.*» de la barra de búsqueda: una expresión mal escrita pone el aviso y no busca ni reemplaza;
     bien escrita, «Reemplazar todo» usa los grupos en todo el libro."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -6912,9 +6912,9 @@ def test_window_editor_regex_box_marks_bad_expressions():
 def test_window_editor_reads_aloud_paragraph_by_paragraph():
     """«Leer» lee desde el párrafo del cursor, uno a uno, saltando ilustraciones, con el fondo del que se lee; un
     clic en la hoja, Esc o cambiar de capítulo la paran; sin voz en español, un aviso lo explica."""
-    import app
-    import texteditor
-    import speech
+    from lnc.ventana import app
+    from lnc.editor import texteditor
+    from lnc.editor import speech
     from PySide6.QtCore import QObject, Signal
 
     class FakeSpeaker(QObject):
@@ -6971,8 +6971,8 @@ def test_window_reviewer_comments():
     """Un comentario puesto con clic derecho en el editor: fondo amarillo, aviso «Comentario del revisor» en el
     informe, guardado en la revisión y no en el EPUB; sobrevive a reabrir y a editar un poco el párrafo; «Quitar
     comentario» lo borra."""
-    import app
-    import texteditor
+    from lnc.ventana import app
+    from lnc.editor import texteditor
 
     original = texteditor._ask_note
     texteditor._ask_note = lambda parent, note: "Revisar con el traductor: ¿«Tino» o «Tiño»?"
@@ -7112,7 +7112,7 @@ def test_sheet_changed_paragraphs_follow_format_and_undo_quickly():
 def test_sheet_replace_sources_and_split_chapter():
     """El arreglo de «Párrafo partido» une dos párrafos con una ilustración en medio y la ilustración sigue;
     un arreglo vacío quita el párrafo. «Dividir capítulo» pone un título de capítulo en el cursor."""
-    import editor
+    from lnc.editor import editor
     sheet = sheet_with(["Empieza la frase", "[Ilustración 1]", "y sigue aquí.", "Línea suelta 12", "Final."])
     sheet.replace_sources(0, 3, "Empieza la frase y sigue aquí.\n\n[Ilustración 1]")
     joined = sheet.content().split("\n\n")
@@ -7134,7 +7134,7 @@ def test_sheet_replace_sources_and_split_chapter():
 def test_window_editor_hidden_chapter_title():
     """Insertar → «Título oculto»: un capítulo nuevo antes del párrafo del cursor, en la lista y en el índice del
     EPUB, pero sin verse en su página. El párrafo de abajo queda como estaba (sin cambios) y Ctrl+Z lo quita."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 2, "Dos.")], [0])
@@ -7167,7 +7167,7 @@ def test_window_editor_undo_survives_accept():
     """Lo aceptado en el editor se deshace al reabrirlo: la hoja abre como el libro (sin cambios), Ctrl+Z vuelve a lo
     de antes de aceptar, Ctrl+Y lo rehace, y aceptar lo deshecho deja el libro como estaba (y al reabrir, por
     rehacer)."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QTextCursor
     B = convert.Block
@@ -7232,8 +7232,8 @@ def test_window_editor_title_format_reaches_the_epub():
     """Cursiva o versalitas puestas en el título de un capítulo en el editor llegan al <h1> del EPUB, siguen al
     reabrir el editor y vuelven con la revisión. La fila y el índice, sin formato. Antes se perdían al aceptar: la
     fila solo guarda texto."""
-    import app
-    import editor as ed
+    from lnc.ventana import app
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCharFormat, QTextCursor
     B = convert.Block
     book = [B("heading", 1, "Capítulo 1: El viaje"), B("p", 1, "Uno."), B("heading", 2, "Capítulo 2: La vuelta"),
@@ -7272,7 +7272,7 @@ def test_window_editor_undo_after_reopen_goes_to_the_change():
     """Tras aceptar y reabrir el editor, Ctrl+Z deshace el último cambio con el cursor en su párrafo, y en pocos
     pasos. Antes el historial repuesto rehacía la hoja entera en un paso: el cursor saltaba al final del capítulo
     (en el .exe, la página 111 por un cambio de la 13); con un cambio lejos del cursor, no se veía nada."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1")] + [B("p", 1, f"Párrafo {n}.") for n in range(60)]
@@ -7304,8 +7304,8 @@ def test_window_editor_undo_after_reopen_goes_to_the_change():
 def test_window_editor_undo_survives_restart():
     """Lo aceptado en el editor se deshace también tras cerrar la aplicación: el historial va en la revisión. Un
     <hr> escrito vuelve como «<hr/>» (antes «[Separador N]», y el historial ya no casaba con el capítulo)."""
-    import app
-    import editor as ed
+    from lnc.ventana import app
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 2, "Dos.")], [0])
@@ -7335,8 +7335,8 @@ def test_window_editor_undo_survives_restart():
 def test_window_editor_shows_deleted_paragraph():
     """«Mostrar cambios» marca un párrafo quitado entero: tachado en su propia línea encima del que lo seguía (no
     dentro de él, como si fuera suyo), también tras aceptar y reabrir el editor. Antes no quedaba rastro."""
-    import app
-    import editor as ed
+    from lnc.ventana import app
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QFontMetrics, QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Maestro uno."),
@@ -7379,7 +7379,7 @@ def test_window_editor_shows_deleted_pictures_and_joined_paragraphs():
     """«Mostrar cambios» marca también una ilustración o un separador quitados («¶ [Ilustración]»). Dos párrafos
     unidos (Retroceso al principio del segundo) no salen como el segundo quitado y su texto puesto: solo la unión
     («¶»), sin nada en verde."""
-    import editor as ed
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 30), False)
     pix.clear_with(90)
@@ -7428,7 +7428,7 @@ def test_window_editor_shows_deleted_pictures_and_joined_paragraphs():
 def test_window_editor_paints_deleted_pictures_as_images():
     """«Mostrar cambios» pinta la ilustración o el separador quitados con su imagen (marcada en rojo) encima del
     párrafo que los seguía, no el texto «[Ilustración]»: el hueco tiene su alto."""
-    import editor as ed
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 90), False)
     pix.clear_with(90)
@@ -7463,7 +7463,7 @@ def test_window_editor_deleted_pictures_fit_their_place():
     """La ilustración quitada se ve entera en su sitio: tras un párrafo largo quitado con ella (el texto se acorta,
     no la deja fuera); al final del capítulo, dentro de la hoja; junto a un separador, en su alto; y en «Código
     HTML», la del final encima de la línea que sigue, no sobre el pie."""
-    import editor as ed
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 90), False)
     pix.clear_with(90)
@@ -7540,7 +7540,7 @@ def test_window_editor_marks_added_pictures_and_deleted_ones_in_code():
     """«Mostrar cambios»: la ilustración puesta sale recuadrada de verde en la hoja; la quitada, en «Código HTML»,
     con su imagen (no su <img> tachado); y si la hoja no la llegó a cargar (un borrador sin ella), con la imagen
     del libro."""
-    import editor as ed
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 90), False)
     pix.clear_with(90)
@@ -7588,8 +7588,8 @@ def test_window_editor_deleted_picture_back_by_undo():
     lado (los números de párrafo se corrían y se repintaba otro). Quitada, aceptada y vuelta con Ctrl+Z al reabrir
     el editor, es otra vez su imagen (antes, el texto «[Ilustración N]»: su bloque ya no estaba en el libro); el
     separador igual. «Código HTML» la enseña como <img>."""
-    import app
-    import editor as ed
+    from lnc.ventana import app
+    from lnc.editor import editor as ed
     from PySide6.QtCore import Qt, QUrl
     from PySide6.QtGui import QTextCursor, QTextDocument
     from PySide6.QtTest import QTest
@@ -7669,8 +7669,8 @@ def test_window_editor_moved_or_copied_picture_survives_accept():
     """Una ilustración movida dentro del capítulo (cortar y pegar) sigue siendo una ilustración al aceptar: se quedaba
     como un párrafo con el texto «[Ilustración N]» y la imagen se perdía. Al reabrir, deshacer el movimiento la
     devuelve a su sitio como imagen. Copiada y pegada donde ya está, no se repite."""
-    import app
-    import editor as ed
+    from lnc.ventana import app
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     from PySide6.QtWidgets import QApplication
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 30), False)
@@ -7739,7 +7739,7 @@ def test_window_editor_shows_format_changes():
 def test_window_editor_drawn_separator_moved_to_another_chapter():
     """Un separador dibujado cortado en un capítulo y pegado en otro sigue siendo un separador con su imagen al
     aceptar: se quedaba como un párrafo con el texto «[Separador N]»."""
-    import editor as ed
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     from PySide6.QtWidgets import QApplication
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 30), False)
@@ -7776,7 +7776,7 @@ def test_window_editor_drawn_separator_moved_to_another_chapter():
 def test_window_editor_contents_lines_removed_are_explained():
     """En «Contenido» (la lista de capítulos del editor) quitar una línea sale como cambio, pero no quita el capítulo:
     al aceptar se dice. Antes se descartaba sin decir nada."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("heading", 1, "Capítulo 2"),
@@ -7807,8 +7807,8 @@ def test_window_editor_contents_rename_reaches_the_chapter_page():
     """Un título renombrado en «Contenido» sale así en la hoja de su capítulo (ya abierta o no), como un paso de
     deshacer de esa hoja; y uno renombrado en su capítulo sale así en «Contenido». Gana el último nombre escrito.
     Antes el capítulo seguía con el nombre viejo hasta aceptar. Lo cargado no cambia: el historial sigue al reabrir."""
-    import app
-    import editor as ed
+    from lnc.ventana import app
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCharFormat, QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("heading", 1, "Capítulo 2"),
@@ -7867,7 +7867,7 @@ def test_window_editor_backspace_and_delete_next_to_a_picture():
     separador, igual), en un deshacer. Antes el párrafo se unía a ella: el texto salía centrado con la imagen y
     «Mostrar cambios» lo tachaba como quitado en el párrafo siguiente. Desde la ilustración hacia el texto, solo se
     mueve el cursor."""
-    import editor as ed
+    from lnc.editor import editor as ed
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCursor
     from PySide6.QtTest import QTest
@@ -7933,7 +7933,7 @@ def test_window_editor_whole_removals_in_every_view():
     ella); tras el último párrafo, debajo de él; el capítulo entero quitado, debajo de lo que queda; un párrafo
     vaciado (queda su línea vacía), también. «Código HTML» y
     la hoja web lo enseñan también (antes solo la hoja)."""
-    import editor as ed
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 30), False)
     pix.clear_with(90)
@@ -8016,7 +8016,7 @@ def test_window_editor_whole_removals_in_every_view():
 def test_window_editor_original_box_of_paragraph_back_by_undo():
     """Un párrafo quitado, aceptado y vuelto con Ctrl+Z al reabrir el editor ya no está en el libro: el panel
     «Original» lo busca en la página por su texto. Antes recuadraba el párrafo de antes."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     texts = ["Capitulo uno", "Maestro Light pasa algo pregunto Mei.", "No no es un problema serio pero me detuve.",
              "Un excedente de cartas Normales."]
@@ -8076,8 +8076,8 @@ def test_window_editor_undo_redo_each_step_after_restart():
     """Tras aceptar y cerrar la aplicación, el deshacer del editor va cambio a cambio (antes todo lo de una vez en un
     solo paso), el rehacer llega hasta el último, lo que quedó por rehacer se sigue pudiendo rehacer y «Mostrar
     cambios» marca lo cambiado otras veces frente al principio."""
-    import app
-    import editor as ed
+    from lnc.ventana import app
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 2, "Dos."),
@@ -8133,7 +8133,7 @@ def test_window_editor_undo_redo_each_step_after_restart():
 def test_window_editor_accept_with_steps_that_change_nothing():
     """Aceptar con pasos del deshacer que no cambian el texto (insertar una imagen deja varios) antes y después de uno
     que sí: daba «Algo falló» (IndexError en history_add, la posición de ahora salía de la lista) y no se cerraba."""
-    import editor as ed
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextBlockFormat, QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 2, "Dos.")], [0])
@@ -8157,7 +8157,7 @@ def test_window_editor_accept_with_steps_that_change_nothing():
         errors.append(e)
     root.update()
     saved = window.book.blocks[1].html
-    editor = window.text_editor or __import__("app").TextEditor(window, "0", *window.section_bounds(0))
+    editor = window.text_editor or sys.modules["lnc.ventana.app"].TextEditor(window, "0", *window.section_bounds(0))
     editor.sheet.undo()
     root.update()
     undone = ed.dump(editor.sheet.document()).split("\n\n")[1:]
@@ -8171,7 +8171,7 @@ def test_window_editor_accept_with_steps_that_change_nothing():
 def test_window_editor_noop_format_adds_no_undo():
     """Una orden de formato que no cambia nada (alinear a la izquierda lo que ya está a la izquierda, centrar dos
     veces, quitar recuadro/lista inexistente, etc.) no crea un paso de deshacer: un solo Ctrl+Z deshace el cambio real anterior."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Párrafo uno."), B("p", 2, "Párrafo dos.")], [0])
@@ -8247,8 +8247,8 @@ def test_window_editor_undo_after_accepting_a_scene_break_or_picture():
     """Tras poner un separador de escena o una imagen nueva y aceptar, al reabrir el editor Ctrl+Z los quita: la hoja
     los enseña como [Separador N] e [Ilustración N], no como se escribieron («* * *», [Imagen x.jpg]), y el deshacer
     guardado no se encontraba (Deshacer apagado)."""
-    import app
-    import editor as ed
+    from lnc.ventana import app
+    from lnc.editor import editor as ed
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 30), False)
@@ -8280,7 +8280,7 @@ def test_window_editor_undo_after_accepting_a_scene_break_or_picture():
 def test_window_editor_reopened_paragraphs_keep_their_blocks():
     """Al reabrir el editor con el deshacer de otra vez, la hoja se rehace versión a versión y un párrafo heredaba el
     bloque del libro de otro: el panel «Original» enseñaba la página de otro párrafo. Cada uno, el suyo."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 2, "Dos."),
@@ -8315,7 +8315,7 @@ def test_window_editor_code_undo_survives_a_sheet_change():
     """Con «Código HTML» a la vista y su cabecera rota a medio escribir, un cambio de la hoja por otro lado (una
     imagen, la hoja web) rehacía el código con setPlainText: se perdía su deshacer, y ni deshaciendo todo se podía
     volver a la hoja («Arréglalo para volver a la hoja»). Ahora es un paso más: Ctrl+Z arregla la cabecera."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     src = sigil_epub(TMP / "Sigil - Volumen 14 cabecera rota.epub")
     root, window = visible_window()
@@ -8368,13 +8368,13 @@ def test_window_editor_panel_draws_a_very_tall_page():
     finally:
         editor.win.done(0)
         window.close()
-    assert 0 < drawn <= (__import__("texteditor").PAGE_PIXELS / (20 * 30000)) ** 0.5, drawn  # sin tope, ~60
+    assert 0 < drawn <= (sys.modules["lnc.editor.texteditor"].PAGE_PIXELS / (20 * 30000)) ** 0.5, drawn  # sin tope, ~60
 
 
 def test_window_editor_keeps_angle_bracket_text():
     """«<Habilidad adquirida>» (ventanas de estado) es texto: se guardaba bien, pero al reabrir el editor la hoja lo
     tomaba por una etiqueta y no lo enseñaba (quedaba «Uno. »); editado otra vez, se perdía."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 2, "Dos.")], [0])
@@ -8402,7 +8402,7 @@ def test_window_editor_keeps_angle_bracket_text():
 def test_changes_shown_split_words_from_their_punctuation():
     """«Mostrar cambios»: escribir tras una palabra con punto marca solo lo escrito; con «atención.» de una pieza
     salía «atención.» tachado y «atención aaa.» puesto."""
-    import editor as ed
+    from lnc.editor import editor as ed
     adds, gone = ed.diff_ops("me llamó la atención.", "me llamó la atención aaa.")
     after = "me llamó la atención aaa."
     assert [after[a:a + n] for a, n in adds] == [" aaa"] and not gone, (adds, gone)
@@ -8412,9 +8412,9 @@ def test_changes_shown_split_words_from_their_punctuation():
 def test_subtitles_have_their_own_color_in_the_editor():
     """En la hoja del editor el subtítulo tiene otro color que el capítulo, en los dos temas: en oscuro, con el mismo
     azul, solo los distinguía el tamaño."""
-    import editor as ed
-    import qtk
-    import theme
+    from lnc.editor import editor as ed
+    from lnc.qt import qtk
+    from lnc.qt import theme
     qtk.app()
     colors = []
     for dark in (False, True):
@@ -8436,7 +8436,7 @@ def test_subtitles_have_their_own_color_in_the_editor():
 def test_editor_file_explorer_lists_separators():
     """Vista → «Archivos» tiene el grupo «Separadores» con los adornos de escena del libro, aunque vayan dibujados
     dentro del texto (Separador: «Icono del original»); doble clic los muestra."""
-    import app
+    from lnc.ventana import app
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 10), False)
     pix.clear_with(90)
     ornament = pix.tobytes("png")
@@ -8465,7 +8465,7 @@ def test_editor_file_explorer_lists_separators():
 def editor_on(blocks, candidates, dark=False):
     """Ventana con un libro hecho a mano (y un PDF de una página por bloque) y su editor en la primera sección;
     dark: con el tema oscuro."""
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     if dark:
         window.theme_var.set("Oscuro")
@@ -8485,10 +8485,10 @@ def test_paragraph_style_of_titles_whose_row_is_not_chapter_or_subtitle():
     título: con su tipo de fila, «Página siguiente» daba «Algo falló» (list.index: x not in list)."""
     from PySide6.QtGui import QTextCursor
 
-    import app
-    import texteditor
-    import editor
-    import qtk
+    from lnc.ventana import app
+    from lnc.editor import texteditor
+    from lnc.editor import editor
+    from lnc.qt import qtk
     qtk.app()
     sheet = editor.Sheet()
     sheet.set_content([(0, "# Sinopsis"), (1, "# Contenido"), (2, "# Parte"), (3, "# Prólogo"), (4, "Texto.")], {},
@@ -8506,7 +8506,7 @@ def test_paragraph_style_of_titles_whose_row_is_not_chapter_or_subtitle():
 def test_editor_set_text_redoes_only_what_changed():
     """set_text (código HTML, hoja web) rehace solo los párrafos que cambian: los demás quedan como estaban (antes
     rehacía la hoja entera, medio segundo en cada tecla). Una lista sigue siendo una sola al cambiar un punto."""
-    import editor
+    from lnc.editor import editor
     sheet = visual_sheet([(1, "Uno."), (2, "<lista decimal>Primero"), (3, "<lista decimal>Segundo"), (4, "Fin.")])
     doc = sheet.document()
     first = doc.firstBlock().revision()
@@ -8527,9 +8527,9 @@ def test_editor_set_text_redoes_only_what_changed():
 
 def visual_sheet(lines, css=None):
     """Hoja del editor con lines ([(bloque, línea)]); css: faithful.BookStyle de un EPUB o None (la de un PDF)."""
-    import qtk
+    from lnc.qt import qtk
 
-    import editor
+    from lnc.editor import editor
     qtk.app()
     editor.use_css(css)
     sheet = editor.Sheet()
@@ -8561,10 +8561,10 @@ def test_editor_shows_html_visually_and_gives_it_back_unchanged():
     """La hoja muestra el HTML del libro como se verá, sin código: furigana pequeño y arriba (sin los paréntesis),
     subrayado, tachado, subíndice, tamaño, salto de línea, la clase del CSS del EPUB (su fuente incrustada) y el
     título con su etiqueta y su clase. Sin tocar nada vuelve cada línea igual, con sus etiquetas y atributos."""
-    import faithful
+    from lnc.motor import faithful
     from PySide6.QtGui import QTextFormat
 
-    import editor
+    from lnc.editor import editor
     css = faithful.BookStyle(sigil_epub(TMP / "Sigil - Volumen 14.epub"))
     lines = [(0, '<h1 title="Capítulo 1: El Templo" class="lucida" id="encabezado"><i>Capítulo 1</i><br/> '
                  '<span class="small"><i>El Templo</i></span>'),
@@ -8598,7 +8598,7 @@ def test_editor_ribbon_writes_clean_html():
     la cambian conservando su clase. Todo vuelve con un Ctrl+Z."""
     from PySide6.QtGui import QColor
 
-    import editor
+    from lnc.editor import editor
     sheet = visual_sheet([(0, "Uno dos tres cuatro."), (1, 'Ver <a href="https://ejemplo.com">la web</a> hoy.'),
                         (2, "Párrafo del PDF."), (3, '<p class="no-indent">Párrafo del EPUB.')])
     before = editor.dump(sheet.document())
@@ -8656,7 +8656,7 @@ def test_editor_code_view_round_trip_and_errors():
     """Vista de código: cada párrafo como su elemento (las alineaciones de la app con sus clases, las ilustraciones
     como <img>, los separadores como <hr>; el comentario de antes también se lee) y de vuelta igual; una etiqueta sin cerrar se avisa. Volver a la hoja con un cambio lo pone
     en ese párrafo, que sigue siendo del mismo bloque; los demás no cambian."""
-    import editor
+    from lnc.editor import editor
     text = "\n\n".join(['<h1 class="lucida">Capítulo <i>1</i>', "# Título de PDF", "<center>Carta",
                         "<lista decimal>Uno", "[Ilustración 7]", '<p class="no-indent">A & B <ruby>橘<rt>x</rt></ruby>',
                         "Texto con [Nota: aclaración] y <sc>Rango</sc>.", "[Separador 9]",
@@ -8723,7 +8723,7 @@ def test_window_editor_code_view_reaches_the_book():
     """En el editor de un EPUB: Vista → «Código HTML» muestra el capítulo como su HTML (con la clase de cada
     párrafo); un cambio en el código vuelve a la hoja al pulsar otra vez y, al aceptar, llega al libro. Un código
     roto se avisa y no se sale de la vista."""
-    import app
+    from lnc.ventana import app
 
     src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
     root, window = visible_window()
@@ -8768,8 +8768,8 @@ def test_editor_draft_recovers_after_crash():
     ofrece recuperarlo: vuelve el texto, el cambio se ve como cambio (F7) y el párrafo igual conserva su página.
     Con el libro cambiado desde entonces, esa sección no se recupera y se avisa. Aceptar borra el borrador, y sin
     cambios no se deja ninguno."""
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
     from PySide6.QtGui import QTextCursor
 
     B = convert.Block
@@ -8819,8 +8819,8 @@ def test_editor_draft_keeps_types_contents_and_page_header():
     """El borrador solo guardaba el texto de los capítulos: un Capítulo → Subtítulo, un renombrado en «Contenido» y
     la cabecera editada en «Código HTML» se perdían si la aplicación se cerraba sin aceptar. Ahora vuelven, y con
     «Deshacer de todo el libro» lo recuperado se deshace como lo demás."""
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
     from PySide6.QtGui import QTextCursor
 
     B = convert.Block
@@ -8879,9 +8879,9 @@ def test_editor_draft_written_while_spelling_repaints():
     """La ortografía repinta la hoja y avisa de cambios sin parar mientras revisa el libro: el borrador se escribe
     igual a los 5 s del primer cambio, no espera a que la hoja se quede quieta (con ella, nunca se escribía)."""
     from PySide6.QtTest import QTest
-    import app
-    import texteditor
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.editor import texteditor
+    from lnc.util import sidefiles
 
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno.")], [0])
@@ -8903,7 +8903,7 @@ def test_editor_resume_bar_goes_where_you_left():
     """Al cerrar el editor se recuerda el párrafo del cursor, también en la revisión; abrirlo en otro capítulo
     ofrece «Lo dejaste en «Capítulo 2»» e «Ir allí» lleva a ese párrafo. En el mismo capítulo no sale la barra."""
     from PySide6.QtGui import QTextCursor
-    import app
+    from lnc.ventana import app
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("heading", 2, "Capítulo 2"), B("p", 2, "Dos."),
@@ -8932,7 +8932,7 @@ def test_editor_navigation_panel():
     clic lleva al párrafo. Se recuerda abierto para la próxima vez."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    import app
+    from lnc.ventana import app
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Uno dos."), B("heading", 1, "Parte dos"), B("p", 1, "Tres."),
@@ -8968,7 +8968,7 @@ def test_editor_navigation_panel():
 def test_epub_file_groups_like_calibre():
     """Archivos de un EPUB en los grupos del explorador de Calibre: el texto en orden de lectura (lo que no está en el
     spine, al final), lo demás por nombre, y «mimetype» fuera. write_epub dice dónde empieza cada sección."""
-    import faithful
+    from lnc.motor import faithful
 
     with zipfile.ZipFile(sigil_epub(TMP / "Sigil archivos.epub")) as z:
         groups = faithful.file_groups(z)
@@ -8990,7 +8990,7 @@ def test_editor_file_explorer():
     los del EPUB que se generará (sec00N.xhtml, cada uno su capítulo). Se recuerda abierto."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    import app
+    from lnc.ventana import app
 
     src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
     root, window = visible_window()
@@ -9048,7 +9048,7 @@ def test_editor_file_explorer_opens_one_window():
     el mismo archivo trae al frente la que ya está, otro la sustituye."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    import app
+    from lnc.ventana import app
 
     src = sigil_epub(TMP / "Sigil - Volumen 14 una ventana.epub")
     root, window = visible_window()
@@ -9091,7 +9091,7 @@ def test_code_view_layout_keeps_the_code():
     """«Código HTML» como un editor de código: una etiqueta que solo lleva etiquetas se parte en sub-líneas
     sangradas (los espacios entre ellas se quedan) y clean() da la línea de antes; un párrafo con texto va entero.
     La página se parte en cabecera, texto y pie, y una cabecera rota o con texto dentro de <body> se avisa."""
-    import editor
+    from lnc.editor import editor
 
     lines = ['<h1><i>Capítulo 1</i> <br/><span class="small"><i>El Templo</i></span></h1>',
              '<p>Las <em>leyendas</em> dicen.</p>', '<head><meta charset="utf-8"/><title>T</title></head>',
@@ -9122,7 +9122,7 @@ def test_editor_code_view_whole_page_with_editable_head():
     """«Código HTML» enseña la página entera del capítulo (<?xml>, <head>, <body>…) con letra monoespaciada y el
     texto sangrado. La cabecera se puede editar: llega al EPUB (PDF y EPUB de entrada, el resto del original igual),
     se apunta en la revisión y vuelve al rehacer el libro; una cabecera rota se avisa y no se sale del código."""
-    import app
+    from lnc.ventana import app
 
     warned = []
     original = app.messagebox.showwarning
@@ -9201,7 +9201,7 @@ def test_code_completion_suggestions():
     por la descripción: «<cursi» da i), escritas enteras con el cursor dentro; la que cierra tras «</»; atributos de
     cada elemento y sus valores (dir, lang, clases del CSS en class="…"); entidades y símbolos tras «&»; abreviaturas
     tipo Emmet y la etiqueta de cierre tras el «>» de una que abre."""
-    import editor as ed
+    from lnc.editor import editor as ed
     assert ed.complete_at("<sp") == (2, [("<span>", "span></span>", 7, "Contenedor en línea (con clase)")])
     start = [f[0] for f in ed.complete_at("<")[1]]
     inside = [f[0] for f in ed.complete_at("<p>Hola <")[1]]
@@ -9283,7 +9283,7 @@ def test_code_view_void_elements_and_rule():
     """«Código HTML»: los elementos vacíos de MDN (br, hr, img, wbr…) no se cierran, con barra o sin ella; «<hr>» solo
     en su línea sigue siendo la raya de HTML (con su barra y sus atributos), no «* * *». Una etiqueta a medio escribir
     («<hr» sin «>», o el «<» con que empieza) no se pasa a la hoja como texto (salía «<hr» en la pestaña EPUB): avisa."""
-    import editor as ed
+    from lnc.editor import editor as ed
     text = ed.from_code('<p>uno</p>\n<hr>\n<hr class="x" >\n<p>a<br>b<wbr>c</p>\n<p>dos</p>')
     assert text.split("\n\n") == ["uno", "<hr/>", '<hr class="x"/>', "a<br>b<wbr>c", "dos"], text
     assert ed.to_code(text).split("\n")[1:3] == ["<hr/>", '<hr class="x"/>']
@@ -9301,8 +9301,8 @@ def test_code_view_void_elements_and_rule():
 def test_rule_written_in_code_stays_a_rule():
     """Un <hr> escrito en «Código HTML» es la raya de HTML: en la hoja se ve como una raya, al aceptar es un
     separador que en el EPUB sale como <hr/> (no «* * *»), en un libro de PDF y en uno de EPUB de entrada."""
-    import editor as ed
-    import qtk
+    from lnc.editor import editor as ed
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextFormat
     qtk.app()
     sheet = ed.Sheet()
@@ -9344,7 +9344,7 @@ def test_drawn_separators_are_icons_by_default():
     """Los adornos dibujados salen como icono del color del texto («Icono del original»): con «Original del PDF» de
     antes (revisiones y ajustes guardados) salían como imagen con su fondo blanco, también en modo oscuro. La imagen tal
     cual sigue en «Imagen del original»; un separador de texto («※ ・ ※») queda igual."""
-    import app
+    from lnc.ventana import app
     ornament = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 30), False)
     ornament.clear_with(255)
     ornament.set_rect(pymupdf.IRect(20, 5, 40, 25), (0, 0, 0))
@@ -9448,7 +9448,7 @@ def test_editor_changes_of_a_new_paragraph_and_of_japanese():
     compara letra a letra, no el párrafo entero; en el código, una línea nueva tras otra, igual."""
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCharFormat, QTextCursor
-    import editor as ed
+    from lnc.editor import editor as ed
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "序章"), B("p", 1, "「悪いね」"), B("p", 1, "Uno dos tres."),
                                       B("p", 1, "青年は軽くそう言った。")], [0])
@@ -9501,7 +9501,7 @@ def test_editor_long_removal_is_shortened_inside_the_page():
     """Lo quitado largo se acorta con «…» (el hueco no pasa de media hoja) y se pinta dentro de la hoja, también al
     final de una línea; al pasar el ratón sale entero."""
     from PySide6.QtGui import QTextCursor
-    import editor as ed
+    from lnc.editor import editor as ed
     B = convert.Block
     words = " ".join(f"palabra{n}" for n in range(60))
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, f"Inicio {words} final.")], [0])
@@ -9532,7 +9532,7 @@ def test_editor_shows_changes():
     Sin barra aparte. Apagarlo quita todo."""
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCharFormat, QTextCursor
-    import editor as ed
+    from lnc.editor import editor as ed
 
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "El gato <i>negro</i> duerme."),
@@ -9584,11 +9584,11 @@ def test_editor_shows_changes():
 def test_editor_sheet_changes_in_a_loaded_empty_paragraph():
     """Un párrafo que se cargó vacío: con «Mostrar cambios», lo escrito en él se subraya como puesto (antes el
     coloreado fallaba: PySide devuelve [] por la línea original vacía), cuenta como cambio y vuelve a vacío."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCharFormat, QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -9613,7 +9613,7 @@ def test_editor_focus_mode():
     abierto con ellos."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    import app
+    from lnc.ventana import app
 
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("heading", 2, "Capítulo 2"),
@@ -9701,10 +9701,10 @@ def test_dropdowns_join_their_button():
     """Las listas y menús de un botón ▾ se ven como una pieza con su campo: sin borde de acento, sin la línea de en
     medio (el campo abierto pierde su borde de ese lado y la lista el suyo); si la lista se abre encima, la unión
     va arriba."""
-    import app
-    import texteditor
-    import qtk
-    import theme
+    from lnc.ventana import app
+    from lnc.editor import texteditor
+    from lnc.qt import qtk
+    from lnc.qt import theme
     from PySide6.QtWidgets import QComboBox, QMenu
     q = qtk.app()
     theme.apply(q, "Claro")
@@ -9768,7 +9768,7 @@ def test_window_chapter_menu_closes_on_its_button():
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFrame
-    import qtk
+    from lnc.qt import qtk
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("heading", 2, "Capítulo 2"),
                                       B("p", 2, "Dos.")], [0, 2])
@@ -9812,7 +9812,7 @@ def test_window_editor_focus_mode_buttons_and_scrollbar():
     lleva la flecha del ratón, no la de ensanchar la hoja."""
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
-    import app
+    from lnc.ventana import app
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno.")], [0])
     editor.win.resize(1300, 700)
@@ -9847,8 +9847,8 @@ def test_editor_work_log():
     """«Cifras» cuenta el trabajo: aceptar suma los párrafos cambiados y el tiempo de hoy, marcar revisado suma un
     capítulo (desmarcar no resta), y el resumen da hoy, los últimos 7 días y el total."""
     from datetime import date, timedelta
-    import app
-    import texteditor
+    from lnc.ventana import app
+    from lnc.editor import texteditor
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 1, "Dos."), B("heading", 2, "Capítulo 2"),
@@ -9889,7 +9889,7 @@ def test_editor_inserts_new_pictures():
     """«Imagen» de la cinta (Insertar) y Ctrl+V de una imagen copiada o de archivos de imagen del Explorador ponen
     una imagen tras el párrafo; un Ctrl+Z la quita. Al aceptar es una ilustración nueva del libro, con su fila en la
     lista, y la revisión la recupera al reabrir el PDF (_replay); texto pegado sigue siendo texto."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import QMimeData, QUrl
     from PySide6.QtGui import QImage, QTextCursor
 
@@ -10069,7 +10069,7 @@ def test_synonyms():
     «hogares», «bonita» → «linda»); nada de una inventada. Se respetan
     las mayúsculas, y el menú del clic derecho los ofrece y reemplaza la palabra."""
     from PySide6.QtGui import QTextCursor
-    import editor as ed
+    from lnc.editor import editor as ed
 
     house, houses, pretty = ed.synonyms("casa"), ed.synonyms("casas"), ed.synonyms("bonita")
     B = convert.Block
@@ -10098,7 +10098,7 @@ def test_window_editor_split_back_keeps_paragraph_source():
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCursor
     from PySide6.QtTest import QTest
-    import editor as ed
+    from lnc.editor import editor as ed
 
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Primer párrafo."),
@@ -10196,8 +10196,8 @@ def test_text_editor_underlines_issues_like_word():
     que parezca una selección; el clic derecho sobre él abre su menú con «Arreglar» e «Ignorar este aviso» (el
     izquierdo solo pone el cursor: un menú ahí no dejaba elegir texto); un párrafo cambiado lleva una barrita en
     el margen."""
-    import app
-    import theme
+    from lnc.ventana import app
+    from lnc.qt import theme
     from PySide6.QtCore import QEvent, QPoint, Qt
     from PySide6.QtGui import QMouseEvent, QTextCharFormat
     from PySide6.QtWidgets import QApplication
@@ -10243,7 +10243,7 @@ def test_text_editor_underlines_issues_like_word():
 def test_text_editor_escape_closes_bars_not_the_editor():
     """Esc en el campo de buscar, reemplazar, enlace o dividir cierra su barra: llegaba al diálogo, que lo
     tomaba como cancelar el editor y preguntaba «¿Descartar cambios?»."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     B = convert.Block
@@ -10286,8 +10286,8 @@ def test_text_editor_ribbon_fits_the_screen():
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1: Un título largo para la cinta"),
                                       B("p", 1, "Texto.")], [0])
-    import app
-    import texteditor
+    from lnc.ventana import app
+    from lnc.editor import texteditor
     widths = []
     for level in range(len(texteditor.CHAPTER_WIDTHS)):
         editor.ribbon_level = level
@@ -10365,7 +10365,7 @@ def test_text_editor_ribbon_groups_centered():
 
 def test_text_editor_unlink_restores_text_color():
     """Quitar un enlace deja el texto de su color: se quedaba azul hasta cerrar y abrir el editor."""
-    import editor as sheet_module
+    from lnc.editor import editor as sheet_module
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "hola mundo")], [0])
@@ -10396,9 +10396,9 @@ def test_speaker_reads_every_paragraph_with_powershell():
     Con el PowerShell de verdad (sin hablar), cada párrafo devuelve su «ok»."""
     import os
     import time
-    import app
-    import speech
-    import qtk
+    from lnc.ventana import app
+    from lnc.editor import speech
+    from lnc.qt import qtk
     if os.name != "nt":
         return
     original = speech.SPEECH_SCRIPT
@@ -10484,8 +10484,8 @@ def test_text_editor_live_spelling():
     serie». Si el proceso muere, el editor sigue."""
     import queue
 
-    import app
-    import editor as editor_mod
+    from lnc.ventana import app
+    from lnc.editor import editor as editor_mod
     requests, replies, proc = queue.Queue(), queue.Queue(), FakeSpellProcess()
     B = convert.Block
     original = editor_mod.start_spell_process
@@ -10534,7 +10534,7 @@ def test_text_editor_live_spelling():
 def test_qimage_puts_transparency_on_white():
     """El separador dibujado de Eminence 7 es un PNG con fondo transparente: en el editor salía un cuadro negro,
     porque lo transparente se quedaba en negro. Sobre blanco, como en una página; en gris, igual."""
-    import qtk
+    from lnc.qt import qtk
 
     qtk.app()
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), True)
@@ -10566,9 +10566,9 @@ def test_text_editor_many_unknown_words_do_not_freeze():
     import queue
     from time import perf_counter
 
-    import app
-    import texteditor
-    import editor as editor_mod
+    from lnc.ventana import app
+    from lnc.editor import texteditor
+    from lnc.editor import editor as editor_mod
     requests, replies, proc = queue.Queue(), queue.Queue(), FakeSpellProcess()
     B = convert.Block
     words = [f"pal{chr(97 + n % 26)}{chr(97 + n // 26 % 26)}{chr(97 + n // 676)}x" for n in range(4000)]
@@ -10607,8 +10607,8 @@ def test_spell_server_answers_checks_before_suggestions():
     import queue
     import threading
 
-    import app
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import editor
     requests, replies = queue.Queue(), queue.Queue()
     worker = threading.Thread(target=editor._spell_server, args=(requests, replies), daemon=True)
     worker.start()
@@ -10638,8 +10638,8 @@ def test_spell_server_forgets_closed_editor_after_reset():
     import queue
     import threading
 
-    import app
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import editor
     requests, replies = queue.Queue(), queue.Queue()
     requests.put(("suggest", "tambien"))
     worker = threading.Thread(target=editor._spell_server, args=(requests, replies), daemon=True)
@@ -10659,8 +10659,8 @@ def test_text_editor_reuses_spell_process_between_openings():
     manda ("reset",) y la siguiente apertura tira lo que el anterior dejó por leer. Si muere, se arranca otro."""
     import queue
 
-    import app
-    import editor as editor_mod
+    from lnc.ventana import app
+    from lnc.editor import editor as editor_mod
     requests, replies, proc = queue.Queue(), queue.Queue(), FakeSpellProcess()
     B = convert.Block
     original, started = editor_mod.start_spell_process, []
@@ -10697,7 +10697,7 @@ def test_app_ends_after_stopping_spell_server_with_words_pending():
     (se quedaba colgado al salir, esperando a mandar lo que ya nadie iba a leer)."""
     import subprocess
 
-    code = ("import multiprocessing, sys\nsys.path.insert(0, %r)\nimport editor\n"
+    code = ("import multiprocessing, sys\nsys.path.insert(0, %r)\nfrom lnc.editor import editor\n"
             "if __name__ == '__main__':\n"
             "    requests, replies, proc = editor.start_spell_process()\n"
             "    proc.terminate(); proc.join()\n"
@@ -10713,7 +10713,7 @@ def test_text_editor_review_split_find_and_stats():
     """Ctrl+Intro marca el capítulo como revisado y abre el siguiente sin revisar; «Dividir» parte el
     capítulo y al aceptar la lista tiene la fila nueva; buscar con palabra completa y mayúsculas, y «Todos»
     lista cada resultado; las cifras cuentan palabras y diálogo."""
-    import app
+    from lnc.ventana import app
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "—Él dijo algo. Aquél no."),
                                       B("p", 1, "Narración de él y del Él grande."),
@@ -10796,7 +10796,7 @@ def test_text_editor_menus_do_not_pile_up():
 def test_text_editor_ribbon_follows_the_cursor():
     """Como en Word: la cinta marca N y K donde el texto lo es, el estilo dice Título en un título, y sus
     botones cambian la hoja. Cerrar la ventana principal con cambios sin guardar en el editor pregunta."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
 
     root, window = visible_window()
@@ -10842,7 +10842,7 @@ def test_text_editor_ribbon_follows_the_cursor():
 
 def test_text_editor_find_box_skips_repeated_lines():
     """Una línea corta repetida en la página no se recuadra: no se sabe cuál es."""
-    import app
+    from lnc.ventana import app
 
     with pymupdf.open() as doc:
         page = doc.new_page()
@@ -10856,7 +10856,7 @@ def test_text_editor_find_box_skips_repeated_lines():
 def test_text_editor_find_box_covers_the_whole_paragraph():
     """Párrafo de tres líneas con la primera sangrada y la última corta (Date A Live 14, cap. 5): el recuadro llega
     hasta el final de la línea más larga, la de en medio. Antes solo unía las primeras y las últimas palabras."""
-    import app
+    from lnc.ventana import app
 
     with pymupdf.open() as doc:
         page = doc.new_page()
@@ -10874,8 +10874,8 @@ def test_text_editor_shows_source_page_and_illustration():
     """El panel sigue al cursor: la página del PDF del párrafo (recuadrado), también en un párrafo nuevo
     escrito debajo; sobre una ilustración, la ilustración. Es grande (al menos el 40 % del ancho), el zoom la
     agranda. Sección vacía y libro sin PDF: sin errores."""
-    import app
-    import editor as sheet_module
+    from lnc.ventana import app
+    from lnc.editor import editor as sheet_module
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -11018,7 +11018,7 @@ def test_hyphenate_soft_hyphens_only_in_paragraph_text():
 def test_options_table_and_search():
     """Cada opción está una vez, en una categoría que existe; buscar «guion» lleva a Texto y a PDF, sin tildes ni
     mayúsculas; y las claves de libro son las que se guardan por libro."""
-    import options
+    from lnc.ventana import options
     keys = [o.key for o in options.OPTIONS if o.kind != options.SECTION]  # los títulos de sección no son opciones
     categories = {c for group in options.CATEGORIES.values() for c in group}
     found = sorted({o.category for o in options.find("GUIÓN")})
@@ -11035,7 +11035,7 @@ def test_window_new_books_use_saved_defaults():
     nada. Un libro sin revisión ni serie abre con esos valores, no con los del libro anterior; uno con revisión, con
     la suya. Un valor mal escrito a mano se ignora."""
     import json
-    import options
+    from lnc.ventana import options
     settings = TMP / f"ajustes-viejos-{time_ns()}.json"
     settings.write_text(json.dumps({"gray": True, "style": "Novela ligera", "credits": "sí", "translate": [],
                                     "options_page": ["mal"]}), encoding="utf-8")
@@ -11077,7 +11077,7 @@ def test_window_options_this_book_live_and_cancel():
     """Opciones en «Este libro»: la limpieza tipográfica cambia el libro y la vista previa al momento; Cancelar lo
     deja todo como estaba. Aceptar lo guarda en la revisión."""
     import json
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     window.pdf = TMP / f"opciones-{time_ns()}.pdf"
     doc = pymupdf.open()
@@ -11110,8 +11110,8 @@ def test_window_options_new_books_without_book():
     «Vigilar una carpeta…» elige la carpeta directamente. Con libro abierto, «Libros nuevos» guarda en defaults
     solo al Aceptar."""
     import json
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
     root, window = visible_window()
     visible_before = window.options_action.isVisible()
     no_book_dialog = window.open_options()
@@ -11211,8 +11211,8 @@ def test_dialog_close_button_closes_at_first_click():
 def test_window_options_app_pages():
     """Tema: se ve al momento y Cancelar lo devuelve. Aceptar guarda dispositivo, modo oscuro y ecos, que la ventana
     usa al abrir la próxima vez. Carpeta vigilada: elegir y aceptar la vigila; una que ya no existe avisa en rojo."""
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
     from PySide6.QtWidgets import QPushButton
     root, window = visible_window()
     window.show_book(convert.Book("Libro", "", b"", [convert.Block("p", 1, "Texto.")], []))
@@ -11221,8 +11221,8 @@ def test_window_options_app_pages():
     live = window.dark
     dialog.parts["cancel"]()
     back = window.dark
-    import qtk
-    import theme
+    from lnc.qt import qtk
+    from lnc.qt import theme
     dialog = window.open_options("Apariencia")  # el acento y la letra también se ven al elegirlos
     dialog.parts["put"]("accent", "Verde")
     dialog.parts["put"]("ui_font", "11 pt")
@@ -11262,7 +11262,7 @@ def test_window_options_app_pages():
 def test_window_options_translation_page():
     """Traducción en Opciones: clave oculta con 👁; al Aceptar, Traducir abierto usa el motor y la clave nuevos, y
     al cerrarse no los pisa con los de antes."""
-    import translate
+    from lnc.motor import translate
     from PySide6.QtWidgets import QLineEdit
     root, window = versioned_window()
     tr = window.translate_book().parts
@@ -11436,9 +11436,9 @@ def test_window_options_new_pages_and_effects():
     cambia; el nombre de salida propone «Serie - Volumen N»; quitar una palabra del diccionario la quita del libro;
     «Restablecer» vuelve la página a como viene de fábrica; el acento y la letra se ponen al Aceptar; la
     ortografía revisa también las mayúsculas si se pide."""
-    import app
-    import qtk
-    import theme
+    from lnc.ventana import app
+    from lnc.qt import qtk
+    from lnc.qt import theme
 
     B = convert.Block
     root, window = visible_window()
@@ -11486,7 +11486,7 @@ def test_window_options_new_pages_and_effects():
     dialog.parts["accept"]()
     back = (theme.colors(False)["acc"], qtk.app().font().pointSize())
     window.close()
-    import convert as cv
+    from lnc.motor import convert as cv
     caps = [w for w, _, _ in cv.unknown_words(["Ella vio a Zzyzx en la plaza."], caps=True)]
     plain = [w for w, _, _ in cv.unknown_words(["Ella vio a Zzyzx en la plaza."])]
     assert len(asked) == 2 and kept == ("Verde", "10 pt"), (asked, kept)
@@ -11500,7 +11500,7 @@ def test_window_options_new_pages_and_effects():
 
 def test_theme_accents_are_readable():
     """Cada color de acento llega a 4,5:1 con su texto y sobre el fondo, en los dos temas (como los de siempre)."""
-    import theme
+    from lnc.qt import theme
 
     def luminance(color):
         def channel(v):
@@ -11826,7 +11826,7 @@ def test_check_accessibility_accepts_generated_epub_and_epub2():
 
 
 def test_window_fix_case_and_undo_it_at_once():
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     book = convert.Book("Libro", "", b"", [convert.Block("heading", 1, "Capítulo 1: La Gran Aventura"),
@@ -11843,7 +11843,7 @@ def test_window_fix_case_and_undo_it_at_once():
 
 
 def test_window_undo_text_edit():
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.show_book(sectioned_book())
@@ -11866,8 +11866,8 @@ def test_window_undo_text_edit():
 def test_window_remembers_settings_and_recent_pdfs():
     import time
 
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
 
     root, window = visible_window()
     settings = sidefiles.SETTINGS
@@ -11888,8 +11888,8 @@ def test_window_remembers_settings_and_recent_pdfs():
     recent = card_text(window, 0)  # pantalla vacía: el tomo y su estado
     window.root.on_close = None
     window.close()
-    import qtk
-    import theme
+    from lnc.qt import qtk
+    from lnc.qt import theme
     theme.apply(qtk.app(), "Claro")  # las demás pruebas, en claro
     assert loaded
     assert got == ("Moderno", True, "novela.pdf", str(pdf.parent.resolve()), "Oscuro", True), got
@@ -12248,7 +12248,7 @@ def test_status_box_keeps_frame_bullets_and_survives_edits():
     (■, ◆), y salían como párrafos sueltos sin borde ni viñeta. Ahora cada línea va en recuadro («<marco>» en el
     texto del editor), con su viñeta como letra; la prosa de un recuadro se une como siempre; el EPUB los mete en un
     div con borde y sangra las líneas sin viñeta. Traducido sin la marca, sigue en su recuadro."""
-    import translate
+    from lnc.motor import translate
 
     book = convert.analyze(framed_pdf())
     rows = [(b.align, convert._plain(b)) for b in book.blocks[book.candidates[0] + 1:] if b.kind == "p"
@@ -12289,10 +12289,10 @@ def test_status_box_keeps_frame_bullets_and_survives_edits():
 def test_editor_sheet_frames_round_trip_and_toggle():
     """Los párrafos en recuadro se ven juntos y con borde en la hoja, vuelven igual al texto («<marco>») y el botón
     «Recuadro» los mete y los saca, con un solo deshacer."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -12328,9 +12328,9 @@ def test_editor_sheet_has_no_empty_paragraphs_after_style_change():
     acabada y deja párrafos sin líneas. Ningún párrafo con texto se queda sin maquetar."""
     import random
 
-    import qtk
+    from lnc.qt import qtk
 
-    import editor
+    from lnc.editor import editor
 
     root = qtk.app()
     rnd = random.Random(3)
@@ -12379,11 +12379,11 @@ def test_editor_sheet_aligns_inside_frames_and_makes_lists():
     """En un recuadro el texto iba siempre a la izquierda y pegado; ahora se centra o va a la derecha («<marco
     centro>») y sus párrafos se separan un poco. Los párrafos elegidos se vuelven lista de viñetas o numerada
     («<lista decimal>»), como en Word: Intro en un elemento vacío sale de ella y todo se deshace de una vez."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCursor
 
-    import editor
+    from lnc.editor import editor
 
     qtk.app()
     sheet = editor.Sheet()
@@ -12574,7 +12574,7 @@ def test_numbered_chapter_titles():
 
 
 def test_move_section_and_replay():
-    import app
+    from lnc.ventana import app
 
     book = sectioned_book()  # 0 Cap 1, 1 Uno, 2 Lado A, 3 Texto A, 4 Lado B, 5 Texto B, 6 Cap 2, 7 Dos
     mapping = convert.move_section(book, 6, 8, 2)  # Cap 2 antes de Lado A
@@ -12866,7 +12866,7 @@ def test_opening_marks_with_many_dots_is_fast():
 def test_editor_file_explorer_image_actions():
     """Una ilustración del explorador de archivos se describe desde su visor (la descripción va a la revisión y se
     ve allí); la portada no es una ilustración del libro y no lleva esas acciones."""
-    import app
+    from lnc.ventana import app
 
     pic = jpeg(300, 400)
     B = convert.Block
@@ -12936,7 +12936,7 @@ def test_window_shortcuts_keys_not_squashed():
 def test_editor_new_page_after_this_chapter():
     """Insertar → «Página nueva…» en el editor: guarda lo escrito, pone la página tras el capítulo abierto (o al
     final), abre el editor en ella y Ctrl+Z en la ventana la quita."""
-    import app
+    from lnc.ventana import app
 
     B = convert.Block
     root, window, ed = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("heading", 2, "Capítulo 2"),
@@ -12970,7 +12970,7 @@ def test_window_titles_without_format_tags():
     """Un título en negrita (subtítulo hecho en el editor) sale en la lista sin «<b>», también el guardado así en una
     revisión de antes, y no llega al índice del EPUB; un título «<Interludio>» se queda como está. Un título con un
     enlace o la llamada a una nota de un EPUB (un párrafo unido al título) sale sin «<a href=…>» ni «❮01❯»."""
-    import app
+    from lnc.ventana import app
 
     B = convert.Block
     root, window = visible_window()
@@ -13360,7 +13360,7 @@ def test_window_undo_works_with_focus_on_a_button():
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QPushButton
 
-    import app
+    from lnc.ventana import app
 
     B = convert.Block
     root, window = visible_window()
@@ -13571,7 +13571,7 @@ def test_window_spelling_change_one_ignore_and_search():
 def test_window_add_page_change_image_and_reviewed():
     """«Añadir página» crea un capítulo antes del primero; «Cambiar ilustración» cambia la imagen de la fila;
     R marca revisado y salta al siguiente capítulo. Todo vuelve al reabrir el PDF."""
-    import app
+    from lnc.ventana import app
 
     pdf = TMP / "Pagina - Volumen 1.pdf"
     make_novel().replace(pdf)
@@ -13630,7 +13630,7 @@ def test_window_add_page_change_image_and_reviewed():
 def test_window_change_double_image_for_single():
     """Una ilustración doble en «Dividida» cambiada por una imagen vertical vuelve a «Ilustración»: si no, el
     EPUB la partiría por la mitad."""
-    import app
+    from lnc.ventana import app
 
     wide = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 10), False).tobytes("jpg")
     picture = TMP / "vertical.png"
@@ -13691,7 +13691,7 @@ def test_window_lists_scene_breaks():
     """Los separadores de escena del texto salen en la lista («Separador», con su símbolo y página) para
     encontrarlos. No son títulos: las teclas de tipo, renombrar, las mayúsculas y el plan del EPUB no los
     tocan, y «Editar texto…» sobre uno abre la sección que lo contiene."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     blocks = [convert.Block("heading", 1, "CAPÍTULO 1"), convert.Block("p", 1, "Texto."),
@@ -13738,8 +13738,8 @@ def test_window_lists_scene_breaks():
 
 def test_window_starts_maximized():
     """La ventana se abre maximizada, no en una ventana más pequeña que la pantalla."""
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
     from PySide6.QtCore import Qt
 
     sidefiles.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
@@ -13839,7 +13839,7 @@ def test_window_refuses_a_book_open_in_another_window():
     dice; al cerrar la primera, ya se puede. Volver a abrirlo en su misma ventana sí vale."""
     import time
 
-    import app
+    from lnc.ventana import app
 
     def wait(window):
         deadline = time.time() + 60
@@ -13877,7 +13877,7 @@ def test_window_refuses_a_book_open_in_another_window():
 
 def test_editor_page_buttons_below_the_page():
     """Los botones de hojear el PDF del editor van debajo de la página, no encima tapándola."""
-    import qtk
+    from lnc.qt import qtk
 
     root, window = visible_window()
     window.pdf = TMP / "Hojear - Volumen 1.pdf"
@@ -13896,7 +13896,7 @@ def test_editor_page_buttons_below_the_page():
 def test_replay_image_and_page_at_start():
     """La revisión repite una ilustración cambiada (o deja la del PDF si el archivo ya no está) y una página
     añadida en el bloque 0."""
-    import app
+    from lnc.ventana import app
 
     picture = TMP / "repetida.png"
     pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 10), False).save(picture)
@@ -13915,7 +13915,7 @@ def test_replay_image_and_page_at_start():
 def test_plan_skips_rows_of_edits_not_replayed():
     """Si _replay se para a mitad (la ilustración cambiada ya no es una imagen), las filas de los bloques que añadía
     la edición siguiente no existen: la conversión de carpeta fallaba con IndexError en vez de convertir el tomo."""
-    import app
+    from lnc.ventana import app
 
     book = convert.Book("Libro", "", b"", [convert.Block("heading", 1, "Cap 1"), convert.Block("p", 1, "Uno."),
                                            convert.Block("p", 1, "Dos.")], [0])
@@ -13933,8 +13933,8 @@ def test_reviews_of_others_do_not_open_network_paths():
     .ttf/.otf, y una ilustración cambiada solo desde la carpeta de ilustraciones del programa; ni se mira el disco."""
     import pathlib
 
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
 
     unc, looked = r"\\192.168.1.50\s\x.ttf", []
     assert app._font_file(r"C:\Fuentes\Mia.TTF") and app._font_file("C:/Fuentes/mia.otf")
@@ -14077,7 +14077,7 @@ def test_window_quality_report_without_issues_says_so():
 
 def test_window_quality_dialog_score_and_export():
     """El informe dice la nota del libro y «Exportar…» guarda el .html con los avisos no ignorados."""
-    import app
+    from lnc.ventana import app
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Ella abrió la puerta y dijo que"), B("p", 2, "nadie vendría."),
@@ -14108,7 +14108,7 @@ def test_window_quality_report_says_where_and_opens_the_editor_on_the_problem():
     """El informe dice el capítulo, el subtítulo y el número de párrafo de cada aviso; «Abrir en el editor» (o doble
     clic) abre ese capítulo con el trozo exacto del aviso elegido y su barra, no solo el cursor en el párrafo.
     Maryoku 1: «¿Viene alguien, Señora Bruja?» abría el editor sin marcar «Señora»."""
-    import app
+    from lnc.ventana import app
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 0: El discípulo regresa"), B("p", 1, "Primero llegó la carta."),
@@ -14148,7 +14148,7 @@ def test_window_quality_report_says_where_and_opens_the_editor_on_the_problem():
 def test_window_quality_report_editor_in_a_book_without_rows():
     """Libro sin ningún título ni ilustración: la lista está vacía y el editor se abre por filas. «Abrir en el
     editor» del informe daba «tuple index out of range»; ahora explica qué hacer."""
-    import app
+    from lnc.ventana import app
 
     B = convert.Block
     blocks = [B("p", 1, "Primero llegó la carta."), B("p", 1, html.escape("“¿Viene alguien, Señora Bruja?”, dijo."))]
@@ -14344,7 +14344,7 @@ def test_epub2_files_are_xhtml_11_without_nav():
 
 
 def test_omnibus_joins_volumes():
-    import app
+    from lnc.ventana import app
 
     folder = series_folder()
     out = folder / "recopilatorio.epub"
@@ -14361,8 +14361,8 @@ def test_omnibus_joins_volumes():
 def test_window_omnibus_result_stays_out_of_the_open_book():
     """El recopilatorio no es el libro abierto: sus avisos y su versión automática no se apuntan en él (el panel
     de serie mostraba los avisos del recopilatorio en el tomo abierto)."""
-    import app
-    import versions
+    from lnc.ventana import app
+    from lnc.ventana import versions
 
     root, window = versioned_window()
     out = str(TMP / "Recopilatorio.epub")
@@ -14383,8 +14383,8 @@ def test_window_omnibus_result_stays_out_of_the_open_book():
 
 
 def test_worker_error_is_logged():
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
 
     events = multiprocessing_queue()
 
@@ -14415,7 +14415,7 @@ def multiprocessing_queue():
 
 
 def test_window_titles_tools_and_profiles():
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     book = convert.Book("Libro", "", b"", [convert.Block("heading", 1, "Capitulo Uno: El Inicio"),
@@ -14444,7 +14444,7 @@ def test_window_titles_tools_and_profiles():
 
 
 def test_window_move_section_persists_and_undoes():
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_group_pdf()
@@ -14543,7 +14543,7 @@ def test_window_cover_from_illustration_quality_and_series_panel():
 
 def test_missing_volumes_text():
     """El panel de serie dice qué tomos enteros faltan entre el primero y el último de cada serie."""
-    import app
+    from lnc.ventana import app
     names = lambda *stems: [Path(f"{s}.pdf") for s in stems]
     one = app._missing_volumes(names("Re Zero - Volumen 01", "Re Zero - Volumen 03", "Re Zero - Volumen 1.5",
                                      "Re Zero Extra"))
@@ -14561,7 +14561,7 @@ def test_missing_volumes_text():
 def test_window_anilist_picks_the_closest_title_first():
     """AniList ordena por popularidad: con «Nageki no Bourei wa Intai Shitai» salía elegida primero otra serie del
     autor (… Bouken Shitai …). La más parecida va arriba y elegida, y los nombres largos no piden barra horizontal."""
-    import app
+    from lnc.ventana import app
     found = [{"name": "Nageki no Bourei wa Bouken Shitai: Nageki no Bourei wa Intai Shita Tanpenshuu (2025)",
               "romaji_title": "Nageki no Bourei wa Bouken Shitai: Nageki no Bourei wa Intai Shita Tanpenshuu"},
              {"name": "Nageki no Bourei wa Intai Shitai: Saijiyaku Hunter ni Yoru Saikiyou Party Ikusei Jutsu (2018)"
@@ -14580,7 +14580,7 @@ def test_window_anilist_picks_the_closest_title_first():
 
 def test_window_series_panel_shows_missing_and_sent():
     """Con los tomos 1 y 3, el panel avisa del 2; el envío al lector apuntado sale en la columna «Enviado»."""
-    import app
+    from lnc.ventana import app
     folder = TMP / f"serie-{time_ns()}"
     folder.mkdir()
     for n in (1, 3):
@@ -14612,7 +14612,7 @@ def test_window_status_line_elides_and_gets_report_memos():
     """Una línea de estado larga acaba en «…» con el texto entero al pasar el ratón. Al abrir, la ventana
     recibe del proceso de trabajo lo que el informe recuerda de cada párrafo: si no, la primera edición la
     paraba 2–3 s recalculándolo entero."""
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     window.pdf = make_group_pdf()
     result = app._analyze(window.pdf)  # como en el proceso de trabajo
@@ -14657,7 +14657,7 @@ def test_window_cover_row_and_contents_option():
     fila del libro. La casilla «Índice» de la barra decide si el EPUB lleva la página «Contenido». Bajo la portada,
     la fila «Contenido»: muestra el índice impreso del PDF y la página del EPUB con los títulos de la lista, y un
     clic en su tipo la pone o la quita, como la casilla."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QCheckBox
     root, window = visible_window()
     window.pdf = TMP / f"portada-{time_ns()}.pdf"
@@ -14739,7 +14739,7 @@ def test_serve_gives_the_epub_over_http():
     import urllib.error
     import urllib.request
 
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QLabel
 
     epub = TMP / "Mi novela.epub"
@@ -14822,8 +14822,8 @@ def test_text_cover():
 
 
 def test_window_error_is_logged_and_shown():
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
 
     root, window = visible_window()
     shown = []
@@ -14845,7 +14845,7 @@ def test_window_error_is_logged_and_shown():
 def test_portable_exe_keeps_data_next_to_it():
     """El zip portable trae «datos» junto al .exe: las preferencias van ahí y no a %APPDATA%. Sin esa
     carpeta, o desde Python, siguen en %APPDATA%."""
-    import sidefiles
+    from lnc.util import sidefiles
 
     folder = TMP / "portable"
     exe = folder / "PDF a EPUB.exe"
@@ -14940,7 +14940,7 @@ def test_paragraph_box_covers_all_its_lines_and_survives_edits():
     first, second = book.blocks[start:start + 2]
     box = pymupdf.Rect(first.rect)
     assert box.y0 < 140 - 8 and 168 < box.y1 < 196 - 8 and box.x0 <= 72 and box.x1 > 400, box
-    import app  # sin recuadro (párrafo editado), se busca: las últimas palabras cruzan de línea
+    from lnc.ventana import app  # sin recuadro (párrafo editado), se busca: las últimas palabras cruzan de línea
     edited = convert.Block("p", 1, line("Segunda linea del parrafo", 60) + " fin del parrafo.")
     found = app.TextEditor.find_box(pymupdf.open(path)[0], edited)
     assert found and found.y0 < 154 < 168 < found.y1, found
@@ -14954,7 +14954,7 @@ def test_window_keeps_a_copy_of_a_review_that_no_longer_matches():
     datos del libro sí se conservan (Witch 1: el arreglo del análisis apartaba también título, glosario y portada)."""
     import json
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -14992,7 +14992,7 @@ def test_window_keeps_a_copy_of_a_review_that_no_longer_matches():
 
 def test_window_does_not_start_a_second_job():
     """Con un trabajo en curso no se lanza otro: el resultado del primero llegaría al segundo."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     asked = []
@@ -15012,7 +15012,7 @@ def test_window_does_not_start_a_second_job():
 def test_window_does_not_decode_illustrations_again():
     """Las ilustraciones repetidas se buscan en el proceso de trabajo y la lista no vuelve a decodificar las
     imágenes en cada edición: en la ventana costaba 4,5 s al abrir Kage 5 y 2 s por edición."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -15035,7 +15035,7 @@ def test_window_warns_when_the_review_cannot_be_saved():
     """Si la revisión no se puede escribir (OneDrive la bloquea, carpeta de solo lectura), se avisa y no
     queda un temporal; la revisión anterior sigue entera. Cerrar o abrir otro libro preguntan antes de perderla, y
     un bloqueo breve (OneDrive sincronizando) se reintenta."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -15076,7 +15076,7 @@ def test_window_warns_when_the_review_cannot_be_saved():
 
 
 def test_kepub_option_profiles_and_names():
-    import app
+    from lnc.ventana import app
 
     assert app._epub_name("C:/x/Libro", True) == "C:/x/Libro.kepub.epub"
     assert app._epub_name("C:/x/Libro.epub", True) == "C:/x/Libro.kepub.epub"
@@ -15086,7 +15086,7 @@ def test_kepub_option_profiles_and_names():
     assert app.PROFILES["Kindle"]["shrink_size"] == 1600 and not app.PROFILES["Kindle"]["gray"]
     assert all("kepub" in p for name, p in app.PROFILES.items() if name != "Personalizado")
     assert app._write_options({"kepub": True})["kepub"] and not app._write_options({})["kepub"]
-    assert "kepub" in app.INHERITED and "kepub" in __import__("options").BOOK_KEYS
+    assert "kepub" in app.INHERITED and "kepub" in sys.modules["lnc.ventana.options"].BOOK_KEYS
 
 
 def test_review_field_lists_agree():
@@ -15095,9 +15095,9 @@ def test_review_field_lists_agree():
     import dataclasses
     import types
 
-    import app
-    import options
-    import versions
+    from lnc.ventana import app
+    from lnc.ventana import options
+    from lnc.ventana import versions
 
     class Window:  # sin ventana: cada atributo es un Var que devuelve su propio nombre
         fields = app.App.fields
@@ -15125,7 +15125,7 @@ def test_window_asks_before_overwriting_the_final_name():
     """El diálogo de guardar solo pregunta por el nombre elegido: «Libro.epub» con el formato Kobo se escribe como
     «Libro.kepub.epub», y «Libro» sin extensión como «Libro.pdf»; si ese archivo ya existe, se pregunta antes de
     pisarlo, y con «No» no se genera nada."""
-    import app
+    from lnc.ventana import app
 
     root, window = versioned_window()
     for name in ("Pisar.kepub.epub", "Pisar.pdf"):
@@ -15151,7 +15151,7 @@ def test_window_asks_before_overwriting_the_final_name():
 
 
 def test_batch_with_kobo_writes_kepub():
-    import app
+    from lnc.ventana import app
 
     pdf = TMP / "lote-kobo" / "Mi Novela - Volumen 1.pdf"
     pdf.parent.mkdir(exist_ok=True)
@@ -15162,7 +15162,7 @@ def test_batch_with_kobo_writes_kepub():
 
 
 def test_reader_kind_and_size_text():
-    import app
+    from lnc.ventana import app
 
     kindle, kobo, usb = (TMP / f"unidad-{name}" for name in ("kindle", "kobo", "usb"))
     for folder in (kindle / "documents", kindle / "system", kobo / ".kobo", usb):
@@ -15174,7 +15174,7 @@ def test_reader_kind_and_size_text():
 
 
 def test_qtk_rowlist_works_like_treeview():
-    import qtk
+    from lnc.qt import qtk
 
     qtk.app()
     tree = qtk.RowList(("inc", "title"), {"inc": "Tipo", "title": "Título"}, {"inc": 80, "title": 200})
@@ -15194,7 +15194,7 @@ def test_qtk_rowlist_works_like_treeview():
 def test_qtk_rowlist_tooltip_shows_cut_text():
     """Con la ventana estrecha (zoom de Windows) los títulos largos salen cortados con «…»: al pasar el
     ratón, el tooltip los muestra enteros. Un título que cabe deja el tooltip de la lista (los atajos)."""
-    import qtk
+    from lnc.qt import qtk
 
     qtk.app()
     tree = qtk.RowList(("inc", "title"), {"inc": "Tipo", "title": "Título"}, {"inc": 80, "title": 200}, stretch=None)
@@ -15213,7 +15213,7 @@ def test_qtk_rowlist_tooltip_shows_cut_text():
 
 
 def test_qtk_textbox_understands_tk_indices():
-    import qtk
+    from lnc.qt import qtk
 
     qtk.app()
     text = qtk.TextBox()
@@ -15241,7 +15241,7 @@ def test_qtk_textbox_understands_tk_indices():
 def test_qtk_textbox_counts_an_emoji_as_one_character():
     """Como en Tk, un emoji es un carácter en los índices («1.0+1c», «1.2»), aunque Qt le dé dos posiciones: las
     vistas previas subrayan lo que toca."""
-    import qtk
+    from lnc.qt import qtk
 
     qtk.app()
     text = qtk.TextBox()
@@ -15260,7 +15260,7 @@ def test_qtk_textbox_closed_before_painting_its_tags():
     pintarlos: el pintado pendiente se va con ella."""
     import shiboken6
 
-    import qtk
+    from lnc.qt import qtk
 
     qtk.app()
     errors, hook = [], sys.excepthook
@@ -15282,9 +15282,9 @@ def test_theme_controls_check_marks_and_attached_popups():
     Una casilla marcada lleva su ✓ blanco sobre el acento (era un cuadro azul lleno). Las listas desplegables salen
     debajo de su campo y del mismo ancho, y el menú de un botón ▾ es al menos tan ancho como el botón: se ven como
     el control que se abre, no como otra ventana."""
-    import app
-    import qtk
-    import theme
+    from lnc.ventana import app
+    from lnc.qt import qtk
+    from lnc.qt import theme
     from PySide6.QtWidgets import QCheckBox, QComboBox, QMenu
 
     def luminance(color):
@@ -15332,8 +15332,8 @@ def test_theme_controls_check_marks_and_attached_popups():
 def test_arrow_buttons_are_drawn_not_text():
     """Los ◀ ▶ de las vistas previas y del panel del editor se dibujan a trazos con el color del texto: como glifo de
     texto se veían pixelados. Doble (◀◀) para cambiar de capítulo."""
-    import qtk
-    import theme
+    from lnc.qt import qtk
+    from lnc.qt import theme
     theme.apply(qtk.app(), "Claro")
     single, double = qtk.ArrowButton(1, lambda: None), qtk.ArrowButton(-1, lambda: None, double=True)
     inks = []
@@ -15376,7 +15376,7 @@ def test_theme_text_is_readable():
     """Cada color de texto contra su fondo llega a 4,5:1 (WCAG AA) en los dos temas: el botón azul del
     tema oscuro (3,8:1), las filas «Quitar» y «Descartada», y los avisos «Revisar» y «Menor» no llegaban.
     El gris de lo desactivado (hint) queda fuera: WCAG no lo pide."""
-    import theme
+    from lnc.qt import theme
 
     def luminance(color):
         def channel(v):
@@ -15407,8 +15407,8 @@ def test_theme_text_is_readable():
 
 def test_theme_light_dark_and_bad_setting():
     """Claro y oscuro con Fusion en los dos Windows; un tema mal escrito en ajustes.json sigue al sistema."""
-    import qtk
-    import theme
+    from lnc.qt import qtk
+    from lnc.qt import theme
 
     q = qtk.app()
     dark = theme.apply(q, "Oscuro")
@@ -15529,7 +15529,7 @@ class with_chromium:
 
     def __enter__(self):
         self.was = os.environ.pop("LNC_SIN_CHROMIUM", None)
-        import webview
+        from lnc.editor import webview
         return webview
 
     def __exit__(self, *exc):
@@ -15539,7 +15539,7 @@ class with_chromium:
 
 def web_editor(window, k):
     """El editor con la pestaña «Hoja web» del panel y el cursor en ella (lo que hace un clic en la web)."""
-    import app
+    from lnc.ventana import app
     window.settings["editor_web"] = True
     ed = app.TextEditor(window, str(k), *window.section_bounds(k))
     wait_for(lambda: ed.web.loaded)
@@ -15552,7 +15552,7 @@ def wait_for(condition, seconds=20):
     """Deja correr la ventana hasta que condition() sea verdad (Chromium contesta por señales)."""
     import time
 
-    import qtk
+    from lnc.qt import qtk
     deadline = time.time() + seconds
     while not condition() and time.time() < deadline:
         qtk.app().processEvents()
@@ -15573,7 +15573,7 @@ def test_web_preview_paginates_with_the_whole_css():
     su fuente incrustada, seguida y con barra de desplazamiento (una página: lo que cabe en la vista); go() baja una
     página, find_page encuentra la de un texto y el modo oscuro aclara la letra. Sin pantalla no hay píxeles: se mira
     el DOM."""
-    import qtk
+    from lnc.qt import qtk
     with with_chromium() as webview:
         qtk.app()
         assert webview.available()
@@ -15609,7 +15609,7 @@ def test_web_preview_paginates_with_the_whole_css():
 
 def test_editor_epub_tab_follows_what_is_written():
     """En el editor, la pestaña «EPUB» del panel dibuja el capítulo como saldrá, con lo escrito y sin guardar."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     with with_chromium():
         src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
@@ -15648,7 +15648,7 @@ def test_editor_epub_tab_marks_every_paragraph_and_pages_into_next_chapter():
     (<br/>), en uno con nota, en «— ¡...!» (sin letras, y la tipografía lo cambia), en el separador «※ ・ ※» y en la
     ilustración. Un clic en la ilustración o en el separador lleva la hoja a él. Pasar página al final del capítulo
     abre el siguiente, y hacia atrás al principio, el anterior por su final."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     marked = "window.lncMarked ? window.lncMarked.textContent.replace(/\\s+/g, ' ').trim() || window.lncMarked.tagName : ''"
     with with_chromium():
@@ -15704,7 +15704,7 @@ def test_editor_epub_tab_follows_the_cursor_line_by_line_in_a_pdf_book():
     con su línea (data-lnc), y un clic en un elemento lleva la hoja a su párrafo. Un separador dibujado que sale
     como texto («* * *», la opción por defecto) recuadraba la ilustración de después; también párrafos repetidos,
     japonés, sin letras («—…») y un título."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     picture = jpeg(60, 80)
     blocks = [convert.Block("heading", 1, "Capítulo 1"), convert.Block("p", 1, "Primero."),
@@ -15751,7 +15751,7 @@ def test_editor_epub_tab_follows_the_cursor_line_by_line_in_a_pdf_book():
 def test_editor_epub_separator_plain_and_boxed_in_original():
     """Separador «<b>※ ・ ※ ・ ※</b>» de un EPUB: en la hoja, sin etiquetas; en el panel del original, recuadrado y con
     «・» dibujado (MuPDF lo dejaba en un cuadro con la letra latina: la vista lleva «·»)."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
     root, window = visible_window()
@@ -15780,7 +15780,7 @@ def test_editor_changes_inline_in_epub_tab_and_web_sheet():
     su sitio y lo puesto subrayado; la pestaña EPUB no (es como saldrá el libro). En la hoja web lo quitado no es
     texto: escribir y deshacer (Ctrl+Z de Chromium) dejan el párrafo como estaba, y lo que vuelve a la hoja no lleva
     sus marcas. Un párrafo nuevo con Intro sale entero como puesto, sin tachar el de arriba."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     dels = "Array.from(document.querySelectorAll('.lnc-del')).map(e => e.getAttribute('data-del')).join('|')"
     added = "Array.from(CSS.highlights.get('lnc-change') || []).map(r => r.toString()).join('|')"
@@ -15837,7 +15837,7 @@ def test_editor_views_follow_typing_without_reloading():
     """Lo escrito en la hoja sale al momento en la hoja web y en la pestaña EPUB, sin recargar la página (tardaba
     segundos y volvía arriba): solo cambia su párrafo. Un párrafo nuevo (Intro) también llega a la hoja web sin
     recargar; la pestaña EPUB lo rehace al parar."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     with with_chromium():
         src = sigil_epub(TMP / "Sigil en vivo.epub")
@@ -15931,14 +15931,14 @@ def test_websheet_page_label_is_not_the_pdf_one():
 
 
 def editor_objects(block):
-    import editor
+    from lnc.editor import editor
     return editor.objects_of(block)
 
 
 def test_note_html_takes_the_note_without_its_backlink():
     """La nota emergente de la vista del EPUB: lo de dentro del elemento con su id (con sus anidados), sin la flecha
     de vuelta a la llamada."""
-    import webview
+    from lnc.editor import webview
     xhtml = ('<ol><li id="nt9"><p><a href="c.xhtml#rf9" role="doc-backlink"><sup>9</sup></a> Una <i>nota</i>.</p>'
              '<li id="x"><p>anidada</p></li></li><li id="nt10"><p>Otra.</p></li></ol>')
     assert webview.note_html(xhtml, "nt9") == '<p> Una <i>nota</i>.</p><li id="x"><p>anidada</p></li>',         webview.note_html(xhtml, "nt9")
@@ -16086,7 +16086,7 @@ def test_websheet_delete_keys_next_to_a_separator_keep_paragraphs_apart():
 def test_websheet_escape_closes_the_editor():
     """Con el cursor en la hoja web, Esc no hacía nada (Chromium se quedaba con la tecla): en la hoja pregunta si se
     descarta lo cambiado y cierra. Ahora igual desde la web."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     asked = []
@@ -16156,7 +16156,7 @@ def test_epub_view_late_answer_after_closing():
     with with_chromium():
         import shiboken6
 
-        import webview
+        from lnc.editor import webview
         root, window = visible_window()
         try:
             view = webview.EpubView()
@@ -16250,7 +16250,7 @@ def test_websheet_cleans_what_chromium_writes():
     """Lo que Chromium deja al editar vuelve como lo escribiría la app: <strike> como <s>, sin <font>, sin style
     vacíos ni xmlns repetidos, &nbsp; como espacio, <br /> como <br/>, sin bloques dentro de un párrafo ni el <br>
     final de uno vacío; las ilustraciones vuelven como su marca y un párrafo vacío desaparece."""
-    import websheet
+    from lnc.editor import websheet
     assert websheet.clean('<strike xmlns="http://www.w3.org/1999/xhtml">a</strike>&nbsp;<font face="x">b</font>'
                           '<span style="">c</span><br /><div>d</div><br>') == "<s>a</s> bc<br/>d", "limpieza"
     dumped = json.dumps([{"tag": "h1", "attrs": {"class": "lucida"}, "html": "Título", "token": ""},
@@ -16269,7 +16269,7 @@ def test_websheet_round_trip_and_editing_reach_the_book():
     """La hoja web carga el capítulo de un EPUB con su CSS y, sin tocar nada, vuelve con las mismas líneas. Editando
     (como el usuario, con las órdenes de la cinta): negrita, «Título 3» con su clase, Intro sin repetir el id, pegar
     desde Word (solo negrita y texto), centrar; al volver a la hoja y aceptar, llega al libro y al EPUB."""
-    import app
+    from lnc.ventana import app
     with with_chromium():
         src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
         root, window = visible_window()
@@ -16344,7 +16344,7 @@ def test_websheet_marks_spelling_issues_changes_and_menu():
     que no está, el aviso en su trozo y, con «Mostrar cambios», lo editado. El clic derecho encuentra la palabra y
     el aviso de ese punto, y cambiar la palabra desde él la cambia. Editar el párrafo del aviso lo quita (ya no
     vale); ignorar la palabra la desmarca; F7 y F8 van al cambio y al aviso."""
-    import app
+    from lnc.ventana import app
     import shiboken6
     from PySide6.QtCore import QPoint
     with with_chromium():
@@ -16434,7 +16434,7 @@ def test_websheet_closed_while_loading_does_not_paint_marks():
     no pinta marcas con las acciones del editor ya borradas («Algo falló» de libshiboken)."""
     import shiboken6
 
-    import convert
+    from lnc.motor import convert
     errors = []
     with with_chromium():
         src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
@@ -16470,10 +16470,10 @@ def test_websheet_find_read_sync_draft_and_cancel():
     uno nuevo antes, y un clic en el original lleva el cursor de la web a ese párrafo; leer en voz alta va párrafo a
     párrafo con su fondo; buscar sigue en el capítulo siguiente y reemplazar cambia el resultado elegido; el borrador
     guarda lo escrito en la web (también de otro capítulo) y cancelar pregunta antes de descartarlo."""
-    import app
-    import texteditor
-    import sidefiles
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import texteditor
+    from lnc.util import sidefiles
+    from lnc.editor import editor
     from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QPushButton
 
@@ -16577,7 +16577,7 @@ def test_editor_original_panel_finds_epub_paragraph_page():
     """Un EPUB: cada párrafo solo sabe la primera página de su archivo, y un capítulo largo ocupa varias. El panel
     del original va a la página en la que está el párrafo y lo recuadra, la barra de estado la dice, y un clic en
     una línea de esa página lleva la hoja a su párrafo."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import QPoint
     src = sigil_epub(TMP / "Sigil corto.epub")
     out = TMP / "Sigil largo.epub"
@@ -16626,7 +16626,7 @@ def test_websheet_shows_removed_paragraphs_and_format_changes():
     """La hoja web enseña lo quitado entero (en su línea, encima del que lo seguía) y una palabra puesta en cursiva,
     como la hoja: antes solo marcaba el texto cambiado dentro de un párrafo. Dos párrafos unidos no salen con el
     texto del segundo como nuevo."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     with with_chromium():
@@ -16671,7 +16671,7 @@ def test_websheet_shows_removed_paragraphs_and_format_changes():
 def test_websheet_shows_deleted_and_added_pictures_as_images():
     """La hoja web enseña la ilustración quitada con su imagen (en el CSS de lo quitado), no «[Ilustración]», y
     recuadra de verde la puesta, como la hoja."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 80), False)
@@ -16718,7 +16718,7 @@ def test_websheet_shows_deleted_and_added_pictures_as_images():
 def test_websheet_pager_keeps_its_pages_when_the_cursor_moves():
     """Con la pestaña «Hoja web» (o EPUB) a la vista, mover el cursor de la hoja no pone en su paginador «Página n de
     m» del PDF (el panel «Original», oculto, se dibujaba igual). Al volver a «Original», su página es la del cursor."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     B = convert.Block
     with with_chromium():
@@ -16750,7 +16750,7 @@ def test_websheet_navigation_changes_bar_and_close_follow_typing():
     """Lo escrito en la hoja web, sin volver a la hoja: el panel de navegación lo lista en «Cambios» y su clic lleva
     el cursor ahí; con «Mostrar cambios», la barra dice lo puesto; cerrar la ventana justo después de escribir
     pregunta (no espera al sondeo)."""
-    import app
+    from lnc.ventana import app
     import shiboken6
     with with_chromium():
         src = sigil_epub(TMP / "Sigil hoja web navegación.epub")
@@ -16902,8 +16902,8 @@ def test_websheet_beside_the_sheet_follows_both():
 def test_websheet_positions_skip_what_only_qt_has():
     """La selección pasa de la web a la hoja de Qt y vuelve: la hoja de Qt tiene de más el salto de línea (<br/> no
     es texto en Chromium) y las marcas vacías; un espacio duro vale como uno normal."""
-    import editor
-    import websheet
+    from lnc.editor import editor
+    from lnc.editor import websheet
     qt = "Hola" + editor.LINE_BREAK + "mundo" + editor.VOID_CHAR + " azul"
     table = websheet.positions("Holamundo azul", qt)
     assert table[4] == 5 and table[9] == 11 and table[10] == 12 and table[-1] == len(qt), table  # «m», « », «a»
@@ -16914,8 +16914,8 @@ def test_websheet_is_default_and_does_what_chromium_cannot():
     """La hoja web sale sola al abrir el editor. Lo que Chromium no hace (versalitas) pasa por la hoja de Qt con la
     selección y vuelve con ella; Ctrl+Z, sin nada que deshacer en Chromium, lo deshace allí. «Contenido» va en la
     hoja de Qt y al salir de él vuelve la web. Apagarla se recuerda para la próxima vez."""
-    import app
-    import texteditor
+    from lnc.ventana import app
+    from lnc.editor import texteditor
     with with_chromium():
         src = sigil_epub(TMP / "Sigil hoja web A4.epub")
         root, window = visible_window()
@@ -17085,7 +17085,7 @@ def test_window_fixed_layout_epub_preview_matches_original_and_device():
     previa (se saltaba como si fuera la portada de la app) y el original iba una página por detrás; y la página de
     maquetación fija salía a su tamaño (716×1024, la ilustración pequeña en una esquina), no en la pantalla del
     celular. Ahora la primera página es la ilustración, el original la acompaña y se ve encajada en el celular."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QColor
     root, window = visible_window()
     window.pdf = kadokawa_fixed_epub(TMP / "Kadokawa movil.epub")
@@ -17132,7 +17132,7 @@ def test_editor_original_marks_japanese_paragraphs():
     párrafos. Sin espacios, el párrafo entero era una «palabra» y search_for no la halla si cruza de línea; con
     el furigana en línea («溢あふれ») igual. Ahora se recuadra entero, en todas sus líneas; «「ん？」», que sale
     en cualquier página, ya no lleva el párrafo a otra."""
-    import app
+    from lnc.ventana import app
     long = "体の中の血が<ruby>全<rt>すべ</rt></ruby>て<ruby>溢<rt>あふ</rt></ruby>れてしまったような錯覚に陥る。" * 6
     src = kadokawa_epub(TMP / "Kadokawa largo base.epub")
     out = TMP / "Kadokawa largo.epub"
@@ -17194,7 +17194,7 @@ def test_window_repeated_paragraph_in_a_file_keeps_original_and_epub_together():
                 # 21 párrafos llenan la página: la repetición abre la siguiente
                 data = re.sub(rb"<p>.*</p>", (same + "".join(filler[:21]) + same + "".join(filler[21:])).encode(), data)
             copy.writestr(info, data)
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     window.pdf = out
     window.show_book(convert.analyze(out))
@@ -17224,7 +17224,7 @@ def test_translated_japanese_epub_keeps_original_page():
             if info.filename.endswith("p-004.xhtml"):
                 data = re.sub(rb"<p>.*</p>", "".join(filler).encode(), data)
             copy.writestr(info, data)
-    import app
+    from lnc.ventana import app
     root, window = visible_window()
     window.pdf = out
     book = convert.analyze(out)
@@ -17252,7 +17252,7 @@ def test_editor_epub_tab_does_not_count_the_section_name():
     """Re:Zero 1: un capítulo de EPUB sin título propio lleva en la hoja su nombre del índice («序章 春»), que no se
     escribe. La pestaña EPUB busca un párrafo corto («「春──」») por sus letras y cuántos de antes las tienen;
     contando ese nombre, el clic recuadraba el «春» siguiente del capítulo."""
-    import app
+    from lnc.ventana import app
     src = kadokawa_epub(TMP / "Kadokawa nombre base.epub")
     out = TMP / "Kadokawa nombre.epub"
     with zipfile.ZipFile(src) as z, zipfile.ZipFile(out, "w") as copy:
@@ -17288,7 +17288,7 @@ def test_faithful_single_quoted_attributes_are_tags():
     """Un EPUB con atributos entre comillas simples (<p class='no-indent'>, válidos en XHTML): el editor enseñaba la
     etiqueta como texto, la escrita a mano en «Código HTML» tampoco valía y write_epub fallaba (TypeError) con un
     párrafo así. Ahora se leen como las de comillas dobles; lo no tocado sigue igual en el EPUB."""
-    import editor
+    from lnc.editor import editor
     src = sigil_epub(TMP / "Sigil comillas base.epub")
     quoted = TMP / "Sigil comillas.epub"
     with zipfile.ZipFile(src) as zi, zipfile.ZipFile(quoted, "w") as zo:
@@ -17325,7 +17325,7 @@ def test_faithful_ribbon_list_frame_and_center_reach_the_epub():
     """EPUB de entrada: lista, recuadro o centrado puestos con la cinta en un párrafo que ya estaba se veían en el
     editor, pero el EPUB salía con el elemento de siempre (<p>): se perdían. Ahora la lista es una sola <ul> con sus
     <li> (conservan la clase del párrafo), y el recuadro y el centrado van en su style."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtGui import QTextCursor
     src = sigil_epub(TMP / "Sigil cinta.epub")
     root, window = visible_window()
@@ -17471,7 +17471,7 @@ def test_faithful_preview_leaves_out_the_book_index():
 def test_page_pixmap_dark_keeps_illustrations():
     """Modo oscuro de las vistas (ventana y panel del original del editor): papel y letra invertidos, la ilustración
     tal cual."""
-    import app
+    from lnc.ventana import app
     doc = pymupdf.open()
     page = doc.new_page(width=200, height=200)
     page.insert_text((20, 40), "Texto", fontsize=20)
@@ -17644,7 +17644,7 @@ def test_window_opens_epub_as_original():
     tipográfica ni páginas de la app, la lista con los nombres del índice, y generar sin tocar nada da el mismo libro."""
     import time
 
-    import app
+    from lnc.ventana import app
 
     src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
     root, window = visible_window()
@@ -17681,8 +17681,8 @@ def test_window_epub_ignores_review_from_the_old_reading():
     """Date A Live 14: la revisión guardada cuando un EPUB se leía como PDF ponía su estilo, su limpieza tipográfica y
     el autor «橘 公司(Koushi Tachibana)» sobre el libro fiel. Ahora se aparta (también si por casualidad tiene los mismos
     bloques) y solo pasan el glosario y los reemplazos; una revisión del libro fiel sí se recupera."""
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
 
     src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
     count = len(convert.analyze(src).blocks)
@@ -17755,7 +17755,7 @@ def test_analyze_external_epub_long_toc_and_inline_image():
 def test_epub_sources_and_output_name():
     """Un EPUB de entrada no se pisa: su salida lleva «(LNC)». En una carpeta, un EPUB que es la salida de
     otro archivo (mismo nombre que un PDF, «(LNC)» o .kepub.epub) no es una entrada."""
-    import app
+    from lnc.ventana import app
 
     folder = TMP / f"fuentes-{time_ns()}"
     folder.mkdir()
@@ -17782,7 +17782,7 @@ def test_window_start_screen_shows_only_what_needs_no_book():
     """Sin libro abierto: ni las opciones del EPUB, ni Generar, Calidad, Buscar, «Ningún archivo» o el botón
     Recientes; las herramientas del libro, en gris. Con el libro, todo vuelve. Los recientes son tarjetas con PDF o
     EPUB, estado, portada guardada al abrir y «Quitar de recientes»."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     hidden = [w.isVisible() for w in (window.bottom, window.options_row, window.gen_btn, window.quality_btn,
@@ -17843,7 +17843,7 @@ def test_window_empty_screen_and_dropped_pdf():
     from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
     from PySide6.QtGui import QDropEvent
 
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     from PySide6.QtWidgets import QLabel
@@ -17882,8 +17882,8 @@ def test_window_generates_pdf_from_menu():
     EPUBCheck, y no deja pisar el PDF original."""
     import time
 
-    import app
-    import texteditor
+    from lnc.ventana import app
+    from lnc.editor import texteditor
     from PySide6.QtWidgets import QPushButton
 
     root, window = visible_window()
@@ -17993,7 +17993,7 @@ def test_window_result_dialog_shows_accessibility_warnings():
 
 def test_window_result_dialog_phone_and_calibre():
     """«Enviar al móvil» siempre; «Añadir a Calibre» solo si Calibre está instalado, y lo abre con el EPUB."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QPushButton, QToolButton
 
     out = TMP / "calibre.epub"
@@ -18025,7 +18025,7 @@ def test_window_result_dialog_phone_and_calibre():
 def test_window_result_dialog_mentions_quality():
     """«Revisado: sin problemas» se leía como «el libro está bien» con 12 avisos de calidad: el encabezado dice solo
     que el EPUB es válido, y bajo él van los avisos del informe (el texto de la barra) y «Ver informe»."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QLabel, QPushButton
 
     B = convert.Block
@@ -18089,7 +18089,7 @@ def test_window_profile_syncs_preview_device_on_reopen():
 def test_volume_status_in_progress_and_not_started():
     """«Revisado» es solo el ✓ de un capítulo: un tomo con revisión guardada pero sin EPUB está «En curso», y
     sin revisión «Sin empezar»."""
-    import app
+    from lnc.ventana import app
 
     pdf = TMP / "estado-tomo.pdf"
     pdf.write_bytes(make_novel().read_bytes())
@@ -18120,7 +18120,7 @@ def test_window_quality_no_fix_label_is_visible_and_controls_explain():
     """Un aviso sin arreglo automático enseña «Sin arreglo automático…» fuera del área con scroll, legible, y deja
     «Arreglar» y «Arreglar todos» a la vista pero desactivados y con su ayuda; «Arreglar» no queda como un botón
     principal gris."""
-    import theme
+    from lnc.qt import theme
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Texto de prueba. " * 250)]  # párrafo muy largo: sin arreglo
@@ -18160,8 +18160,8 @@ def test_window_guide_names_serious_warnings_and_colors_follow_theme():
     la lista cambian con el tema: en oscuro, sin grises de fondo claro."""
     from types import SimpleNamespace
 
-    import app
-    import theme
+    from lnc.ventana import app
+    from lnc.qt import theme
 
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Texto con letras rotas � aquí."), B("heading", 2, "Lado B"),
@@ -18174,7 +18174,7 @@ def test_window_guide_names_serious_warnings_and_colors_follow_theme():
     window.apply_theme()
     dark = window.tree.rows["2"].foreground(0).color().name()
     window.close()
-    theme.apply(__import__("qtk").app(), "Claro")
+    theme.apply(sys.modules["lnc.qt.qtk"].app(), "Claro")
     one = app._quality_summary([SimpleNamespace(level="Grave")])
     two = app._quality_summary([SimpleNamespace(level="Grave")] * 2 + [SimpleNamespace(level="Menor")])
     assert guide.startswith("▲ 1 aviso grave: revísalo antes de generar"), guide
@@ -18183,14 +18183,14 @@ def test_window_guide_names_serious_warnings_and_colors_follow_theme():
 
 
 def test_qtk_dialog_filters():
-    import qtk
+    from lnc.qt import qtk
 
     assert qtk.filters([("PDF", "*.pdf"), ("Imagen", "*.jpg *.png")]) == "PDF (*.pdf);;Imagen (*.jpg *.png)"
 
 
 def versioned_window():
     """Ventana con la novela de prueba abierta y sin versiones de otras pruebas."""
-    import versions
+    from lnc.ventana import versions
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -18206,8 +18206,8 @@ def book_text(window):
 def test_window_versions_compare_and_restore():
     """Como commits de git: se guarda el estado, se compara con lo de ahora (dato, fila y palabras del texto) y
     se restaura sin perder nada: lo de antes de restaurar queda como versión, y se puede volver a ello."""
-    import app
-    import versions
+    from lnc.ventana import app
+    from lnc.ventana import versions
 
     root, window = versioned_window()
     item = first_title(window)
@@ -18246,7 +18246,7 @@ def test_window_versions_compare_and_restore():
 def test_window_version_after_each_new_epub():
     """Generar el EPUB deja una versión automática (la publicada); generar otra vez sin cambios no la repite. Cada
     una se añade al zip sin reescribir las anteriores."""
-    import versions
+    from lnc.ventana import versions
 
     root, window = versioned_window()
     rewrite, versions.write = versions.write, None  # añadir una no debe rehacer el zip entero
@@ -18269,7 +18269,7 @@ def test_window_versions_empty_delete_looks_disabled():
     más que :disabled y parecía activo."""
     from PySide6.QtWidgets import QApplication
 
-    import theme
+    from lnc.qt import theme
 
     root, window = versioned_window()
     window.versions()
@@ -18284,9 +18284,9 @@ def test_window_versions_empty_delete_looks_disabled():
 
 
 def test_window_versions_dialog_saves_renames_and_deletes():
-    import app
-    import qtk
-    import versions
+    from lnc.ventana import app
+    from lnc.qt import qtk
+    from lnc.ventana import versions
 
     root, window = versioned_window()
     window.versions()
@@ -18323,7 +18323,7 @@ def test_window_versions_dialog_saves_renames_and_deletes():
 
 def test_damaged_versions_file_is_set_aside():
     """Un zip de versiones roto no se pisa: se aparta en .bak y se empieza otro."""
-    import versions
+    from lnc.ventana import versions
 
     root, window = versioned_window()
     path = versions.path(window.pdf)
@@ -18341,7 +18341,7 @@ def test_damaged_versions_file_is_set_aside():
 
 def test_appending_a_version_never_breaks_the_saved_ones():
     """Añadir una versión escribe sobre una copia: si se corta a medias, el zip de antes sigue entero."""
-    import versions
+    from lnc.ventana import versions
 
     pdf = TMP / "versiones-cortadas.pdf"
     pdf.write_bytes(b"%PDF")
@@ -18365,8 +18365,8 @@ def test_appending_a_version_never_breaks_the_saved_ones():
 
 def test_version_of_another_analysis_is_not_restored():
     """Una versión con otros bloques (otro PDF u otra forma de leerlo) se compara, pero no se aplica."""
-    import app
-    import versions
+    from lnc.ventana import app
+    from lnc.ventana import versions
 
     root, window = versioned_window()
     window.add_version("Vieja")
@@ -18422,7 +18422,7 @@ class FakeAI:
 
 def test_translate_units_and_section():
     """Se traducen títulos y párrafos con letras, con su prefijo aparte; ilustraciones y separadores quedan igual."""
-    import translate
+    from lnc.motor import translate
 
     book = small_book()
     units = translate.units(book, 0, len(book.blocks))
@@ -18443,7 +18443,7 @@ def test_translate_hides_inline_icons():
     """Un icono sin reconocer (convert.ICON) no va a la traducción como su PNG en base64: miles de letras que se
     pagan y que la IA puede romper. Va como «⟦1⟧», que la IA deja en su sitio, y al aplicar vuelve el icono; si el
     motor quitó la marca, el icono queda al final del párrafo en vez de perderse."""
-    import translate
+    from lnc.motor import translate
 
     tag = '<img class="icono" src="data:image/png;base64,iVBORw0KGgo=" alt=""/>'
     other = tag.replace("iVBORw0KGgo=", "QUJD")
@@ -18466,7 +18466,7 @@ def test_translate_hides_inline_icons():
 def test_translate_ai_batches_split_and_marks():
     """La IA recibe lotes numerados con contexto y glosario; si devuelve un párrafo de menos, el lote se parte en dos
     y no se pierde ni se corre ninguno. Las marcas estropeadas («< i>», «[Note: ») se arreglan."""
-    import translate
+    from lnc.motor import translate
 
     fake = FakeAI(short=True)
     original = translate._post
@@ -18504,7 +18504,7 @@ def test_translate_google_deepl_and_errors():
     import io
     import urllib.error
     import urllib.parse
-    import translate
+    from lnc.motor import translate
 
     saved = translate._form, translate._post, translate._sleep
     gets, posts, sleeps = [], [], []
@@ -18551,7 +18551,7 @@ def test_translate_gcloud_models_and_hints():
     respuesta: el aviso dice qué hacer. Un modelo que ya no existe se nombra, y «Buscar modelos» trae los de hoy."""
     import io
     import urllib.error
-    import translate
+    from lnc.motor import translate
 
     saved = translate._get, translate._post, translate._sleep, translate._form
     posts, gets = [], []
@@ -18604,7 +18604,7 @@ def test_translate_gcloud_models_and_hints():
 
 def test_translate_batches_and_dpapi():
     """Lotes por número de párrafos y letras; la clave API cifrada no se lee en claro y vuelve igual."""
-    import translate
+    from lnc.motor import translate
 
     assert translate.batches(["a"] * 30, "google") == [list(range(25)), list(range(25, 30))]
     assert translate.batches(["x" * 5000, "y" * 5000, "z"], "openai") == [[0], [1, 2]]
@@ -18621,7 +18621,7 @@ def test_translate_batches_and_dpapi():
 
 def test_registro_crash_details_redacts_secrets():
     """crash_details nunca vuelca claves API ni cabeceras de autorización en registro.log/errores.log."""
-    import registro
+    from lnc.util import registro
 
     def boom():
         api_key = "sk-proj-supersecreta123456"
@@ -18660,7 +18660,7 @@ def test_translate_doubts_and_second_pass():
     """Una traducción dudosa (sin ¿, con comillas en vez de raya, sin traducir, cortada, sin el término del glosario,
     sin las cursivas) se nota; la IA la repasa una vez con el motivo y solo se cambia si queda mejor."""
     import json
-    import translate
+    from lnc.motor import translate
 
     doubts = translate.doubts
     assert doubts("Where are you going?", "—¿Adónde vas?", "es") == []
@@ -18717,7 +18717,7 @@ def test_translate_doubts_and_second_pass():
 def test_translate_inconsistent_terms():
     """Un término del original traducido de dos formas sale con cada forma y sus párrafos; un nombre que no se
     traduce, un plural o una mayúscula distinta y un término dentro de otro más largo no son incoherencias."""
-    import translate
+    from lnc.motor import translate
 
     pairs = [(f"a{n}", f"Then the Witch Cult attacked village {n}.", f"Entonces el Culto de la Bruja atacó la aldea {n}.")
              for n in range(8)]
@@ -18744,7 +18744,7 @@ def test_translate_inconsistent_terms():
 def test_translate_quality_of_translations():
     """Los avisos de texto del informe de calidad, sobre las traducciones: un signo sin pareja o inglés sin traducir
     salen con la clave de su párrafo; los de estructura (número suelto, línea repetida, párrafo partido) no."""
-    import translate
+    from lnc.motor import translate
 
     pairs = [("a", "—¿Adónde vas?"), ("b", "Abrió la puerta (y no la cerró."), ("c", "1234"),
              ("d", "empieza en minúscula."), ("e", "He walked to the door and then he was gone with the wind."),
@@ -18761,7 +18761,7 @@ def test_translate_review():
     una corrección distinta de lo que hay; la corrección conserva las marcas. Una respuesta rota parte el lote, y
     con un solo párrafo se da por no revisado. Un motor que no es IA no revisa."""
     import json
-    import translate
+    from lnc.motor import translate
 
     calls, replies = [], []
 
@@ -18813,7 +18813,7 @@ def test_translate_style_chapter_and_rejected_params():
     quepa en el lote. Una API que rechaza «temperature» o «response_format» se usa sin ellos y no se le repiten."""
     import io
     import urllib.error
-    import translate
+    from lnc.motor import translate
 
     style = {"variant": "es-419", "honorifics": False, "notes": "Emilia: chica, formal",
              "examples": [("Good morning.", "—Buenos días.")]}
@@ -18868,7 +18868,7 @@ def test_translate_google_lines_retry_after_and_propose():
     import io
     import json
     import urllib.error
-    import translate
+    from lnc.motor import translate
 
     saved = translate._form, translate._post, translate._sleep
     asked, sleeps = [], []
@@ -18929,10 +18929,10 @@ def test_window_translate_apply_and_undo():
     """«Traducir…»: la IA traduce el libro entero, un párrafo se corrige a mano, «Aplicar al libro» cambia el texto
     con una versión de antes, los títulos siguen con su tipo y el idioma pasa al destino; Ctrl+Z lo deshace. La
     clave queda cifrada en las preferencias y lo traducido, guardado para la próxima vez."""
-    import app
-    import translation
-    import translate
-    import versions
+    from lnc.ventana import app
+    from lnc.ventana import translation
+    from lnc.motor import translate
+    from lnc.ventana import versions
 
     root, window = versioned_window()
     translation.path(window.pdf).unlink(missing_ok=True)
@@ -18989,9 +18989,9 @@ def test_window_glossary_proposal_updates_known_characters():
     en el tooltip; una igual a la que hay no cuenta; nada se guarda sin «Aceptar»."""
     import json
     import time
-    import app
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     root, window = versioned_window()
     translation.path(window.pdf).unlink(missing_ok=True)
@@ -19038,9 +19038,9 @@ def test_window_translate_chapters_style_and_doubts():
     import threading
     from PySide6.QtWidgets import QPushButton
     import time
-    import app
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     root, window = versioned_window()
     translation.path(window.pdf).unlink(missing_ok=True)
@@ -19158,9 +19158,9 @@ def test_window_translate_chapters_style_and_doubts():
 def test_window_translate_coherence():
     """«Coherencia…»: un término traducido de dos formas sale con ellas; al elegir una entra en el glosario de la
     serie y la lista deja a la vista, elegidos, los párrafos con la otra. Sin nada incoherente, lo dice."""
-    import app
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     root, window = versioned_window()
     translation.path(window.pdf).unlink(missing_ok=True)
@@ -19210,10 +19210,10 @@ def test_window_translate_spanish_warnings():
     el diccionario: la tarjeta dice cuántos, el filtro «Con avisos» las junta y al elegirla se leen. Una palabra
     añadida al diccionario de la serie deja de avisar. Con otro destino no hay avisos."""
     import time
-    import app
-    import editor
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.editor import editor
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     root, window = versioned_window()
     translation.path(window.pdf).unlink(missing_ok=True)
@@ -19284,10 +19284,10 @@ def test_translation_memory_of_series():
     se lee ni se apunta nada. Un párrafo casi igual a uno de la memoria se reconoce; uno corto o distinto, no."""
     import os
     from time import time_ns
-    import app
-    import sidefiles
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.util import sidefiles
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     saved_settings = sidefiles.SETTINGS
     sidefiles.SETTINGS = TMP / f"ajustes-{time_ns()}.json"
@@ -19332,10 +19332,10 @@ def test_window_translate_series_memory():
     traducción (y se guarda con este tomo); corregido pasa a «A mano». Un párrafo pendiente parecido a uno de otro
     tomo lo dice, y «Usar esta» pone esa traducción para corregirla."""
     from time import time_ns
-    import app
-    import editor
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.editor import editor
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     root, window = versioned_window()
     translation.path(window.pdf).unlink(missing_ok=True)
@@ -19387,9 +19387,9 @@ def test_window_translate_accept_all_review_fixes():
     entero son cientos, una a una. «Aceptar todas» pregunta con cuántas son y pone todas las correcciones; con «No»,
     nada cambia."""
     import json
-    import app
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     root, window = versioned_window()
     translation.path(window.pdf).unlink(missing_ok=True)
@@ -19445,9 +19445,9 @@ def test_window_translate_review():
     import json
     import threading
     import time
-    import app
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     root, window = versioned_window()
     translation.path(window.pdf).unlink(missing_ok=True)
@@ -19554,9 +19554,9 @@ def test_window_translate_languages_per_paragraph():
     toma los que se ven y «Aplicar al libro» avisa antes de meter otro idioma. Lo guardado sin idiomas toma los del
     archivo."""
     import json
-    import app
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     root, window = versioned_window()
     path = translation.path(window.pdf)
@@ -19626,9 +19626,9 @@ def test_window_translate_close_mid_batch():
     import threading
     import time
     import shiboken6
-    import app
-    import translation
-    import translate
+    from lnc.ventana import app
+    from lnc.ventana import translation
+    from lnc.motor import translate
 
     root, window = versioned_window()
     translation.path(window.pdf).unlink(missing_ok=True)
@@ -19676,9 +19676,9 @@ def test_window_translate_models_and_book_language():
     modelo; Traducir, abierto, muestra el motor elegido. Un libro en inglés: el informe no da erratas del español,
     «Ortografía…» lo dice y el editor no revisa la ortografía."""
     import time
-    import app
-    import editor as editor_mod
-    import translate
+    from lnc.ventana import app
+    from lnc.editor import editor as editor_mod
+    from lnc.motor import translate
 
     root, window = versioned_window()
     original = translate._get
@@ -19735,7 +19735,7 @@ def test_window_translate_models_and_book_language():
 
 def no_modal_dialogs():
     """Sin pantalla, un aviso modal bloquearía la prueba: los que ninguna prueba espera se apuntan y responden «No»."""
-    import qtk
+    from lnc.qt import qtk
 
     def show(icon, title, message, buttons, parent):
         test = next((f.name for f in reversed(traceback.extract_stack()) if f.name.startswith("test_")), "?")
@@ -19748,7 +19748,7 @@ def test_style_guide_tokens_icons_and_no_loose_colors():
     """docs/ui-style-guide.md: los tokens existen, ningún icono es un emoji (Windows 10 y 11 lo dibujan distinto y
     no sigue el tema) y los colores salen de theme.py. Se mira el código fuente: sin pantalla no hay fuentes."""
     import re
-    import theme
+    from lnc.qt import theme
 
     assert set(theme.SPACE) == {"tight", "gap", "pad", "section"} and set(theme.FONT) == {"body", "title", "big"}
     assert set(theme.DIALOG) == {"s", "m", "l"} and all(w > 0 and h > 0 for w, h in theme.DIALOG.values())
@@ -19756,8 +19756,9 @@ def test_style_guide_tokens_icons_and_no_loose_colors():
     # Excepción: U+1F5CE (documento) sale monocromo, comprobado dibujándolo con la fuente de Windows
     emoji = re.compile("[🀀-🗍🗏-🫿⚠⏮⏭⚙⛓❗⚓]")
     assert not [k for k, v in theme.ICONS.items() if emoji.search(v)], theme.ICONS
-    allowed = {"app.py": {"#1f6fd1", "#7e57c2", "#f08c00"}, "qtk.py": {"#f08c00"}, "options.py": set(),
-               "editor.py": {"#2a62c8", "#888888", "#2e9d4a"}, "report.py": set()}  # marcas que no cambian con el tema
+    allowed = {"lnc/ventana/app.py": {"#1f6fd1", "#7e57c2", "#f08c00"}, "lnc/qt/qtk.py": {"#f08c00"},
+               "lnc/ventana/options.py": set(), "lnc/editor/editor.py": {"#2a62c8", "#888888", "#2e9d4a"},
+               "lnc/ventana/report.py": set()}  # marcas que no cambian con el tema
     for name, colors in allowed.items():
         text = (Path(__file__).parent / name).read_text(encoding="utf-8")
         assert not emoji.findall(text), (name, emoji.findall(text))
@@ -19823,7 +19824,7 @@ def test_grammar_check_maps_matches_to_their_paragraph():
     """Los párrafos van juntos en una petición; cada fallo vuelve a su párrafo en sus letras, también tras un emoji
     (Java cuenta en UTF-16); el que cruza dos párrafos se descarta; las reglas apagadas y la clave van en el POST;
     un 429 se reintenta."""
-    import grammar
+    from lnc.motor import grammar
 
     texts = ["Hola 😀 ellos fue.", "Me dijo que habia que irse."]
     joined = "\n\n".join(texts)
@@ -19853,7 +19854,7 @@ def test_grammar_check_maps_matches_to_their_paragraph():
 
 
 def test_grammar_check_refused_key_says_so():
-    import grammar
+    from lnc.motor import grammar
 
     base, _, server = _fake_lt(lambda fields: (401, {}, {}))
     try:
@@ -19869,7 +19870,7 @@ def test_grammar_check_refused_key_says_so():
 def test_grammar_issues_fix_only_when_safe():
     """El arreglo cambia solo el fragmento si está una vez y sin etiquetas dentro; si no, el aviso es a mano. Las
     sugerencias de puntuación son «Estilo y puntuación» (Menor). Un párrafo editado ya no tiene sus avisos."""
-    import grammar
+    from lnc.motor import grammar
 
     blocks = [convert.Block("p", 3, "Ellos fue a la casa."), convert.Block("p", 4, "el señor y el <i>niño</i> el"),
               convert.Block("p", 5, "Es <i>tu</i> casa hoy."),convert.Block("p", 6, "Lo siento pero no.")]
@@ -19895,7 +19896,7 @@ def test_grammar_issues_fix_only_when_safe():
 def test_grammar_review_saves_each_batch_and_resumes():
     """review manda solo lo que la caché no tiene y la guarda lote a lote: si el segundo lote falla, el primero ya
     está guardado y no se vuelve a mandar. Una caché de otras reglas u otro idioma no vale."""
-    import grammar
+    from lnc.motor import grammar
 
     texts = ["a" * 30, "b" * 30, "c" * 30]
     fail = [False]
@@ -19933,7 +19934,7 @@ def test_grammar_server_start_problems_stop_waiting():
     """Con un Java viejo, el servidor muere al arrancar: se dice que hace falta Java 17 sin esperar el minuto."""
     import time
 
-    import grammar
+    from lnc.motor import grammar
 
     log = TMP / "languagetool.log"
     log.write_text("Exception in thread \"main\" java.lang.UnsupportedClassVersionError: org/languagetool/server",
@@ -19968,7 +19969,7 @@ def test_grammar_download_is_checked_and_replaced_whole():
     import hashlib
     import io
 
-    import grammar
+    from lnc.motor import grammar
 
     inside = f"LanguageTool-{grammar.LT_VERSION}/"
     data = io.BytesIO()
@@ -20004,7 +20005,7 @@ def test_window_grammar_check_fills_the_report():
     """«Revisar gramática» con un servidor propio: los avisos entran en el informe con su arreglo, y el párrafo
     arreglado los pierde. Sin Java, el motor local lo dice y no ejecuta nada; sin párrafos nuevos, no manda nada;
     lo que sigue en inglés no se manda."""
-    import app
+    from lnc.ventana import app
 
     base, posts, server = _fake_lt(lambda fields: (200, {}, {"matches": [
         _lt_match(fields["text"], "fue", "fueron")] if "fue" in fields["text"] else []}))
@@ -20069,7 +20070,7 @@ def _picture(width, height, gray=False):
 def test_upscale_reaches_the_target_and_keeps_gray():
     """Se agranda lo justo (x2, x3 o x4) para llegar al tamaño del perfil y se reduce a él; la gris sigue gris; la que
     ya llega se salta. Sin Vulkan, el mensaje lo dice."""
-    import upscale
+    from lnc.motor import upscale
 
     calls = []
     saved = upscale.subprocess.run
@@ -20100,7 +20101,7 @@ def test_upscale_download_keeps_only_what_is_used():
     import hashlib
     import io
 
-    import upscale
+    from lnc.motor import upscale
 
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
@@ -20133,10 +20134,10 @@ def test_window_improve_small_illustrations():
     """«Mejorar las pequeñas…» en «Ilustraciones…»: sin Real-ESRGAN pregunta antes de descargar; con él, mejora solo
     las que no llegan al tamaño del perfil, enseña el antes y el después y lo aceptado se deshace con un Ctrl+Z. La
     nueva queda guardada en la carpeta de ilustraciones (la revisión apunta ahí)."""
-    import app
-    import sidefiles
-    import illustrations
-    import upscale
+    from lnc.ventana import app
+    from lnc.util import sidefiles
+    from lnc.ventana import illustrations
+    from lnc.motor import upscale
 
     small, big = _picture(300, 400), _picture(1600, 1200)
     root, window = visible_window()
@@ -20184,7 +20185,7 @@ def test_window_improve_small_illustrations():
 
 def test_updater_versions_and_releases():
     """Comparación de versiones, selección de release, URLs confiables, SHA256SUMS y frecuencia diaria."""
-    import updater
+    from lnc.util import updater
     assert updater.is_newer("v0.5.0", "0.4.0")
     assert updater.is_newer("0.5.0", "0.5.0-beta.1")
     assert not updater.is_newer("0.4.0", "0.4.0")
@@ -20241,7 +20242,7 @@ def test_updater_versions_and_releases():
 
 def test_updater_notes_in_spanish():
     """Las notas automáticas de GitHub salían en inglés en el aviso de actualización («What's Changed», «by @x in»)."""
-    import updater
+    from lnc.util import updater
     body = ("## What's Changed\n* fix: la app ya no se cae al azar by @alguien in "
             "https://github.com/a/b/pull/32\n* feat(editor): editor de CSS by @alguien in https://github.com/a/b/pull/33\n\n"
             "## New Contributors\n* @otra made their first contribution in https://github.com/a/b/pull/30\n\n"
@@ -20259,7 +20260,7 @@ def test_updater_download_verifies_sha256():
     """download_setup valida SHA-256 contra SHA256SUMS.txt y rechaza un binario manipulado."""
     import hashlib
     import io
-    import updater
+    from lnc.util import updater
 
     payload = b"MZ-instalador-de-prueba" * 64
     good_sha = hashlib.sha256(payload).hexdigest()
@@ -20323,8 +20324,8 @@ def test_updater_download_verifies_sha256():
 
 def test_window_update_dialog_and_menu():
     """Herramientas tiene «Buscar actualizaciones…», el diálogo respeta modo instalado/portable y guarda «Omitir»."""
-    import app
-    import updater
+    from lnc.ventana import app
+    from lnc.util import updater
     from PySide6.QtWidgets import QToolButton
 
     settings = TMP / f"ajustes-upd-{time_ns()}.json"
@@ -20359,7 +20360,7 @@ def test_window_update_dialog_and_menu():
 def test_window_recent_long_title_keeps_format_badge_inside():
     """En Recientes, un título muy largo se recorta con «…» para que PDF/EPUB nunca cruce el borde ni saque scroll
     horizontal."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import Qt
 
     root, window = visible_window()
@@ -20384,7 +20385,7 @@ def test_window_recent_long_title_keeps_format_badge_inside():
 def test_window_top_bar_buttons_same_height_and_strip_no_flicker():
     """Los botones de la barra superior (Abrir, Convertir, Recientes, Herramientas) tienen exactamente el mismo alto;
     la tira de miniaturas solo marca/desplaza una vez su página actual y no parpadea al añadir tandas siguientes."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     try:
@@ -20428,8 +20429,8 @@ def test_editor_visual_table_create_edit_templates_and_delete():
     filas/columnas/orden y plantillas en un solo deshacer, ofrece «Editar tabla…» en el clic derecho y llega al EPUB."""
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QTextCursor
-    import app
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import editor
 
     # celdas vacías conservadas en table_row
     row_html = convert.table_row("Atributo |  | 10")
@@ -20503,7 +20504,7 @@ def test_code_view_live_html_validation_and_format():
     """En «Código HTML»: la barra inferior valida en vivo cabecera y cuerpo, marca las líneas con error en el editor,
     salta al fallo al pulsar el aviso y «Formatear» normaliza comillas y sangría."""
     from PySide6.QtGui import QTextCursor
-    import editor
+    from lnc.editor import editor
 
     # Validación pura de HTML y XML
     errs = editor.validate_html(["<p>Bien.</p>", "<p><i>Sin cerrar</p>", "<p>Otro <span"], 0, 3)
@@ -20547,8 +20548,8 @@ def test_code_view_live_html_validation_and_format():
 def test_css_editor_highlight_validation_format_and_epub_override():
     """CSS en el explorador: CssEdit colorea, autocompleta, valida en vivo, formatea, guarda en book.css_overrides
     (persistido en revisión), actualiza el autocompletado de clases en Código HTML y llega al EPUB generado."""
-    import app
-    import editor
+    from lnc.ventana import app
+    from lnc.editor import editor
 
     # Validación, formateo y autocompletado CSS
     assert editor.validate_css("body {\n  margin: 0 4%;\n  line-height: 1.5;\n}\n") == []
@@ -20605,7 +20606,7 @@ def test_css_editor_keeps_own_css_of_a_pdf_book_in_a_new_editor():
     """Libro de PDF: el «original» del CSS salía del EPUB de vista previa, que ya lleva el CSS propio. En otra
     apertura del editor, Guardar sin cambios lo tomaba por el original y lo quitaba, y «Restablecer» no volvía al
     de la app. El original es el que escribe la app, sin el CSS propio."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -20638,7 +20639,7 @@ def test_css_editor_own_css_of_a_pdf_book_goes_after_the_app_css():
     """Libro de PDF: el CSS propio sustituía style.css entero y Estilo o Letra dejaban de cambiar el EPUB. Ahora el
     editor muestra el de la app de solo lectura y edita solo lo propio, que va detrás: gana sobre el de la app y
     las opciones siguen cambiándolo."""
-    import app
+    from lnc.ventana import app
 
     root, window = visible_window()
     window.pdf = make_novel()
@@ -20675,10 +20676,10 @@ def test_window_ux_ui_polish_and_live_theme_recolor():
     """Pulido UX/UI: «Celular» migra a «Móvil», «Restablecer» en Traducción restaura motor e idiomas conservando claves,
     cambiar de tema actualiza en vivo los diálogos abiertos y la hoja del editor, «Código HTML» usa fuente monoespaciada,
     y los buscadores distinguen «Reemplazar todo» de «Ver todos»."""
-    import app
-    import editor as edmod
-    import theme
-    import translate
+    from lnc.ventana import app
+    from lnc.editor import editor as edmod
+    from lnc.qt import theme
+    from lnc.motor import translate
     from PySide6.QtGui import QFontInfo
     from PySide6.QtWidgets import QPushButton
 
@@ -20807,7 +20808,7 @@ def test_window_glyph_buttons_have_accessible_names():
 def test_window_shortcuts_arrows_avoid_emoji_presentation():
     """V1: en «Atajos de teclado», las flechas ↑ ↓ usan Segoe UI Symbol (monocromas en el color del texto), no el
     respaldo a emoji de Windows."""
-    import theme
+    from lnc.qt import theme
     from PySide6.QtWidgets import QLabel
 
     root, window = visible_window()
@@ -20829,7 +20830,7 @@ def test_window_shortcuts_arrows_avoid_emoji_presentation():
 def test_window_strip_tooltips_explain_page_and_marks():
     """V5: cada miniatura de qtk.Strip lleva ayuda emergente con su número de página y explica el borde azul de inicio
     de capítulo y el naranja de la página visible ahora."""
-    import app
+    from lnc.ventana import app
     import pymupdf
 
     root, window = visible_window()
@@ -20900,7 +20901,7 @@ def test_window_quality_report_bars_and_strip_have_level_tooltips():
 
 def test_window_terminology_is_consistent():
     """Títulos de ventana sin cifras duplicadas y etiquetas coherentes en el panel de datos sin recortar a 1366×700."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QLabel
 
     pdf = TMP / "Terminologia - Volumen 1.pdf"
@@ -20951,8 +20952,8 @@ def test_window_terminology_is_consistent():
 def test_window_options_label_column_is_aligned():
     """V3: todas las páginas de Opciones comparten un ancho de etiqueta común para que el primer control de cada fila
     con etiqueta a la izquierda empiece en la misma coordenada x (tolerancia 2 px) y el formulario no salte."""
-    import options
-    import translate
+    from lnc.ventana import options
+    from lnc.motor import translate
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
@@ -21011,7 +21012,7 @@ def test_window_options_label_column_is_aligned():
 def test_window_result_dialog_elides_folder_and_groups_more_menu():
     """V8: en «EPUB listo», la etiqueta muestra el nombre arriba y la carpeta recortada por el medio al ancho del
     diálogo con la ruta completa en el toolTip, y «Añadir a Calibre» / «Validar con EPUBCheck» van en «Más»."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QLabel, QPushButton, QToolButton
 
     deep = (TMP / "carpeta_de_novelas_ligeras_traducidas" / "temporada_primera_edicion_revisada"
@@ -21056,7 +21057,7 @@ def test_window_result_dialog_elides_folder_and_groups_more_menu():
 def test_window_series_panel_selects_open_book_and_enables_open():
     """V10: al abrir el panel de serie queda seleccionada la fila del tomo abierto (o la primera sin libro abierto),
     «Abrir» está activo y la cabecera cabe en una sola línea."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QPushButton
 
     folder = TMP / f"serie-v10-{time_ns()}"
@@ -21102,7 +21103,7 @@ def test_window_series_panel_selects_open_book_and_enables_open():
 def test_window_close_button_is_secondary_when_other_actions_exist():
     """Regla «Cerrar»: «Cerrar» es primary solo cuando es la única acción del diálogo («Atajos de teclado», visor de
     solo lectura); cuando hay acciones propias («Ilustraciones», ilustración en el explorador del editor) es secundario."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtWidgets import QPushButton
 
     B = convert.Block
@@ -21143,9 +21144,9 @@ def test_window_close_button_is_secondary_when_other_actions_exist():
 def test_editor_heading_looks_like_title_not_link():
     """I5: el título del capítulo en la hoja va en la tinta del tema y seminegrita, sin subrayado ni azul de acento,
     conservando la onda de ortografía y sin alterar lo que devuelve dump()."""
-    import app
-    import editor
-    import theme
+    from lnc.ventana import app
+    from lnc.editor import editor
+    from lnc.qt import theme
     from PySide6.QtGui import QTextCharFormat
 
     B = convert.Block
@@ -21184,7 +21185,7 @@ def test_editor_heading_looks_like_title_not_link():
 def test_editor_original_panel_follows_dark_var():
     """V2: el panel «Original» del editor sigue App.dark_var; con dark_var activo el margen es oscuro (luminancia < 0,3)
     y con dark_var apagado queda claro aunque el tema de la ventana sea oscuro."""
-    import app
+    from lnc.ventana import app
 
     def margin_luminance(image):
         c = image.pixelColor(image.width() // 2, 8)
@@ -21222,7 +21223,7 @@ def test_editor_original_panel_follows_dark_var():
 
 def test_empty_page_or_separator_lines_and_doc_icon():
     """V9: la pantalla vacía enmarca la «o» entre dos líneas horizontales (sep) y usa theme.ICONS['doc']."""
-    import theme
+    from lnc.qt import theme
     from PySide6.QtWidgets import QFrame, QLabel
 
     root, window = visible_window()
@@ -21246,8 +21247,8 @@ def test_empty_page_or_separator_lines_and_doc_icon():
 def test_find_results_highlight_term_and_keep_text():
     """Menor 1: los resultados de búsqueda resaltan el término con el delegado en los dos temas sin perder el texto ni
     el recorte con «…» a la derecha."""
-    import app
-    import theme
+    from lnc.ventana import app
+    from lnc.qt import theme
     from PySide6.QtCore import QRect
     from PySide6.QtGui import QFontMetrics, QImage, QPainter
     from PySide6.QtWidgets import QStyleOptionViewItem
@@ -21336,7 +21337,7 @@ def test_window_quality_opens_fast_and_drains_large_report():
 def test_window_chapter_list_tooltip_shows_full_title_or_shortcuts():
     """V4: al pedir ayuda emergente sobre una celda recortada en la lista de capítulos muestra el título entero;
     sobre una que cabe conserva la ayuda habitual de atajos (SHORTCUTS)."""
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import QEvent, QPoint
     from PySide6.QtGui import QHelpEvent
     from PySide6.QtWidgets import QApplication, QToolTip
@@ -21402,9 +21403,9 @@ def test_window_series_panel_header_single_line_and_vcentered():
 def test_window_goto_chapter_filters_jumps_and_lists_shortcut():
     """A4(a): Ctrl+G «Ir al capítulo…» filtra los títulos de la lista, selecciona con Intro o doble clic, está en
     Herramientas (solo con libro) y sale en «Atajos de teclado» y en SHORTCUTS."""
-    import app
+    from lnc.ventana import app
     import shiboken6
-    import theme
+    from lnc.qt import theme
     from PySide6.QtWidgets import QLabel
 
     B = convert.Block
@@ -21541,7 +21542,7 @@ def test_window_images_dialog_groups_improve_in_bottom_menu():
 def test_window_translate_arrows_tooltips_and_language_label():
     """Menor 4: en «Traducir», las flechas bajo el original tienen ayuda emergente («Párrafo anterior» / «Párrafo
     siguiente») y el desplegable de idiomas lleva delante la etiqueta «Idioma:»."""
-    import qtk
+    from lnc.qt import qtk
     from PySide6.QtWidgets import QLabel
 
     root, window = versioned_window()
@@ -21567,9 +21568,9 @@ def test_window_translate_arrows_tooltips_and_language_label():
 def test_window_anilist_results_show_two_lines_with_muted_subtitle():
     """Menor 6: «Resultados de AniList» muestra cada serie en dos líneas (título principal arriba y año · título en
     inglés debajo más pequeño y en color muted), manteniendo selección y doble clic."""
-    import app
+    from lnc.ventana import app
     import shiboken6
-    import theme
+    from lnc.qt import theme
     from PySide6.QtCore import QRect
     from PySide6.QtGui import QImage, QPainter
     from PySide6.QtWidgets import QStyleOptionViewItem
@@ -21619,8 +21620,8 @@ def test_window_anilist_results_show_two_lines_with_muted_subtitle():
 
 def test_window_recent_card_without_cover_uses_doc_icon_token():
     """Literal 🗎: la miniatura de «Recientes» sin portada usa theme.ICONS['doc'] y no queda el literal suelto en app.py."""
-    import app
-    import theme
+    from lnc.ventana import app
+    from lnc.qt import theme
     from PySide6.QtWidgets import QLabel
 
     missing_thumb = TMP / f"sin-portada-{time_ns()}.pdf"
@@ -21632,7 +21633,7 @@ def test_window_recent_card_without_cover_uses_doc_icon_token():
         icons = [lbl.text() for lbl in card.findChildren(QLabel) if lbl.text() == theme.ICONS["doc"]]
     finally:
         window.close()
-    src = (Path(__file__).parent / "app.py").read_text(encoding="utf-8")
+    src = Path(app.__file__).read_text(encoding="utf-8")
     assert icons == [theme.ICONS["doc"]], icons
     assert '"\U0001f5ce"' not in src and "'\U0001f5ce'" not in src
 
@@ -21714,7 +21715,7 @@ def test_text_editor_unified_zoom_controls_for_sheet_and_panel():
     """V7: la hoja y el panel derecho comparten el mismo control «− [QSlider] + N %», con sus ayudas, rangos, pasos y
     ajustes guardados, y mover cada deslizador cambia su zoom."""
     import re
-    import app
+    from lnc.ventana import app
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QLabel, QPushButton, QSlider
 
@@ -21964,7 +21965,8 @@ def test_faithful_epub_encoding_cp1252_latin1_and_utf16():
 def test_faithful_parse_redos_linear_time():
     """faithful.TOKEN no sufre de retroceso catastrófico cuando hay atributos repetidos sin cerrar:
     parsear 8000 repeticiones tarda menos de 0.5 s."""
-    import faithful, time
+    from lnc.motor import faithful
+    import time
     t0 = time.perf_counter()
     faithful.parse("<html><body>" + "<b x " * 8000)
     dt = time.perf_counter() - t0
@@ -21975,7 +21977,7 @@ def test_faithful_opf_namespace_prefix_and_single_quotes():
     """Un OPF con prefijos de namespace (<opf:package>, <opf:manifest>, <opf:item>, <opf:spine>,
     <opf:itemref>) y comillas simples se lee y parchea correctamente conservando el prefijo al
     añadir páginas (como contenido.xhtml)."""
-    import faithful
+    from lnc.motor import faithful
     cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
     o = ("<?xml version='1.0' encoding='utf-8'?>"
          "<opf:package xmlns:opf='http://www.idpf.org/2007/opf' xmlns:dc='http://purl.org/dc/elements/1.1/' version='2.0' unique-identifier='id'>"
@@ -22036,7 +22038,7 @@ def test_check_epub_validates_html_and_unmanifested_xhtml():
 def test_faithful_read_epub_missing_ncx_and_zip_errors():
     """read_epub tolera NCX ausente o roto ignorando la tabla sin fallar, y convierte fallos de zip
     (BadZipFile, cifrado) en BookError con mensaje en español."""
-    import faithful
+    from lnc.motor import faithful
     cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
     opf_ncx = ('<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">'
                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title><dc:identifier id="id">x</dc:identifier><dc:language>es</dc:language></metadata>'
@@ -22065,7 +22067,7 @@ def test_faithful_read_epub_missing_ncx_and_zip_errors():
 def test_faithful_epub_duplicate_zip_entries():
     """Un EPUB con entradas de zip duplicadas (mismo nombre dos veces) no revienta en write_faithful
     por colisión de CRC, y check_epub avisa de la entrada duplicada."""
-    import faithful
+    from lnc.motor import faithful
     cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
     opf = ('<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title><dc:identifier id="id">x</dc:identifier><dc:language>es</dc:language></metadata>'
@@ -22092,7 +22094,10 @@ def test_faithful_epub_duplicate_zip_entries():
 def test_image_decompression_bomb_protection():
     """Imágenes gigantes (bomba de descompresión 20000x20000) son manejadas sin reventar
     por DecompressionBombError y sin decodificar toda la imagen en memoria."""
-    import struct, zlib, time, faithful
+    import struct
+    import zlib
+    import time
+    from lnc.motor import faithful
     def make_bomb_png(w, h):
         ch = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
         co = zlib.compressobj(9)
@@ -22109,7 +22114,7 @@ def test_image_decompression_bomb_protection():
 def test_faithful_read_epub_zip_bomb_rejection():
     """read_epub rechaza con BookError en español si una entrada individual supera 300 MB
     o si la suma de entradas descomprimidas supera 1 GB."""
-    import faithful
+    from lnc.motor import faithful
     cont = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'
     opf = ('<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title><dc:identifier id="id">x</dc:identifier><dc:language>es</dc:language></metadata>'
@@ -22143,7 +22148,7 @@ def test_table_row_closes_tags_in_each_cell():
 def _wait_work(window, seconds=90):
     """Deja correr la ventana hasta que acabe el trabajo en curso (análisis, generar)."""
     import time
-    import qtk
+    from lnc.qt import qtk
     deadline = time.time() + seconds
     while window.done and time.time() < deadline:
         qtk.pump()
@@ -22155,7 +22160,7 @@ def test_editor_regex_replace_sees_lookarounds():
     """Reemplazar con «foo(?=bar)» o «(?<=foo)ba»: Buscar los hallaba, pero la expresión se probaba con lo elegido
     suelto, sin lo de alrededor, y no cambiaba nada."""
     from PySide6.QtWidgets import QApplication
-    import editor
+    from lnc.editor import editor
     QApplication.instance() or QApplication([])
     sheet = editor.Sheet()
     sheet.set_content([(1, "foobar foobaz")], {})
@@ -22170,7 +22175,7 @@ def test_window_editor_bad_replacement_group_is_told_not_raised():
     """Con Regex, «\\2» o «\\g<x>» sin ese grupo: al reemplazar, m.expand reventaba en «Algo falló». Ahora la barra lo
     dice en rojo y Reemplazar no hace nada. Y Buscar halla «Las leyendas» en un capítulo sin abrir aunque lleve
     «<i>» en medio (miraba su texto con etiquetas y lo saltaba)."""
-    import app
+    from lnc.ventana import app
     src = sigil_epub(TMP / "Sigil - Volumen 14 reemplazo.epub")
     root, window = visible_window()
     try:
@@ -22201,7 +22206,7 @@ def test_window_editor_bad_replacement_group_is_told_not_raised():
 def test_registro_hides_keys_by_value():
     """crash_details solo ocultaba variables con nombres de una lista: «key», «typed» o job["key"] salían en claro
     en errores.log, y una clave larga, cortada por reprlib, dejaba ver su final."""
-    import registro
+    from lnc.util import registro
     long_key = "sk-proj-" + "Q7w" * 52
     for value in ("Ab12Cd34Ef56Gh78", "8f3c2a10-1b2c-4d5e-9f00-112233445566"):
         registro.secret(value)
@@ -22225,7 +22230,7 @@ def test_translate_keeps_the_key_of_another_pc():
     """Modo portable: en otro PC la clave guardada no se puede descifrar y el campo sale vacío; cerrar «Traducir…»
     la cambiaba por "" y en el PC de antes ya no había clave."""
     import base64
-    import translate
+    from lnc.motor import translate
     foreign = base64.b64encode(os.urandom(64)).decode()
     assert translate.unprotect(foreign) == ""
     assert translate.kept_key(foreign, "") == foreign
@@ -22240,7 +22245,7 @@ def test_translate_retries_without_temperature_the_model_rejects():
     import http.server
     import threading
     import urllib.request
-    import translate
+    from lnc.motor import translate
     sent = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -22279,7 +22284,7 @@ def test_upscale_cmyk_picture_does_not_break_the_batch():
     ValueError de MuPDF que se llevaba las ya mejoradas. Se pasa a RGB; una que MuPDF no abre se deja."""
     import io
     from PIL import Image
-    import upscale
+    from lnc.motor import upscale
     buffer = io.BytesIO()
     Image.new("CMYK", (200, 150), (0, 50, 100, 0)).save(buffer, "JPEG")
     try:
@@ -22292,7 +22297,7 @@ def test_upscale_cmyk_picture_does_not_break_the_batch():
 
 def test_updater_trusts_only_release_download_hosts():
     """*.githubusercontent.com dejaba pasar gist. y raw., donde publica cualquiera."""
-    import updater
+    from lnc.util import updater
     assert updater.trusted_url("https://release-assets.githubusercontent.com/x/setup.exe")
     assert not updater.trusted_url("https://gist.githubusercontent.com/a/x/setup.exe")
     assert not updater.trusted_url("https://raw.githubusercontent.com/a/x/setup.exe")
@@ -22302,9 +22307,9 @@ def test_epub_next_to_its_pdf_has_its_own_review():
     """«Libro.epub», el generado de «Libro.pdf», usaba «Libro.lnepub.json», la revisión del PDF: al abrirlo se
     apartaba a .bak y al volver al PDF se perdía lo revisado. El de un EPUB lleva su extensión; uno de antes, sin
     ella, sigue valiendo si no hay un PDF del mismo nombre."""
-    import app
-    import sidefiles
-    import versions
+    from lnc.ventana import app
+    from lnc.util import sidefiles
+    from lnc.ventana import versions
     folder = TMP / "revision-propia"
     folder.mkdir()
     pdf, epub = folder / "Libro.pdf", folder / "Libro.epub"
@@ -22323,7 +22328,7 @@ def test_epub_next_to_its_pdf_has_its_own_review():
 def test_window_failed_analysis_goes_back_home():
     """Con un libro abierto, abrir un PDF dañado: la ventana se quedaba en la página de un libro vacío, con el
     candado del archivo roto puesto (otra ventana no podía abrirlo). Ahora vuelve al inicio, como al cancelar."""
-    import app
+    from lnc.ventana import app
     good, bad = TMP / "Bueno analisis.pdf", TMP / "Roto analisis.pdf"
     make_novel().replace(good)
     bad.write_bytes(b"%PDF-1.4\nbasura" * 10)
@@ -22348,7 +22353,7 @@ def test_worker_disk_errors_are_in_spanish():
     """Una carpeta de solo lectura o un disco lleno: el proceso de trabajo pasaba «[Errno 13] Permission denied» tal
     cual y lo apuntaba como fallo de la aplicación."""
     import errno
-    import app
+    from lnc.ventana import app
     said = app._disk_error(PermissionError(errno.EACCES, "Permission denied", "C:/libros/Libro.epub.tmp"))
     assert "solo lectura" in said and "Libro.epub.tmp" in said and "Errno" not in said, said
     assert "espacio" in app._disk_error(OSError(errno.ENOSPC, "No space left on device", "x.epub"))
@@ -22380,7 +22385,7 @@ def test_epub_view_does_not_run_the_book_scripts():
     cargaba imágenes de file:// (sabía qué archivos hay en el equipo). La CSP lo frena; el JS de la app sigue."""
     import io
     with with_chromium():
-        import webview
+        from lnc.editor import webview
         if not webview.AVAILABLE:
             return
         body = ('<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>c'
@@ -22404,8 +22409,8 @@ def test_epub_view_does_not_run_the_book_scripts():
 def test_palette_finds_spelling_without_accent_and_route():
     """Paleta de comandos: con un libro abierto descubre «Ortografía» en Herramientas, la búsqueda «ortografia»
     (sin tilde) la coloca primera, sin duplicados ni botones ✕, y figura en Herramientas y en SHORTCUT_GROUPS."""
-    import app
-    import palette
+    from lnc.ventana import app
+    from lnc.ventana import palette
 
     root, window = visible_window()
     try:
@@ -22440,7 +22445,7 @@ def test_palette_finds_spelling_without_accent_and_route():
 def test_palette_disables_book_commands_without_book():
     """Sin libro abierto, «Ortografía» aparece deshabilitado con «Abre un libro primero» y pulsar Intro no lo
     ejecuta."""
-    import palette
+    from lnc.ventana import palette
 
     root, window = visible_window()
     called = []
@@ -22495,7 +22500,7 @@ def test_palette_double_click_on_command_with_modal_dialog():
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
-    import palette
+    from lnc.ventana import palette
 
     root, window = visible_window()
     ran = []
@@ -22528,8 +22533,8 @@ def test_palette_double_click_on_command_with_modal_dialog():
 def test_palette_in_text_editor_italicizes_selection():
     """En el editor, Ctrl+Mayús+P abre la paleta (con comandos de todas las pestañas de la cinta), encuentra
     «Cursiva» y ejecutarla con texto seleccionado lo pone en cursiva."""
-    import editor as ed_mod
-    import palette
+    from lnc.editor import editor as ed_mod
+    from lnc.ventana import palette
     from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 
     root, window = visible_window()
@@ -22573,8 +22578,8 @@ def test_palette_in_text_editor_italicizes_selection():
 
 def test_palette_recent_commands_come_first_on_empty_query():
     """Con búsqueda vacía salen primero los últimos comandos usados (hasta 8, guardados en palette_recent)."""
-    import palette
-    import sidefiles
+    from lnc.ventana import palette
+    from lnc.util import sidefiles
 
     settings = TMP / f"palette-recent-{time_ns()}.json"
     root, window = visible_window(settings)
@@ -22609,10 +22614,10 @@ def test_saved_searches_save_reload_and_palette():
     """Búsquedas guardadas: sin ninguna muestra «(ninguna)» atenuado; guardar pide nombre proponiendo lo buscado,
     reemplaza si el nombre ya existe, persiste en settings['saved_searches'], recargar restaura los cinco campos y
     salta al resultado, y la paleta descubre «Guardar esta búsqueda»."""
-    import app
-    import palette
-    import qtk
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.ventana import palette
+    from lnc.qt import qtk
+    from lnc.util import sidefiles
 
     settings = TMP / f"saved-searches-{time_ns()}.json"
     real_ask = qtk.ask_line
@@ -22697,8 +22702,8 @@ def test_saved_searches_apply_batch_undo_and_delete():
     """«Aplicar o borrar guardadas…»: aplica varias búsquedas en orden a todos los capítulos informando en la barra de
     estado sin mensaje modal; deshacer revierte (en un paso por capítulo y de golpe en «Todo el libro»); borrar quita
     de settings."""
-    import app
-    import sidefiles
+    from lnc.ventana import app
+    from lnc.util import sidefiles
     from PySide6.QtCore import Qt
 
     settings = TMP / f"saved-batch-{time_ns()}.json"
@@ -22800,8 +22805,8 @@ def _run_tests(part, parts):
             os.environ[var] = str(TMP / var.lower())
         # La vista previa de MuPDF (síncrona) en las pruebas de siempre; las de Chromium lo encienden (with_chromium)
         os.environ["LNC_SIN_CHROMIUM"] = "1"
-        import app
-        import sidefiles
+        from lnc.ventana import app
+        from lnc.util import sidefiles
         sidefiles.SETTINGS = TMP / "ajustes.json"  # nunca las preferencias reales del usuario
         tests = [(name, fn) for name, fn in list(globals().items()) if name.startswith("test_")]
         for name, fn in tests[part::parts]:

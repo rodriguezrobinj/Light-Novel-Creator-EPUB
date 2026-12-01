@@ -33,24 +33,24 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGrid
                                QSlider, QSpinBox, QSplitter, QStackedWidget, QTabBar, QLayout, QTextBrowser, QTextEdit,
                                QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
-import convert
-import editor
-import faithful
-import illustrations
-import palette
-import qtk
-import sidefiles
-import theme
-import versions
-from qtk import Dialog, StatusLabel, filedialog, messagebox
-from qtk import attach as _attach, button as _button, label as _label, row as _row
-from pages import DEVICES, cjk_box as _cjk_box, epub_block_page as _epub_block_page, page_pixmap as _page_pixmap
-from pages import source_plain as _source_plain
-from report import issue_key as _issue_key
-from rows import OFF, ON, plan as _plan, title_text as _title_text
-from sidefiles import draft_path as _draft_path, file_size as _file_size, images as _images
-from speech import Speaker
-from theme import MARK_COLORS
+from lnc.motor import convert
+from lnc.editor import editor
+from lnc.motor import faithful
+from lnc.ventana import illustrations
+from lnc.ventana import palette
+from lnc.qt import qtk
+from lnc.util import sidefiles
+from lnc.qt import theme
+from lnc.ventana import versions
+from lnc.qt.qtk import Dialog, StatusLabel, filedialog, messagebox
+from lnc.qt.qtk import attach as _attach, button as _button, label as _label, row as _row
+from lnc.ventana.pages import DEVICES, cjk_box as _cjk_box, epub_block_page as _epub_block_page, page_pixmap as _page_pixmap
+from lnc.ventana.pages import source_plain as _source_plain
+from lnc.ventana.report import issue_key as _issue_key
+from lnc.ventana.rows import OFF, ON, plan as _plan, title_text as _title_text
+from lnc.util.sidefiles import draft_path as _draft_path, file_size as _file_size, images as _images
+from lnc.editor.speech import Speaker
+from lnc.qt.theme import MARK_COLORS
 
 LOG = logging.getLogger("app")  # registro.log, como la ventana: «Editor: …» (registro.py)
 WEB_POLL_MS = 100  # cada cuánto se mira la hoja web mientras se escribe en ella: lo escrito va a las otras vistas
@@ -125,7 +125,7 @@ def _duration(minutes):
 
 
 def websheet_text_file(blocks):
-    import websheet  # aquí: websheet trae editor y Qt
+    from lnc.editor import websheet  # aquí: websheet trae editor y Qt
     return websheet.text_file(blocks)
 
 
@@ -420,7 +420,7 @@ class TextEditor:
         self.web_lines, self.web_objects, self.web_page = None, {}, ""  # lo que enseña la hoja web (sync_web_live)
         self.epub_lines, self.epub_drawn = None, None  # la pestaña EPUB: lo que tiene puesto; lo que se dibujó
         self.epub_stale = False  # algo que patch_epub no pudo poner: draw_web lo rehará
-        import webview
+        from lnc.editor import webview
         if webview.available():
             self.web = webview.WebSheet()
             # Vista → Vistas en oscuro, el ajuste de la ventana o el tema oscuro: la hoja web es una hoja
@@ -489,7 +489,7 @@ class TextEditor:
         self.side_tabs = QTabBar()
         self.side_tabs.addTab("Original")
         self.side_web = None
-        import webview
+        from lnc.editor import webview
         if webview.available():
             self.side_tabs.addTab("EPUB")
             self.side_web = webview.EpubView()
@@ -3239,7 +3239,7 @@ class TextEditor:
             return
         if not self.web.loaded:  # cargando: web_ready la pone al día (recargar en cada tecla no acababa nunca)
             return
-        import websheet
+        from lnc.editor import websheet
         new = [line for lines in self.sheet.all_lines() for line in lines]
         old = self.web_lines
         if new == old:
@@ -3334,7 +3334,7 @@ class TextEditor:
 
     def load_web(self, active=True):
         """Pone en la hoja web el capítulo de la hoja (con lo que lleve escrito). active: se escribe en ella."""
-        import websheet
+        from lnc.editor import websheet
         if self.web.recovering():  # recién muerto Chromium: cargar ya cerraba la aplicación
             self.later("webload", 1000, lambda: self.load_web(active))
             return
@@ -3475,7 +3475,7 @@ class TextEditor:
 
     def web_text(self, dumped):
         """lnc.dump() como texto de la hoja (websheet.lines_of), o None si no se pudo."""
-        import websheet
+        from lnc.editor import websheet
         if not dumped:
             return None
         try:
@@ -3488,7 +3488,7 @@ class TextEditor:
         """(n.º de los párrafos cambiados, HTML de antes de cada párrafo) de la hoja web, en su orden. Lo de antes, solo
         en el primero de los que vienen del mismo (Intro): la hoja web compara con él los que lo siguen; Chromium saca
         su texto como el de la hoja (notas, saltos)."""
-        import websheet
+        from lnc.editor import websheet
         removed = self.change_colors()[1]
         changed = {b.blockNumber() for b in self.sheet.changed_blocks()}
         marked, before, n, block = [], [], 0, self.sheet.document().firstBlock()
@@ -3527,7 +3527,7 @@ class TextEditor:
         de su gravedad, en su trozo) y párrafos cambiados. Se pintan con resaltados de CSS: el HTML no cambia."""
         if self.web is None or not self.web.loaded:  # también cuando solo enseña la hoja: sus cambios a la vista
             return
-        import websheet
+        from lnc.editor import websheet
         colors = theme.mark_colors(self.app.dark)
         levels = list(convert.LEVELS)
         marked, before, gone, formats = self.web_changes()
@@ -3669,7 +3669,7 @@ class TextEditor:
 
     def web_to_sheet(self, then):
         """Lo escrito en la hoja web pasa a la de Qt, su selección también (websheet.positions), y luego then()."""
-        import websheet
+        from lnc.editor import websheet
 
         def got(data):
             info = json.loads(data or "{}")
@@ -3692,7 +3692,7 @@ class TextEditor:
 
     def sheet_to_web(self):
         """Vuelve a cargar la hoja web con la hoja de Qt, con su selección."""
-        import websheet
+        from lnc.editor import websheet
         cursor, doc = self.sheet.textCursor(), self.sheet.document()
         ends = []
         for pos in (cursor.selectionStart(), cursor.selectionEnd()):
@@ -4705,7 +4705,7 @@ class TextEditor:
         if self.web_on and text is None:
             self.web.call("dump", done=lambda d: self.draw_web(self.web_text(d) or editor.dump(self.sheet.document())))
             return
-        import webview
+        from lnc.editor import webview
         book, (start, end) = self.app.book, self.current
         self.epub_drawn, self.epub_stale = self.sheet.all_lines(), False  # lo escrito después lo pone patch_epub
         text = "\n\n".join(line for lines in self.epub_drawn for line in lines) if text is None else text

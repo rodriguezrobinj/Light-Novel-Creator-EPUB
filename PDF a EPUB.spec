@@ -3,7 +3,7 @@ from PyInstaller.utils.hooks import collect_submodules
 
 
 a = Analysis(
-    ['app.py'],
+    ['main.py'],
     pathex=[],
     binaries=[],
     datas=[('fonts', 'fonts'), ('dict', 'dict'), ('tessdata', 'tessdata'), ('icon.ico', '.')],

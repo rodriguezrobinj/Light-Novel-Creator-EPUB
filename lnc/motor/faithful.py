@@ -11,8 +11,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import replace
 
-import convert
-import registro
+from lnc.motor import convert
+from lnc.util import registro
 
 MAX_ZIP_ENTRY_BYTES = convert.MAX_ZIP_ENTRY_BYTES
 MAX_ZIP_TOTAL_BYTES = convert.MAX_ZIP_TOTAL_BYTES

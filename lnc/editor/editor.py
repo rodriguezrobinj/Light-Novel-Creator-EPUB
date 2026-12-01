@@ -20,8 +20,8 @@ from PySide6.QtGui import (QColor, QFont, QFontInfo, QFontMetrics, QImage, QPain
                            QTextImageFormat, QTextLength, QTextListFormat, QKeySequence)
 from PySide6.QtWidgets import QApplication, QCompleter, QTextEdit, QToolTip, QWidget
 
-import convert
-from qtk import u16, watch
+from lnc.motor import convert
+from lnc.qt.qtk import u16, watch
 
 _USER = QTextFormat.Property.UserProperty.value
 SOURCE = _USER + 1    # párrafo: índice del bloque del libro del que viene (el PDF sigue al cursor)

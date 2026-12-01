@@ -45,32 +45,33 @@ from PySide6.QtWidgets import (QApplication, QCalendarWidget, QCheckBox, QComboB
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QTextBrowser,
                                QVBoxLayout, QWidget)
 
-import convert
-import editor
-import grammar
-import illustrations
-import options
-import palette
-import qtk
-import registro
-import report
-import sidefiles
-import theme
-import translate
-import translation
-import updater
-import upscale
-import versions
-from qtk import Dialog, StatusLabel, filedialog, messagebox
-from qtk import (ask_line as _ask_line, button as _button, label as _label, lock as _lock, menu_button as _menu_button,
+from lnc import ROOT
+from lnc.motor import convert
+from lnc.editor import editor
+from lnc.motor import grammar
+from lnc.ventana import illustrations
+from lnc.ventana import options
+from lnc.ventana import palette
+from lnc.qt import qtk
+from lnc.util import registro
+from lnc.ventana import report
+from lnc.util import sidefiles
+from lnc.qt import theme
+from lnc.motor import translate
+from lnc.ventana import translation
+from lnc.util import updater
+from lnc.motor import upscale
+from lnc.ventana import versions
+from lnc.qt.qtk import Dialog, StatusLabel, filedialog, messagebox
+from lnc.qt.qtk import (ask_line as _ask_line, button as _button, label as _label, lock as _lock, menu_button as _menu_button,
                  row as _row)
-from pages import DEVICES, epub_block_page as _epub_block_page, match_key as _match_key, page_pixmap as _page_pixmap
-from pages import source_plain as _source_plain
-from report import issue_key as _issue_key
-from rows import CUT, DROPPED, IMG, LAYOUT, OFF, ON, ROTATED, SEP, SPLIT, plan as _plan, title_text as _title_text
-from sidefiles import APP_NAME, images as _images, size_text as _size_text
-from texteditor import EDITOR_DEFAULTS, EDITOR_SIDES, EXACT, UNDO_SCOPES, WORK_KEYS, TextEditor
-from theme import MARK_COLORS
+from lnc.ventana.pages import DEVICES, epub_block_page as _epub_block_page, match_key as _match_key, page_pixmap as _page_pixmap
+from lnc.ventana.pages import source_plain as _source_plain
+from lnc.ventana.report import issue_key as _issue_key
+from lnc.ventana.rows import CUT, DROPPED, IMG, LAYOUT, OFF, ON, ROTATED, SEP, SPLIT, plan as _plan, title_text as _title_text
+from lnc.util.sidefiles import APP_NAME, images as _images, size_text as _size_text
+from lnc.editor.texteditor import EDITOR_DEFAULTS, EDITOR_SIDES, EXACT, UNDO_SCOPES, WORK_KEYS, TextEditor
+from lnc.qt.theme import MARK_COLORS
 
 # Programas de Windows por su ruta, y sin buscar en la carpeta actual: un explorer.exe o un java.exe puesto en la
 # carpeta del PDF (una descarga) se ejecutaría en vez del de Windows
@@ -142,7 +143,7 @@ THUMB_HEIGHT = 64         # alto de las miniaturas del PDF, en píxeles
 THUMBS_PER_TICK = 6       # miniaturas por tanda como mucho: dibujarlas todas de golpe congelaría la ventana
 THUMBS_TICK_S = 0.05      # y no más de 50 ms por tanda: 6 láminas a color de un EPUB, juntas, la paraban 0,9 s
 MARK_TIPS = {"title": "empieza un capítulo (borde azul)", "image": "ilustración (borde violeta)"}
-ICON = Path(__file__).parent / "icon.ico"  # en el .exe, junto a los módulos (--add-data icon.ico;.)
+ICON = ROOT / "icon.ico"  # en el .exe, junto a los módulos (--add-data icon.ico;.)
 LEVEL_NAMES = {"Grave": ("grave", "graves"), "Revisar": ("por revisar", "por revisar"),
                "Menor": ("menor", "menores")}  # singular y plural: «1 grave», «2 graves»
 LEVEL_PLURAL = {level: names[1] for level, names in LEVEL_NAMES.items()}
@@ -1774,7 +1775,7 @@ class App:
         panes.setSpacing(theme.SPACE["pad"])
         self.pdf_pane, self.pdf_caption, self.pdf_view = self.preview_pane("PDF", self.pdf_step)
         self.epub_pane, self.epub_caption, self.epub_view = self.preview_pane("EPUB", self.epub_step)
-        import webview  # aquí y no arriba: los procesos de trabajo no cargan Chromium
+        from lnc.editor import webview  # aquí y no arriba: los procesos de trabajo no cargan Chromium
         if webview.available():
             # Oculta y vacía: con ella, la ventana nace preparada para Chromium y Chromium ya está en marcha. Sin
             # ella, abrir «Editar texto…» la volvía a crear y parecía que se cerraba y se abría otra aplicación
@@ -6759,7 +6760,7 @@ def _log_start():
     import PySide6
     from PySide6.QtCore import QtMsgType, qInstallMessageHandler
 
-    import webview
+    from lnc.editor import webview
     levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO,
               QtMsgType.QtWarningMsg: logging.WARNING, QtMsgType.QtCriticalMsg: logging.ERROR,
               QtMsgType.QtFatalMsg: logging.CRITICAL}
@@ -6787,7 +6788,7 @@ def _check_chromium(report):
     Sin esto, un .exe sin alguna DLL de Chromium caía en silencio a la vista de MuPDF."""
     import io
 
-    import webview
+    from lnc.editor import webview
     if not webview.available():
         Path(report).write_text(f"sin Chromium: {webview.ERROR}", encoding="utf-8")
         return 1
@@ -6808,7 +6809,8 @@ def _check_chromium(report):
     return 0 if result[0] > 0 else 1
 
 
-if __name__ == "__main__":
+def main():
+    """Arranca la ventana; lo llama main.py, en la raíz."""
     multiprocessing.freeze_support()  # en el .exe, el proceso de trabajo vuelve a lanzar el ejecutable
     sys.excepthook = lambda kind, value, tb: sidefiles.log_error("".join(traceback.format_exception(kind, value, tb)), tb)
     registro.setup(sidefiles.SETTINGS.parent)

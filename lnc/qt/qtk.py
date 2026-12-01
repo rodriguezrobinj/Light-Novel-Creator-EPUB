@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDi
                                QStyleOptionViewItem, QTabBar, QTextEdit, QToolButton, QToolTip, QTreeWidget,
                                QTreeWidgetItem, QWidget)
 
-import registro
+from lnc.util import registro
 
 IID = Qt.ItemDataRole.UserRole       # fila -> su iid (el índice del bloque, como texto)
 TAGS = Qt.ItemDataRole.UserRole + 1  # fila -> sus tags de aspecto
@@ -33,7 +33,7 @@ def app():
     """La QApplication única: la crea la primera ventana o la primera prueba."""
     if QApplication.instance():
         return QApplication.instance()
-    import webview
+    from lnc.editor import webview
     webview.prepare()  # Chromium (la vista previa del EPUB) pide su esquema y OpenGL compartido antes que nada
     return QApplication([])
 

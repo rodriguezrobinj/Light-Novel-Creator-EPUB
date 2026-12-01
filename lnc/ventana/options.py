@@ -14,10 +14,10 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBox
                                QSplitter, QVBoxLayout, QWidget)
 import shiboken6
 
-import grammar
-import qtk
-import theme
-import translate
+from lnc.motor import grammar
+from lnc.qt import qtk
+from lnc.qt import theme
+from lnc.motor import translate
 
 BOOK, APP = "El libro", "La aplicación"
 CATEGORIES = {BOOK: ("Perfil y formato", "Aspecto", "Texto", "Páginas", "Ilustraciones", "PDF"),

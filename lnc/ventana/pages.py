@@ -5,8 +5,8 @@ import re
 
 import pymupdf
 
-import convert
-import theme
+from lnc.motor import convert
+from lnc.qt import theme
 
 DEVICES = {"Móvil": (300, 560), 'E-reader 6"': (420, 560), "Tablet": (560, 750)}  # página en puntos
 

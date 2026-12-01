@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pymupdf
 
-import convert
+from lnc.motor import convert
 
 ESR_VERSION = "20220424"
 ESR_URL = ("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"
