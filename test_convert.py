@@ -1679,8 +1679,8 @@ def visible_window(settings=None):
 
     sidefiles.SETTINGS = settings or TMP / f"ajustes-{time_ns()}.json"  # cada ventana sin preferencias de otra prueba
     editor.start_spell_process = lambda: None  # sin el proceso de ortografía del editor (su prueba pone uno falso)
-    app._start_thumbs = lambda jobs: None  # ni el de las miniaturas de recientes (su prueba llama a _render_thumbs)
-    app.STANDBY = False  # ni el de trabajo preparado (su prueba lo enciende)
+    app.files._start_thumbs = lambda jobs: None  # ni el de las miniaturas de recientes (su prueba llama a _render_thumbs)
+    app.workers.STANDBY = False  # ni el de trabajo preparado (su prueba lo enciende)
     window = app.App(app.Window())
     window.theme_var.set("Claro")
     window.apply_theme()
@@ -2141,7 +2141,7 @@ def test_window_work_uses_the_prepared_process():
 
     from lnc.ventana import app
     root, window = visible_window()
-    app.STANDBY = True
+    standby, app.workers.STANDBY = app.workers.STANDBY, True
     try:
         window.warm_worker()
         prepared = window.standby[0]
@@ -2158,7 +2158,7 @@ def test_window_work_uses_the_prepared_process():
             time.sleep(0.05)
         again = window.standby is not None and window.standby[0] is not prepared
     finally:
-        app.STANDBY = False
+        app.workers.STANDBY = standby
         window.close()
     assert used and got and got[0].candidates, (used, got)
     assert again
@@ -2581,14 +2581,14 @@ def test_window_thumbnails_stop_each_batch_in_time():
     root, window = visible_window()
     window.pdf = make_novel()
     window.show_book(convert.analyze(window.pdf))
-    saved, app.THUMBS_TICK_S = app.THUMBS_TICK_S, 0
+    saved, app.preview.THUMBS_TICK_S = app.preview.THUMBS_TICK_S, 0
     try:
         window.thumb_job += 1  # sin las tandas que show_book ya dejó en marcha
         window.thumbs = {}
         window.add_thumbs(window.thumb_job, 0, set(), set())
         first = sorted(window.thumbs)
     finally:
-        app.THUMBS_TICK_S = saved
+        app.preview.THUMBS_TICK_S = saved
         window.close()
     assert first == [0], first
 
@@ -4111,10 +4111,10 @@ def test_window_describe_image_reaches_the_epub():
     pic = jpeg(300, 400)
     B = convert.Block
     blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Texto."), B("image", 2, image=pic)]
-    original, told = app._ask_line, []
+    original, told = app.images._ask_line, []
     info = app.messagebox.showinfo
     labels = []
-    app._ask_line = lambda parent, title, label, text: labels.append(label) or "Emilia en el mercado"
+    app.images._ask_line = lambda parent, title, label, text: labels.append(label) or "Emilia en el mercado"
     app.messagebox.showinfo = lambda title, message, **_: told.append(message)
     try:
         root, window = visible_window()
@@ -4131,7 +4131,7 @@ def test_window_describe_image_reaches_the_epub():
         convert.write_epub(window.book, chapters, out, removed=removed, **window.write_options(breaks))
         window.close()
     finally:
-        app._ask_line, app.messagebox.showinfo = original, info
+        app.images._ask_line, app.messagebox.showinfo = original, info
     assert before.startswith("Sin descripción") and shown == "Descripción: Emilia en el mercado", (before, shown)
     # lo que dirá de verdad, con el capítulo y comillas de segundo nivel (no «Ilustración de «capítulo»»)
     assert before.endswith("dirá «Ilustración de “Capítulo 1”»") and "Vacío: «Ilustración de “Capítulo 1”»" in labels[0], (
@@ -4199,7 +4199,7 @@ def test_epubcheck_download_is_checked_and_replaced_whole():
     folder = TMP / "epubcheck-descarga"
     (folder / inside).mkdir(parents=True, exist_ok=True)
     (folder / inside / "epubcheck.jar").write_bytes(b"a medias")  # un corte anterior: sin lib/
-    saved = app.urllib.request.urlopen, app.EPUBCHECK_SHA256
+    saved = app.urllib.request.urlopen, app.epubcheck.EPUBCHECK_SHA256
     app.urllib.request.urlopen = lambda url, timeout: io.BytesIO(data.getvalue())
     try:
         try:
@@ -4208,10 +4208,10 @@ def test_epubcheck_download_is_checked_and_replaced_whole():
         except RuntimeError as e:
             refused = str(e)
         kept = (folder / inside / "epubcheck.jar").read_bytes()
-        app.EPUBCHECK_SHA256 = app._epubcheck_digest(zipfile.ZipFile(io.BytesIO(data.getvalue())))
+        app.epubcheck.EPUBCHECK_SHA256 = app._epubcheck_digest(zipfile.ZipFile(io.BytesIO(data.getvalue())))
         jar = app._download_epubcheck(folder)
     finally:
-        app.urllib.request.urlopen, app.EPUBCHECK_SHA256 = saved
+        app.urllib.request.urlopen, app.epubcheck.EPUBCHECK_SHA256 = saved
     assert "no coincide" in refused and kept == b"a medias", (refused, kept)
     assert Path(jar).read_bytes() == b"jar" and (folder / inside / "lib" / "otra.jar").is_file(), jar
     assert sorted(p.name for p in folder.iterdir()) == [inside.rstrip("/")], list(folder.iterdir())  # sin restos
@@ -4710,7 +4710,7 @@ def test_window_autosaves_the_review():
     root.update()
     review = app._review_path(window.pdf)
     review.unlink(missing_ok=True)
-    autosave_ms, app.AUTOSAVE_MS = app.AUTOSAVE_MS, 200  # la espera real (2 s) no cambia lo que se prueba
+    autosave_ms, app.review.AUTOSAVE_MS = app.review.AUTOSAVE_MS, 200  # la espera real (2 s) no cambia lo que se prueba
     saves, save = [], window.save_review
     window.save_review = lambda: saves.append(1) or save()
     item = first_title(window)
@@ -4721,7 +4721,7 @@ def test_window_autosaves_the_review():
     while not saves and time.time() < deadline:
         root.update()
         time.sleep(0.05)
-    app.AUTOSAVE_MS = autosave_ms
+    app.review.AUTOSAVE_MS = autosave_ms
     state = json.loads(review.read_text(encoding="utf-8")) if review.is_file() else {}
     autosaved = len(saves)
     window.close()
@@ -4807,13 +4807,13 @@ def test_window_more_data_title_page_and_options_reach_the_epub():
             time.sleep(0.05)
         # el separador: una lista que no se escribe; «Otro…» pide el propio y lo deja en la lista
         box, asked = window.separator_box, []
-        saved_ask = app._ask_line
-        app._ask_line = lambda parent, title, label, text: asked.append(text) or "§ § §"
+        saved_ask = app.core._ask_line
+        app.core._ask_line = lambda parent, title, label, text: asked.append(text) or "§ § §"
         try:
             box.setCurrentIndex(box.count() - 1)
             box.activated.emit(box.count() - 1)
         finally:
-            app._ask_line = saved_ask
+            app.core._ask_line = saved_ask
         own_separator = (box.isEditable(), box.currentText(), window.separator_var.get(), box.itemText(box.count() - 1))
         window.separator_var.set("◇")  # uno propio guardado en la revisión: sale en la lista
         loaded = box.currentText()
@@ -12874,8 +12874,8 @@ def test_editor_file_explorer_image_actions():
 
     pic = jpeg(300, 400)
     B = convert.Block
-    original = app._ask_line
-    app._ask_line = lambda parent, title, label, text: "Una espada en la nieve"
+    original = app.images._ask_line
+    app.images._ask_line = lambda parent, title, label, text: "Una espada en la nieve"
     try:
         root, window, ed = editor_on([B("heading", 1, "Capítulo 1"), B("image", 1, image=pic), B("p", 1, "Uno.")], [0])
         ed.toggle_files()
@@ -12895,7 +12895,7 @@ def test_editor_file_explorer_image_actions():
         ed.win.done(0)
         window.close()
     finally:
-        app._ask_line = original
+        app.images._ask_line = original
     assert ed.image_block(f"OEBPS/img/{picture}") == 1, picture
     assert shown == "Descripción: Una espada en la nieve", shown
     assert alts == {convert.image_key(pic): "Una espada en la nieve"} and cover_parts is None, (alts, cover_parts)
@@ -14769,14 +14769,14 @@ def test_serve_gives_the_epub_over_http():
     assert server.path.endswith("/Mi%20novela.epub") and len(server.path) > 20 and server.downloaded, server.path
     root, window = visible_window()
     shown = []
-    original, lan = app.messagebox.showerror, app._lan_ip
+    original, lan = app.messagebox.showerror, app.delivery._lan_ip
     try:
         app.messagebox.showerror = lambda title, message: shown.append(message)
-        app._lan_ip = lambda: "127.0.0.1"
+        app.delivery._lan_ip = lambda: "127.0.0.1"
         window.send_to_phone(epub)  # sin red local
         window.send_to_phone(epub, ip="127.0.0.1")
     finally:
-        app.messagebox.showerror, app._lan_ip = original, lan
+        app.messagebox.showerror, app.delivery._lan_ip = original, lan
     win, server = window.phone_window
     qr = [label for label in win.findChildren(QLabel) if label.pixmap() and not label.pixmap().isNull()]
     texts = " ".join(label.text() for label in win.findChildren(QLabel))
@@ -14790,7 +14790,7 @@ def test_serve_gives_the_epub_over_http():
     except (urllib.error.URLError, OSError):
         stopped = True
     sent = app._sent_text(epub)  # el móvil lo descargó: el panel de serie lo cuenta como enviado
-    app.SEND_MINUTES = 0  # a los SEND_MINUTES la ventana se cierra sola
+    send_minutes, app.delivery.SEND_MINUTES = app.delivery.SEND_MINUTES, 0  # a los SEND_MINUTES la ventana se cierra sola
     try:
         window.send_to_phone(epub, ip="127.0.0.1")
         expiring = window.phone_window[0]
@@ -14798,7 +14798,7 @@ def test_serve_gives_the_epub_over_http():
             root.update()
         expired = not app.shiboken6.isValid(expiring) or not expiring.isVisible()  # cerrada, o ya borrada
     finally:
-        app.SEND_MINUTES = 10
+        app.delivery.SEND_MINUTES = send_minutes
     window.close()
     assert expired, "la ventana de «Enviar al móvil» no se cerró sola"
     assert sent.startswith("Wi-Fi · "), sent
@@ -17822,13 +17822,13 @@ def test_window_start_screen_shows_only_what_needs_no_book():
     window.thumbs = {0: (40, 60)}
     later = TMP / "sin-miniatura.pdf"
     later.write_bytes(make_novel().read_bytes())
-    started, start = [], app._start_thumbs
-    app._start_thumbs = lambda jobs: started.append(jobs)  # None: como si no arrancara
+    started, start = [], app.files._start_thumbs
+    app.files._start_thumbs = lambda jobs: started.append(jobs)  # None: como si no arrancara
     try:
         window.settings["recent"] = [str(later)]
         window.fill_recent()
     finally:
-        app._start_thumbs = start
+        app.files._start_thumbs = start
     window.close()
     assert started and started[0][0][0] == str(later), started
     assert hidden == [False] * 8 and not any(tools_off), (hidden, tools_off)
@@ -18003,12 +18003,12 @@ def test_window_result_dialog_phone_and_calibre():
     out = TMP / "calibre.epub"
     out.write_bytes(b"x")
     root, window = visible_window()
-    calibre, popen = app._calibre, app.subprocess.Popen
+    calibre, popen = app.delivery._calibre, app.subprocess.Popen
     launched, seen = [], []
     try:
         app.subprocess.Popen = lambda args, **kw: launched.append(args)
         for found in (None, "C:/Calibre2/calibre.exe"):
-            app._calibre = lambda: found
+            app.delivery._calibre = lambda: found
             window.result_dialog(str(out))
             buttons = {b.text(): b for b in window.result_window.findChildren(QPushButton)}
             more = next(b for b in window.result_window.findChildren(QToolButton) if b.text() == "Más")
@@ -18018,7 +18018,7 @@ def test_window_result_dialog_phone_and_calibre():
                 actions["Añadir a Calibre"].trigger()
             window.result_window.close()
     finally:
-        app._calibre, app.subprocess.Popen = calibre, popen
+        app.delivery._calibre, app.subprocess.Popen = calibre, popen
     sent = app._sent_text(out)
     window.close()
     assert seen == [(True, False), (True, True)], seen
@@ -19760,11 +19760,14 @@ def test_style_guide_tokens_icons_and_no_loose_colors():
     # Excepción: U+1F5CE (documento) sale monocromo, comprobado dibujándolo con la fuente de Windows
     emoji = re.compile("[🀀-🗍🗏-🫿⚠⏮⏭⚙⛓❗⚓]")
     assert not [k for k, v in theme.ICONS.items() if emoji.search(v)], theme.ICONS
-    allowed = {"lnc/ventana/app.py": {"#1f6fd1", "#7e57c2", "#f08c00"}, "lnc/qt/qtk.py": {"#f08c00"},
+    allowed = {"lnc/qt/qtk.py": {"#f08c00"},
                "lnc/ventana/options.py": set(), "lnc/editor/editor.py": {"#2a62c8", "#888888", "#2e9d4a"},
                "lnc/ventana/report.py": set()}  # marcas que no cambian con el tema
+    root = Path(__file__).parent
+    allowed.update({path.relative_to(root).as_posix(): {"#1f6fd1", "#7e57c2", "#f08c00"}
+                    for path in (root / "lnc/ventana/app").rglob("*.py")})
     for name, colors in allowed.items():
-        text = (Path(__file__).parent / name).read_text(encoding="utf-8")
+        text = (root / name).read_text(encoding="utf-8")
         assert not emoji.findall(text), (name, emoji.findall(text))
         loose = set(re.findall(r"#[0-9a-fA-F]{6}\b", text)) - colors
         assert not loose, (name, loose)
@@ -21026,11 +21029,11 @@ def test_window_result_dialog_elides_folder_and_groups_more_menu():
     out.write_bytes(b"x" * 4096)
     root, window = visible_window()
     validated = []
-    calibre = app._calibre
+    calibre = app.delivery._calibre
     orig_validate = window.validate_epub
     window.validate_epub = lambda p: validated.append(p)
     try:
-        app._calibre = lambda: "C:/Calibre2/calibre.exe"
+        app.delivery._calibre = lambda: "C:/Calibre2/calibre.exe"
         window.result_dialog(str(out))
         root.update()
         dialog = window.result_window
@@ -21047,7 +21050,7 @@ def test_window_result_dialog_elides_folder_and_groups_more_menu():
             actions["Validar con EPUBCheck"].trigger()
         window.close()
     finally:
-        app._calibre, window.validate_epub = calibre, orig_validate
+        app.delivery._calibre, window.validate_epub = calibre, orig_validate
 
     assert lines[0] == out.name and len(lines) == 3 and "…" in lines[1], lines
     assert info_w <= dlg_w and shown_folder_w <= dlg_w < full_folder_w, (info_w, shown_folder_w, dlg_w, full_folder_w)
@@ -21623,7 +21626,9 @@ def test_window_anilist_results_show_two_lines_with_muted_subtitle():
 
 
 def test_window_recent_card_without_cover_uses_doc_icon_token():
-    """Literal 🗎: la miniatura de «Recientes» sin portada usa theme.ICONS['doc'] y no queda el literal suelto en app.py."""
+    """Literal 🗎: la miniatura de «Recientes» sin portada usa theme.ICONS['doc'] y no queda el literal suelto."""
+    import inspect
+
     from lnc.ventana import app
     from lnc.qt import theme
     from PySide6.QtWidgets import QLabel
@@ -21637,7 +21642,7 @@ def test_window_recent_card_without_cover_uses_doc_icon_token():
         icons = [lbl.text() for lbl in card.findChildren(QLabel) if lbl.text() == theme.ICONS["doc"]]
     finally:
         window.close()
-    src = Path(app.__file__).read_text(encoding="utf-8")
+    src = Path(inspect.getsourcefile(app.App.recent_card)).read_text(encoding="utf-8")
     assert icons == [theme.ICONS["doc"]], icons
     assert '"\U0001f5ce"' not in src and "'\U0001f5ce'" not in src
 
