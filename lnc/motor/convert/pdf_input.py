@@ -1,0 +1,530 @@
+"""Análisis del documento y ensamblado de sus páginas en un libro editable."""
+
+import collections
+import html
+import os
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pymupdf
+
+from lnc.util import registro
+
+from .document_io import open_pdf
+from .images import _jpeg
+from .markup import BULLETS, SCENE_BREAK, _letters, _plain
+from .model import Block, Book, BookError, Row, _series_volume
+from .pdf_layout import (
+    BAND,
+    CHAPTER_LABEL,
+    HEADING_DECOR,
+    KEYWORDS,
+    LABEL_DECOR,
+    _attach_notes,
+    _drawn,
+    _extract,
+    _first_group,
+    _footnotes,
+    _frames,
+    _illustration,
+    _image_coverage,
+    _image_info,
+    _images,
+    _is_heading,
+    _is_toc,
+    _join,
+    _join_labels,
+    _key,
+    _label,
+    _links_only,
+    _ornament_image,
+    _ornaments,
+    _rect,
+    _render,
+    _rows,
+    _strip_margins,
+    _title,
+    _toc_entries,
+    _toc_match,
+)
+from .pdf_ocr import _image_lines, _image_title, _renumber
+from .sections import BARE_PART, END_PUNCT, LINKS, TOC_SKIPPED, _credits, is_subpart, link_sections
+
+
+@registro.timed
+def analyze(pdf_path, progress=None):
+    """Lee el PDF (o un EPUB, que PyMuPDF compone en páginas) y lo devuelve como bloques, con los títulos de
+    capítulo candidatos."""
+    if str(pdf_path).lower().endswith(".epub"):  # su HTML tal cual: el libro sale igual, con lo que se cambie
+        from lnc.motor import faithful
+        return faithful.read_epub(pdf_path, progress)
+    kind = "PDF"
+    try:
+        doc = open_pdf(pdf_path)
+    except Exception as e:
+        # el texto de MuPDF va en inglés («Failed to open file… as type pdf»): al usuario, la causa en español
+        empty = os.path.isfile(pdf_path) and os.path.getsize(pdf_path) == 0
+        raise BookError(f"No se pudo abrir el {kind}: " + ("el archivo está vacío." if empty
+                                                          else "no es un PDF o está dañado.")) from e
+    with doc:
+        if doc.needs_pass:
+            raise BookError(f"El {kind} está protegido con contraseña.")
+        if not doc.page_count:  # cortado (descarga a medias): MuPDF lo repara sin páginas; no es un escaneado
+            raise BookError(f"No se pudo abrir el {kind}: está dañado o incompleto (¿una descarga a medias?).")
+        n = doc.page_count
+        pages, page_infos = [], []  # page_infos: get_image_info de cada página, para no pedirlo dos veces
+        for i, page in enumerate(doc):
+            page_infos.append(page.get_image_info())
+            pages.append(_rows(page, page_infos[-1]))
+            if progress:
+                progress(i + 1, 2 * n)
+        pages = _strip_margins(pages, [page.rect.height for page in doc])
+        if not any(pages):
+            raise BookError(f"El {kind} no tiene texto (parece escaneado). Hace falta OCR, que no está soportado.")
+
+        sizes = collections.Counter()  # tamaño de letra -> caracteres
+        for rows in pages:
+            for r in rows:
+                sizes[r.size] += len(r.text)
+        body = sizes.most_common(1)[0][0]
+        # Títulos hechos imagen, por OCR. Con marcadores no: Mitsuha 7 ya los tiene y el OCR los leía peor
+        found = []  # (página, caja, texto)
+        if not doc.get_toc():
+            candidates = [_image_lines(page, rows, infos, body) for page, rows, infos in zip(doc, pages, page_infos)]
+            # La misma franja en muchas páginas es una cabecera o un logo, no un título: ni se lee
+            spots = collections.Counter(tuple(round(v) for v in b) for boxes in candidates for b in boxes)
+            found = [(i, b, text) for i, (page, boxes) in enumerate(zip(doc, candidates)) for b in boxes
+                     if spots[tuple(round(v) for v in b)] <= 2 and (text := _image_title(page, b))]
+        for (i, b, _), text in zip(found, _renumber([text for *_, text in found])):
+            pages[i] = sorted(pages[i] + [Row(text, html.escape(text), b.x0, b.x1, b.y1, round(body * 1.5, 1), True)],
+                              key=lambda r: r.y)
+            # Sus trozos ya son texto: el guion centrado del título de dos líneas de Farming Life 2 (pág. 199) pasaba
+            # por adorno de escena
+            page_infos[i] = [info for info in page_infos[i] if not b.contains(pymupdf.Rect(info["bbox"]))]
+        gaps = collections.Counter()
+        indents = total = 0
+        for rows in pages:
+            normal = [r for r in rows if r.size == body]
+            gaps.update(round(b.y - a.y) for a, b in zip(normal, normal[1:]) if 0 < b.y - a.y < body * 3)
+            if normal:
+                left = min(r.x0 for r in normal)
+                total += len(normal)
+                indents += sum(r.x0 > left + body * 0.8 for r in normal)
+        line_gap = gaps.most_common(1)[0][0] if gaps else body * 1.2
+        indent_style = indents > total * 0.05  # los párrafos se marcan con sangría
+        # Título por tamaño o negrita, o porque el PDF lo marca: hay subtítulos del tamaño del texto
+        # ("El lado de la bruja") que solo se distinguen por su marcador de nivel 2.
+        bookmarks = collections.defaultdict(set)
+        for _, title, p in doc.get_toc():
+            if 1 <= p <= n and _key(title):
+                bookmarks[p - 1].add(_key(title))
+        for i, rows in enumerate(pages):
+            normal = [r for r in rows if abs(r.size - body) < 0.5]
+            left, right = min((r.x0 for r in normal), default=0), max((r.x1 for r in normal), default=0)
+            for r in rows:
+                key = _key(r.text)
+                # The World's Strongest Witch: «Obtained Title: …» va en negrita algo más grande, pero con la sangría
+                # del párrafo y sin centrar: es texto destacado. Los subtítulos van al margen o centrados
+                emphasis = (normal and r.size < body * 1.3 and not KEYWORDS.match(r.text) and r.x0 > left + body * 0.8
+                            and abs((r.x0 + r.x1) / 2 - (left + right) / 2) > (right - left) * 0.05)
+                r.heading = (_is_heading(r, body) and not emphasis or any(
+                    key == mark or (r.bold and len(key) >= 4 and key in mark) for mark in bookmarks[i])
+                    or (r.bold and bool(BARE_PART.fullmatch(r.text.strip()))))  # apartado «2» (is_subpart)
+                r.starts = len(key) >= 4 and any(mark.startswith(key) for mark in bookmarks[i])
+
+        uses = collections.Counter(img[0] for page in doc for img in page.get_images())  # xref -> páginas
+        # Primera página con un capítulo: lo anterior son preliminares (portadilla, créditos, logos)
+        first_chapter = next((i for i, rows in enumerate(pages) if rows and not _is_toc(rows) and any(
+            r.heading and KEYWORDS.match(r.text.strip(LABEL_DECOR)) for r in rows)), 0)  # sin capítulos: nada
+        blocks, skipped = [], []
+        heading_size = {}  # id del bloque de título -> tamaño de su letra: los subtítulos van menores
+        para, short, last_text = None, False, ""
+        toc = False  # la página anterior era el índice
+        contents = []  # títulos del índice impreso
+        repeated = ""  # título que la página anterior ya emitió junto a su ilustración
+        follow = ""  # título de la portadilla anterior: la página siguiente lo repite antes del texto
+        drawings = [page.get_drawings() for page in doc]  # una vez por página: _frames y _drawn
+        frames = [_frames(page, d) for page, d in zip(doc, drawings)]
+        repeats = collections.Counter(tuple(round(v) for v in b) for page_frames in frames for b in page_frames)
+        frames = [[b for b in page_frames if repeats[tuple(round(v) for v in b)] <= max(3, n // 5)]
+                  for page_frames in frames]
+        digests, last_boxes = {}, []
+        for i, (page, rows) in enumerate(zip(doc, pages)):
+            num = i + 1
+            if progress:
+                progress(n + num, 2 * n)
+            pending, repeated = repeated, ""
+            # Eminence 7: tras la portadilla, la página repite etiqueta (pequeña) y nombre encima del texto
+            if follow and rows and _key(rows[0].text) and _key(rows[0].text) in follow:
+                lead = next((j for j, r in enumerate(rows) if abs(r.size - body) < 0.5), len(rows))
+                lost = sum(_letters(r.text) for r in rows[:lead] if _key(r.text) not in follow)  # lo ya dicho no avisa
+                if lost:
+                    skipped.append((num, lost, "título repetido tras su portadilla, omitido"))
+                rows = rows[lead:]
+            follow = ""
+            # Eminence 7: portadilla con el nombre arriba, «Chapter 1» enorme abajo y la marca del libro en letra
+            # diminuta. La marca se quita y la etiqueta se une al nombre: eran tres capítulos con la repetición
+            if any(r.heading for r in rows) and all(r.heading or r.size < body * 0.6 for r in rows):
+                rows = [r for r in rows if r.heading]
+                label = _label(rows[-1])
+                if len(rows) >= 2 and label and CHAPTER_LABEL.fullmatch(label) and not _label(rows[0]):
+                    group = _first_group(rows[:-1]) + rows[-1:]
+                    text = f"{label}: {' '.join(r.text for r in group[:-1])}"
+                    rows = [replace(rows[-1], text=text, html=html.escape(text), box=_rect(group),
+                                    x0=min(r.x0 for r in group), x1=max(r.x1 for r in group))]
+                    follow = _key(text)
+            headings = [r for r in rows if r.heading]
+            infos = _image_info(page, digests, page_infos[i])
+            drawn = _drawn(page, drawings[i])
+            before, last_boxes = last_boxes, [info["bbox"] for info in infos + drawn]  # las de la anterior: cabeceras
+            images = _images(page, infos)
+            # ponytail: solo ilustraciones a página completa; las pequeñas dentro del texto se descartan
+            covered = sum(len(r.text) for r in rows) < 200 and _image_coverage(page, infos) > 0.5
+            if covered and not headings:
+                blocks.append(Block("image", num, image=_render(page, crop=True)))
+                para = None
+                continue
+            # Portada de capítulo: la ilustración tapa el título (texto oculto) y la página siguiente lo repite.
+            # Se emite el título y la ilustración; sin repetición, la imagen es un fondo decorativo y se descarta.
+            if covered and len(headings) == len(rows) and i + 1 < n and _title(rows) == _title(pages[i + 1]):
+                group = _first_group(rows)
+                blocks.append(Block("heading", num, html.escape(" ".join(r.text for r in group)), rect=_rect(group)))
+                blocks.append(Block("image", num, image=_render(page, crop=True)))
+                para, repeated = None, _title(rows)
+                continue
+            if not rows:
+                art = pymupdf.Rect()
+                for info in infos:
+                    if info["xref"] == 0 or uses[info["xref"]] <= 2:  # las que se repiten son fondo o adorno
+                        art |= pymupdf.Rect(info["bbox"]) & page.rect
+                if abs(art) >= 0.15 * abs(page.rect):  # Witch 1: la portadilla con el logo ocupa el 45 %
+                    blocks.append(Block("image", num, image=_jpeg(page.get_pixmap(dpi=150, clip=art), 85)))
+                    para = None
+                continue
+            toc = _is_toc(rows) or (toc and _links_only(page, rows))
+            if toc:  # se apunta: si no era el índice, se habría perdido una página de texto
+                skipped.append((num, sum(map(_letters, (r.text for r in rows))), TOC_SKIPPED))
+                contents += _toc_entries(rows)
+                continue
+            # Página de diseño de los preliminares (portadilla con logo y créditos): poco texto y alguna
+            # imagen propia. Se conserva entera, como imagen, para no perder su composición.
+            if i < first_chapter and sum(len(r.text) for r in rows) < 200 and any(
+                    share >= 0.02 and uses[xref] <= 2 for xref, share in images):
+                blocks.append(Block("image", num, image=_render(page)))
+                para = None
+                continue
+            heading_only = len(headings) == len(rows)
+            if heading_only:
+                kept = _first_group(rows)
+                dropped = sum(_letters(r.text) for r in rows[len(kept):])
+                if dropped:
+                    skipped.append((num, dropped, "títulos repetidos de una página de título, omitidos"))
+                rows = kept
+            rows = _join_labels(rows)
+            rows, notes = _footnotes(rows, body, page.rect.height)
+            start = len(blocks)
+            inside = {id(r): f for r in rows for f in frames[i]
+                      if pymupdf.Point((r.x0 + r.x1) / 2, r.y - r.size * 0.35) in f}
+            # Márgenes de cada recuadro: dentro, la sangría y la línea corta se miden respecto a él
+            edges = {}
+            for r in rows:
+                if id(r) in inside and not r.heading:
+                    key = id(inside[id(r)])
+                    lo, hi = edges.get(key, (r.x0, r.x1))
+                    edges[key] = (min(lo, r.x0), max(hi, r.x1))
+            normal = [r for r in rows if not r.heading]
+            # Ilustración con el texto de la novela encima: se guardan las dos cosas, la imagen tras el texto
+            # de la página (es la escena que se lee ahí, Maryoku 5). El párrafo abierto sigue abierto, así que
+            # su continuación se une a él aunque la imagen quede en medio.
+            art = _illustration(images, uses) if normal else None
+            left = min((r.x0 for r in normal), default=0)
+            right = max((r.x1 for r in normal), default=0)
+            prev = None
+            ornaments = _ornaments(page, rows, infos + drawn, before)  # adornos-separador, de arriba abajo
+            for r in rows:
+                while ornaments and ornaments[0][0] < r.y:  # el adorno queda por encima de esta línea
+                    info = ornaments.pop(0)[1]
+                    if blocks and blocks[-1].kind != "break":  # guarda el adorno, por si se quiere el original
+                        blocks.append(Block("break", num, image=_ornament_image(doc, page, info),
+                                            rect=tuple(info["bbox"])))  # rect: el editor lo recuadra en la página
+                    para = None
+                # Las líneas en blanco nunca son separador de escena, en ningún libro: en Maryoku 2 el aire de un
+                # subtítulo salía como ❖. Solo cuentan los símbolos y los adornos
+                if SCENE_BREAK.fullmatch(r.text):  # solo símbolos: separador aunque vaya en letra de título (Mitsuha 6)
+                    blocks.append(Block("break", num, r.html, rect=_rect([r])))  # guarda el texto original ("☆", "* * *")
+                    para = None
+                elif r.heading:
+                    # Se une a la línea anterior si es el mismo título partido: mismo tamaño y pegada
+                    # (un subtítulo justo debajo del capítulo queda más lejos, o lo abre un marcador).
+                    if (prev is not None and prev.heading and abs(prev.size - r.size) < 0.5
+                            and r.y - prev.y < 2 * r.size and not r.starts):
+                        blocks[-1].html += " " + html.escape(r.text)
+                        blocks[-1].rect = _rect([blocks[-1], r])  # el rectángulo abarca todas sus líneas
+                    else:
+                        # Psychology of Harem 2: «◆Capítulo 1: El Discurso»; el rombo es adorno, no título
+                        blocks.append(Block("heading", num, html.escape(r.text.strip(HEADING_DECOR) or r.text),
+                                            rect=_rect([r])))
+                        heading_size[id(blocks[-1])] = r.size
+                    para = None
+                else:
+                    framed = id(r) in inside
+                    lo, hi = edges[id(inside[id(r)])] if framed else (left, right)
+                    indented = r.x0 > lo + body * 0.8
+                    # Línea centrada (carta, cartel, aviso): lejos de los dos márgenes y con el centro en el
+                    # del texto. La última línea corta de un párrafo empieza en el margen: no cuenta.
+                    width = hi - lo
+                    centered = not framed and (width > 0 and r.x0 > lo + width * 0.1 and r.x1 < hi - width * 0.1
+                                               and abs((r.x0 + r.x1) / 2 - (lo + hi) / 2) < width * 0.05)
+                    # Entrar o salir de un recuadro siempre abre párrafo: el de dentro no se une al de fuera
+                    switch = para is not None and (para.align == "frame") != framed
+                    # Una viñeta abre línea solo en un recuadro: en la prosa, un ♡ al principio de línea sigue la frase
+                    if para is None or indented or short or centered or switch or (framed and r.text[:1] in BULLETS):
+                        new = True
+                    elif prev is None:  # primera línea de la página: ¿sigue el párrafo anterior?
+                        # Witch 1: el Afterword (título solo en imagen) empieza sin sangría en una página que el
+                        # índice marca; unido, quedaba al final del capítulo anterior. Witch 1, pág. 11: con el título
+                        # solo en imagen, el capítulo empieza arriba aunque lo anterior (créditos, «…chat with») acabe
+                        # sin punto; con título de texto, lo de antes de él sí puede seguir el párrafo
+                        marked = bool(bookmarks.get(num - 1))
+                        new = (last_text.endswith(END_PUNCT) and (not indent_style or marked)
+                               or marked and not any(x.heading for x in rows))
+                    else:
+                        new = r.y - prev.y > line_gap * 1.3
+                    # Una minúscula sigue la frase; también tras «¡Gran escritor!"» (Psychology of Harem 2, pág. 300)
+                    # y tras la coma del diálogo a la inglesa: «…a todos,"» / «dijo Sakura» (Kage 7, World Project)
+                    if (new and para is not None and not switch and r.text[:1].islower()
+                            and (not last_text.endswith(END_PUNCT) or re.search(r"[!?,][\"”»’)]*\s*$", last_text))):
+                        new = False  # algunos PDF ponen con sangría el final de una frase sin acabar
+                    if new:
+                        para = Block("p", num, r.html, align="frame" if framed else "center" if centered else "",
+                                     rect=_rect([r]))
+                        blocks.append(para)
+                    else:
+                        para.html = _join(para.html, r.html)
+                        if para.page == num:  # el recuadro, solo en la página donde empieza el párrafo
+                            para.rect = _rect([para, r])
+                    short = r.x1 < hi - (hi - lo) * 0.2
+                    last_text = r.text
+                prev = r
+            if ornaments and blocks and blocks[-1].kind != "break":  # adorno al pie: la escena sigue en la siguiente
+                blocks.append(Block("break", num, image=_ornament_image(doc, page, ornaments[0][1]),
+                                    rect=tuple(ornaments[0][1]["bbox"])))
+                para = None
+            # Desde el párrafo que venía abierto de la página anterior: también puede llevar llamadas de esta
+            lost = _attach_notes(blocks[max(start - 1, 0):], notes)
+            if lost:
+                blocks.append(Block("p", num, lost))
+            if art:
+                blocks.append(Block("image", num, image=_extract(doc, art)))
+            # Imágenes que no entran solas, apuntadas como descartadas para poder recuperarlas en la
+            # ventana: las de dentro del texto y el fondo de una página de título. Los fondos y barras
+            # que se repiten en muchas páginas y las diminutas no: serían ruido.
+            for xref, share in images:
+                background = heading_only and covered and xref == images[0][0]
+                if xref != art and share >= 0.02 and (uses[xref] <= 2 or background):
+                    blocks.append(Block("image", num, image=_extract(doc, xref), keep=False))
+            if pending:  # quitar el título repetido: ya salió con la ilustración de la página anterior
+                k = next((k for k in range(start, len(blocks)) if blocks[k].kind == "heading"), None)
+                if k is not None and _key(html.unescape(blocks[k].html)) == pending:
+                    del blocks[k]
+
+        if not any(b.kind in ("p", "heading") for b in blocks):
+            raise BookError("No se encontró texto de la novela en el PDF (¿solo tiene el índice?).")
+
+        if blocks and blocks[0].kind == "image" and blocks[0].page == 1:
+            cover = blocks.pop(0).image
+        else:
+            cover = _render(doc[0], crop=True)
+
+        # un marcador sin destino (página -1) haría un capítulo falso al principio
+        outline = [(title, p) for level, title, p in doc.get_toc() if level == 1 and 1 <= p <= n]
+        untitled = []  # (título quitado por no tener texto, bloque que lo seguía)
+        if outline:
+            chosen, inserted = set(), []
+            for title, p in outline:
+                k = next((k for k, b in enumerate(blocks) if b.kind == "heading" and b.page == p), None)
+                # Strange Grief 10: el marcador apunta a la página en blanco de antes de su título; en el 7, a la
+                # ilustración de antes, y el marcador («Bonus Story:») es solo el principio del título
+                if k is None and _key(title):
+                    k = next((k for k, b in enumerate(blocks) if b.kind == "heading" and b.page == p + 1
+                              and _key(html.unescape(b.html))
+                              and (_key(title).startswith(_key(html.unescape(b.html)))
+                                   or _key(html.unescape(b.html)).startswith(_key(title)))), None)
+                # A doble espacio, la segunda línea del título queda lejos y era otro título («Capítulo Tres: La
+                # Batalla De Los» + «Dioses», Strange Grief 10): el marcador lo dice entero, y se unen
+                while (k is not None and k + 1 < len(blocks) and blocks[k + 1].kind == "heading"
+                       and blocks[k + 1].page == blocks[k].page
+                       and len(_key(html.unescape(blocks[k].html))) < len(_key(title))
+                       and _key(title).startswith(_key(html.unescape(blocks[k].html + " " + blocks[k + 1].html)))):
+                    blocks[k].html += " " + blocks[k + 1].html
+                    blocks[k].rect = _rect([blocks[k], blocks[k + 1]]) if blocks[k].rect and blocks[k + 1].rect \
+                        else blocks[k].rect
+                    del blocks[k + 1]
+                if k is None:
+                    k = next((k for k, b in enumerate(blocks) if b.page >= p), len(blocks))
+                    blocks.insert(k, Block("heading", p, html.escape(title)))
+                    inserted.append(blocks[k])
+                chosen.add(id(blocks[k]))
+            # Witch 1: «Cover» (la portada va aparte) y «Table of Contents» (el índice no se copia) no tienen nada:
+            # como capítulos, salían vacíos en el EPUB
+            for title in inserted:
+                k = next(k for k, b in enumerate(blocks) if b is title)
+                after = blocks[k + 1] if k + 1 < len(blocks) else None
+                # Witch 1: «Insert» y «Title Page» solo tienen ilustraciones: como capítulo, una página vacía con su
+                # nombre; las ilustraciones se quedan donde están
+                end = next((j for j in range(k + 1, len(blocks)) if blocks[j].kind == "heading"), len(blocks))
+                if (after is None or (after.kind == "heading" and id(after) in chosen)
+                        or not any(b.kind == "p" for b in blocks[k + 1:end])):
+                    if after is not None and after.kind == "image":  # antes era capítulo: se recuerda dónde
+                        untitled.append((title, after))
+                    del blocks[k]
+                    chosen.discard(id(title))
+                    continue
+                # Witch 1: el título es un dibujo encima del texto de su página (el marcador da el nombre). Va con
+                # el título y el EPUB lo muestra en su lugar; un logo de todas las páginas no cuenta
+                # Una página solo de ilustración («Insert», «Title Page») no: su imagen es la ilustración
+                where, rows = doc[title.page - 1], pages[title.page - 1]
+                text_top = min((r.y - r.size for r in rows), default=0)
+                banner = next((info for info in where.get_image_info(xrefs=True)
+                               if info.get("xref") and uses[info["xref"]] <= 2 and info["bbox"][3] <= text_top  # EPUB: sin xref
+                               and info["bbox"][2] - info["bbox"][0] > where.rect.width * 0.3), None)
+                if banner:
+                    title.image, title.rect = _extract(doc, banner["xref"]), tuple(banner["bbox"])
+                    # la misma imagen, apuntada como ilustración de la página, sobraría
+                    blocks[:] = [b for b in blocks if not (b.kind == "image" and b.page == title.page
+                                                           and b.image == title.image)]
+            # Marcadores incompletos: un título de capítulo en una página sin ningún marcador también cuenta.
+            marked = {p for _, _, p in doc.get_toc()}
+            chosen |= {id(b) for b in blocks if b.kind == "heading" and b.page not in marked
+                       and KEYWORDS.match(html.unescape(b.html))}
+            candidates = [k for k, b in enumerate(blocks) if id(b) in chosen]
+        else:
+            # La portadilla ("The Eminence in Shadow", "- Volumen 5 -") va antes del primer capítulo con
+            # palabra clave: no cuenta como capítulo (en la ventana queda como subtítulo).
+            heads = [k for k, b in enumerate(blocks) if b.kind == "heading"]
+            first = next((k for k in heads if KEYWORDS.match(html.unescape(blocks[k].html))), None)
+            candidates = [k for k in heads if first is None or k >= first]
+            # "El lado de Beretta" justo bajo "Capítulo 21: …" (Maryoku 6) es un subtítulo: como capítulo dejaba
+            # vacío el 21. Con él, los títulos del libro que empiezan igual ("El lado de Selene").
+            text = lambda k: html.unescape(blocks[k].html)
+            lead = lambda k: " ".join(text(k).lower().split()[:2])
+            under = {lead(k) for k in candidates if k - 1 in candidates and KEYWORDS.match(text(k - 1))
+                     and not KEYWORDS.match(text(k))}
+            candidates = [k for k in candidates if KEYWORDS.match(text(k)) or lead(k) not in under]
+            # Easygoing (Bell T): quien narra («Van», «Arte») en 20 pt bajo capítulos de 36 pt. Un título sin palabra
+            # clave bastante menor que todos los que la llevan es un apartado del capítulo, no otro capítulo
+            labeled = [heading_size.get(id(blocks[k]), 0) for k in candidates if KEYWORDS.match(text(k))]
+            if labeled and min(labeled):
+                candidates = [k for k in candidates if KEYWORDS.match(text(k))
+                              or heading_size.get(id(blocks[k]), min(labeled)) > min(labeled) * 0.75]
+        # Un título que el índice impreso nombra es un capítulo, aunque no lleve palabra clave ("Un caballero
+        # al lado de Ischea"); los subtítulos ("El lado de…") no salen en el índice.
+        keys = [_key(title) for title, _ in contents]
+        candidates = sorted(set(candidates) | {k for k, b in enumerate(blocks) if b.kind == "heading" and any(
+            _toc_match(_key(html.unescape(b.html)), key) for key in keys)})
+        # "Parte 1", "Parte 2"… sin nombre y con la numeración que vuelve a empezar en cada capítulo
+        # (Re Zero) son apartados del capítulo: subtítulos. "Parte uno: Stifled Shadow" sí es una parte.
+        bare = [k for k in candidates if is_subpart(html.unescape(blocks[k].html))]
+        if len({_key(blocks[k].html) for k in bare}) < len(bare):
+            candidates = [k for k in candidates if k not in bare]
+
+        meta = doc.metadata or {}
+        meta_title = meta.get("title") or ""
+        title = meta_title or Path(pdf_path).stem
+        series, volume = _series_volume(Path(pdf_path).stem, meta_title)
+        # Sin el volumen en el título, todos los tomos se llamarían igual en lectores que no muestran la serie.
+        # Sin ninguna palabra de la serie es de otro libro: Oukoku e Tsuzuku Michi 1 trae «Amagi Brilliant Park»
+        words = lambda text: set(re.findall(r"[^\W\d_]{3,}", text.lower()))
+        if series and volume and (not re.search(rf"(?<!\d)0*{re.escape(volume)}(?!\d)", meta_title)
+                                  or not words(series) & words(meta_title)):
+            title = f"{series} - Volumen {volume}"
+        credits = _credits(blocks[:candidates[0]] if candidates else [])
+        # El autor de los metadatos suele ser quien maquetó el PDF: manda la página de créditos
+        book = Book(title, credits.get("author") or meta.get("author") or "", cover, blocks, candidates, series,
+                    volume, translator=credits.get("translator", ""), illustrator=credits.get("illustrator", ""),
+                    proofreader=credits.get("proofreader", ""), editor=credits.get("editor", ""), skipped=skipped,
+                    toc=contents)
+        _credit_pages_as_images(book, doc)
+        before = list(book.blocks)  # el análisis de antes: cada título quitado, delante de lo que lo seguía
+        for title, after in untitled:
+            at = next((i for i, b in enumerate(before) if b is after), None)
+            if at is not None:
+                before.insert(at, title)
+        book.dropped_titles = [(i, b) for i, b in enumerate(before) if any(b is t for t, _ in untitled)]
+        return book
+
+
+CREDIT_LETTERS = 800  # una página del grupo con más letras es prosa con un enlace, no créditos
+
+
+def _credit_image(page):
+    """La página del grupo como imagen, de su primer a su último texto o logo: sin el número de página del pie
+    (Easygoing 1: «- 199 -») ni el medio folio en blanco de debajo."""
+    height = page.rect.height
+    boxes = [pymupdf.Rect(b[:4]) for b in page.get_text("blocks")
+             if b[4].strip() and b[1] > BAND * height and b[3] < (1 - BAND) * height]
+    boxes += [pymupdf.Rect(info["bbox"]) & page.rect for info in page.get_image_info()]
+    boxes = [box for box in boxes if not box.is_empty]
+    if not boxes:
+        return _render(page)
+    clip = pymupdf.Rect(page.rect.x0, min(b.y0 for b in boxes) - 40, page.rect.x1, max(b.y1 for b in boxes) + 40)
+    return _jpeg(page.get_pixmap(dpi=150, clip=clip & page.rect), 85)
+
+
+def _credit_pages_as_images(book, doc):
+    """Easygoing 1 (Bell T): la página de créditos y redes del grupo, con sus logos, salía como varias secciones
+    de texto para quitar. Una página cuyo texto es todo publicidad (link_sections) pasa a ser una ilustración de la
+    página entera, que se conserva; en una página con texto de la novela, la publicidad sigue como texto."""
+    heads = [k for k, b in enumerate(book.blocks) if b.kind == "heading"]
+    starts, cut = set(book.candidates), set()
+    for k in link_sections(book):
+        chapter = k in starts
+        cut.update(range(k, next((j for j in heads if j > k and (j in starts or not chapter)), len(book.blocks))))
+    by_page = collections.defaultdict(list)
+    for k, b in enumerate(book.blocks):
+        by_page[b.page].append(k)
+    text = lambda ks: " ".join(_plain(book.blocks[k]) for k in ks if book.blocks[k].kind in ("p", "heading"))
+    # El enlace, en la misma página y con poco texto: los créditos y redes de las muestras tienen de 34 a 573 letras;
+    # el epílogo de FUNA (Mitsuha 1) o las palabras del traductor (Megami 1), con un enlace, más de 1000: son prosa
+    pages = {p for p, ks in by_page.items()
+             if any(book.blocks[k].kind == "heading" and k in cut for k in ks)
+             and all(k in cut for k in ks if book.blocks[k].kind in ("p", "heading"))
+             and LINKS.search(text(ks)) and _letters(text(ks)) < CREDIT_LETTERS}
+    if not pages:
+        return
+    # Los bloques de una página van seguidos; si no (un marcador insertado), la página se deja como estaba
+    pages = {p for p in pages if by_page[p] == list(range(by_page[p][0], by_page[p][-1] + 1))}
+    blocks, mapping = [], {}
+    for k, b in enumerate(book.blocks):
+        if b.page not in pages:
+            mapping[k] = len(blocks)
+            blocks.append(b)
+        elif k == by_page[b.page][0]:  # los logos y separadores de la página van ya en la imagen
+            book.credit_pages.append((len(blocks), [book.blocks[j] for j in by_page[b.page]],
+                                      [j - k for j in by_page[b.page] if j in starts]))
+            blocks.append(Block("image", b.page, image=_credit_image(doc[b.page - 1])))
+    book.blocks = blocks
+    book.candidates = [mapping[k] for k in book.candidates if k in mapping]
+    # Los nombres de la lista de mecenas (Strange Grief 1) van en la imagen: ya no es texto perdido
+    book.skipped = [s for s in book.skipped if s[0] not in pages]
+
+
+def uncredited(book):
+    """El libro con las páginas del grupo otra vez como texto, como lo daba el análisis antes de
+    _credit_pages_as_images: (bloques, candidatos, [(inicio, bloques)] de cada página). Los bloques son los mismos
+    objetos, no copias."""
+    marks = {k: (region, offsets) for k, region, offsets in book.credit_pages}
+    blocks, candidates, spans, chapters = [], [], [], set(book.candidates)
+    for k, b in enumerate(book.blocks):
+        if k in marks:
+            region, offsets = marks[k]
+            spans.append((len(blocks), len(region)))
+            candidates += [len(blocks) + o for o in offsets]
+            blocks += region
+        else:
+            candidates += [len(blocks)] if k in chapters else []
+            blocks.append(b)
+    return blocks, candidates, spans
+
+

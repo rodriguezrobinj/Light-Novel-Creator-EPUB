@@ -1,0 +1,411 @@
+"""Sintaxis del editor y traducción entre sus líneas y los bloques del libro."""
+
+import collections
+import collections.abc
+import difflib
+import html
+import re
+from dataclasses import replace
+from pathlib import Path
+
+from .memo import _memo
+from .model import Block
+
+
+SCENE_BREAK = re.compile(r"[\s☆★*＊◆◇●○■□♦♢※✦✧❖◈•·#~◎◯♠♣♥♤♧♡◊_]+")  # «_____» (Easygoing, Bell T)
+
+TAGS = re.compile(r"<[^>]+>")
+# Elementos vacíos de HTML según MDN («Elemento vacío»): sin contenido ni etiqueta de cierre; «<hr>» vale igual que
+# «<hr/>» (en el EPUB, XHTML, se escriben con la barra). param está obsoleto, pero sigue sin cierre
+VOID_ELEMENTS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+                           "track", "wbr"})
+# Una línea del editor que es solo una raya («<hr>», «<hr/>», con atributos): el elemento <hr> de HTML, que MDN define
+# como cambio temático (de escena); en el libro sigue siendo una raya, no «* * *» ni un adorno
+RULE_LINE = re.compile(r'<hr(?:\s+[\w:.-]+="[^"<>]*")*\s*/?>')
+# U+FFFC: el hueco que PyMuPDF deja en el texto por una imagen en l\u00ednea de un EPUB (la imagen sale aparte)
+BAD_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffc\ufffe\uffff]")
+
+
+
+NOTE = re.compile(r'<span class="nota">(.*?)</span>')  # nota al pie dentro de su párrafo
+
+
+
+# Icono en imagen que no es ningún símbolo de GLYPHS: va en el párrafo con su PNG dentro, así lo llevan igual la vista
+# previa, el recopilatorio y las revisiones guardadas; write_epub lo saca a un archivo
+ICON = re.compile(r'<img class="icono" src="data:image/png;base64,([A-Za-z0-9+/]+=*)" alt=""/>')
+ICON_TAG = re.compile(r'(<img class="icono" [^>]*>)')  # para partir una línea por sus iconos
+ICON_MARK = re.compile(r'&lt;(img class="icono" src="data:image/png;base64,[A-Za-z0-9+/]+=*" alt=""/)&gt;')
+
+
+
+TOKEN = re.compile(r"\[(Ilustración|Separador) (\d+)\]")  # marcas del editor de texto
+# Imagen añadida en el editor: su archivo (hash del contenido) en la carpeta de ilustraciones del programa. Solo el
+# nombre, sin ruta: una revisión ajena no hace abrir otra carpeta ni una ruta de red. «Separador»: un separador
+# dibujado que se quitó y vuelve con deshacer (su bloque ya no estaba en el libro)
+PICTURE = re.compile(r"\[(Imagen|Separador) ([0-9a-f]{16}\.jpg)\]")
+INLINE = re.compile(r"&lt;(/?)(i|b|sup|sc)&gt;")
+# Etiquetas en línea de un EPUB de entrada que el editor muestra como texto (faithful): al guardar vuelven a serlo
+# Etiquetas de dentro del párrafo que una línea del editor conserva al guardar; otro «<…>» es texto («<Habilidad>»)
+RAW_TAG_NAMES = ("ruby", "rb", "rt", "rp", "rtc", "span", "br", "small", "sub", "abbr", "cite", "code", "q", "s", "u",
+                 "mark", "big", "tt", "del", "ins", "em", "strong", "img", "wbr", "i", "b", "sup", "kbd", "samp", "var",
+                 "dfn", "bdi", "bdo", "time", "data")
+RAW_TAG = re.compile(r'&lt;(/?)(' + "|".join(RAW_TAG_NAMES) + r')((?:\s+[\w:.-]+="[^"<>]*")*)\s*(/?)&gt;')
+# «<b>» escrito como texto: en la línea del editor va como «&lt;b>»; sin escapar se tomaba por negrita y se perdía.
+# Solo delante de un nombre que la línea entiende (en línea, de párrafo o un prefijo: <center>); «<Habilidad>» va tal cual
+_LINE_NAMES = sorted(set(RAW_TAG_NAMES) | {"a", "sc", "center", "marco", "derecha", "tabla", "lista", "p", "li",
+                                           "div", "blockquote", "dd", "dt", "pre"} | {f"h{n}" for n in range(1, 7)},
+                     key=len, reverse=True)
+_AHEAD = r"(?=/?(?:" + "|".join(_LINE_NAMES) + r")(?![\w:.-]))"
+LITERAL_LT, ESCAPED_LT = re.compile("<" + _AHEAD), re.compile("&lt;" + _AHEAD)
+HASH = "&#35;"  # «# » escrito al principio de un párrafo: en su línea, así; sin escapar, el párrafo pasaba a título
+
+
+def line_unescape(text):
+    """HTML del libro -> texto de una línea del editor: html.unescape, salvo un «&lt;b>» de texto, que sigue escapado
+    (ESCAPED_LT). shortcut: «&lt;b>» escrito tal cual como texto sale «<b>» (ambiguo; nadie lo escribe)."""
+    return html.unescape(ESCAPED_LT.sub("\x00", text)).replace("\x00", "&lt;")
+HEADING_TAGS = {f"h{n}" for n in range(1, 7)}
+# Etiqueta de apertura de un párrafo al principio de una línea del editor (Block.opening)
+OPENING = re.compile(r'<(p|h[1-6]|li|div|blockquote|dd|dt|pre)((?:\s+[\w:.-]+="[^"<>]*")*)\s*>')
+_SINGLE_QUOTED = re.compile(r"""(\s[\w:.-]+\s*=\s*)'([^'<>]*)'""")
+
+
+def double_quoted(markup):
+    """Los atributos entre comillas simples (<p class='x'>, válidos en XHTML) entre dobles, como los escribe la app:
+    el editor solo entendía las dobles y enseñaba la etiqueta como texto, y write_epub fallaba con ella."""
+    if "'" not in markup:
+        return markup
+    return re.sub(r"<[A-Za-z][^<>]*>", lambda tag: _SINGLE_QUOTED.sub(
+        lambda m: f'{m[1]}"{m[2].replace(chr(34), "&quot;")}"', tag[0]), markup)
+
+
+# Título de capítulo que no se ve (sí en el índice): un capítulo de solo una ilustración con su nombre
+HIDDEN_TITLE = '<h1 class="oculto" style="display: none">'
+RAW_LINK = re.compile(r'&lt;a((?:\s+[\w:.-]+="[^"<>]*")+)\s*&gt;(.*?)&lt;/a&gt;', re.S)  # el par entero
+# nota al pie en el editor de texto; puede llevar corchetes dentro («[Nota: ver [Arco 2].]»)
+NOTE_MARK = re.compile(r"\[Nota: ((?:[^\[\]]|\[[^\[\]]*\])+)\]")
+# Enlace escrito en el editor, ya escapado: solo direcciones web (un javascript: no sirve en un libro)
+LINK_MARK = re.compile(r'&lt;a href="(https?://[^"\s<>]+)"&gt;(.*?)&lt;/a&gt;')
+CENTER = "<center>"  # al principio de una línea del editor: párrafo centrado (carta, cartel)
+FRAME = "<marco>"  # al principio de una línea del editor: párrafo dentro de un recuadro (ventana de estado)
+RIGHT = "<derecha>"  # al principio de una línea del editor: párrafo a la derecha (firma de una carta)
+# Estilos de lista del editor, con su nombre de CSS (list-style-type): viñetas y numeradas, como en Word
+LIST_STYLES = ("disc", "circle", "square", "decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman")
+# alineación de Block -> prefijo de su línea. Un recuadro puede ir centrado o a la derecha; un elemento de lista
+# lleva el estilo de su lista ("list-decimal")
+# Tipos de recuadro de la cinta («Recuadro ▾»): cada recuadro el suyo, sin escribir CSS
+BOX_KINDS = {"juego": "Pantalla de juego", "carta": "Carta o mensaje", "nota": "Nota del traductor",
+             "cita": "Cita destacada"}
+# Su aspecto en un párrafo suelto (el escritor fiel parchea el párrafo, no lo mete en un <div>)
+BOX_INLINE = {"juego": "background-color: #000000; color: #ffffff; padding: 0.4em 0.8em",
+              "carta": "border: 1px solid #b9a77f; background-color: #fbf6e9; color: #3a3226; font-style: italic; "
+                       "padding: 0.4em 0.8em",
+              "nota": "border-left: 4px solid #8a8a8a; background-color: #f2f2f2; color: #333333; font-size: 0.85em; "
+                      "padding: 0.3em 0.8em",
+              "cita": "font-style: italic; font-size: 1.1em; padding: 0.3em 0.8em"}
+TABLE_CELL = re.compile(r"[ \t]*\|[ \t]*")  # « | » entre las celdas de una fila de tabla del editor (conserva vacías)
+ALIGN_PREFIX = ({"center": CENTER, "frame": FRAME, "right": RIGHT, "frame-center": "<marco centro>",
+                 "frame-right": "<marco derecha>", "table": "<tabla>", "table-head": "<tabla cabecera>"}
+                | {f"list-{style}": f"<lista {style}>" for style in LIST_STYLES}
+                | {f"frame{'-' + side if side else ''}:{kind}": f"<marco {kind}{' ' + word if word else ''}>"
+                   for kind in BOX_KINDS for side, word in (("", ""), ("center", "centro"), ("right", "derecha"))})
+
+
+def table_row(body, head=False):
+    """Fila de tabla del editor («Nivel | 5») en XHTML: una tabla de una fila de ancho fijo, para que las de un mismo
+    número de columnas casen unas con otras (el escritor fiel parchea párrafo a párrafo, sin agruparlos)."""
+    tag = "th" if head else "td"
+    cells, carried = [], ""
+    for cell in TABLE_CELL.split(body):
+        # una negrita que cruza celdas («<b>A | B</b>», Ctrl+B en la fila entera) se cierra y se reabre en cada una:
+        # partida tal cual daba <td><b>A</td><td>B</b></td>, XHTML roto
+        cell = carried + cell.strip()
+        opened = _unclosed(cell)
+        cells.append(f"<{tag}>{cell}{''.join(f'</{name}>' for name, _ in reversed(opened))}</{tag}>")
+        carried = "".join(whole for _, whole in opened)
+    return f'<table class="tabla"><tr>{"".join(cells)}</tr></table>'
+
+
+def _unclosed(text):
+    """Las etiquetas que text deja abiertas, en orden: [(nombre, etiqueta entera)]. Un cierre de más se ignora."""
+    stack = []
+    for m in re.finditer(r"<(/?)([A-Za-z][\w:.-]*)[^<>]*?(/?)>", text):
+        if m[3] or m[2].lower() in VOID_ELEMENTS:
+            continue
+        if not m[1]:
+            stack.append((m[2], m[0]))
+        elif stack and stack[-1][0] == m[2]:
+            stack.pop()
+    return stack
+
+
+def link_targets(text, resolve):
+    """Enlaces internos del editor (href="lnc:cap:Título") con su archivo: resolve(título) -> href ("#" si no está)."""
+    from urllib.parse import unquote
+    return re.sub(r'href="lnc:cap:([^"]*)"', lambda m: f'href="{html.escape(resolve(unquote(m[1])) or "#")}"', text)
+
+
+def box_kind(align):
+    """Tipo del recuadro de una alineación («frame-center:carta» -> «carta»); "" si es el de siempre o no es uno."""
+    return align.partition(":")[2] if align.startswith("frame") else ""
+
+
+
+def split_prefix(line):
+    """(prefijo, resto) de una línea de section_text: "# " de un título, el de una alineación o la etiqueta de
+    apertura del párrafo (Block.opening). Todo el que lea líneas lo quita aquí."""
+    if m := OPENING.match(line):
+        return m[0], line[m.end():]
+    for prefix in ("# ", *ALIGN_PREFIX.values()):
+        if line.startswith(prefix):
+            return prefix, line[len(prefix):]
+    return "", line
+# Versalitas en el libro: <small> y no <span>, que cortaría la nota (<span class="nota">…</span>) que la lleve
+SC_OPEN, SC_CLOSE = '<small class="sc">', "</small>"
+BULLETS = "■◆●▪•◇□▶►◼"  # viñetas: dentro de un recuadro, las líneas sin ella van sangradas bajo la anterior
+
+
+def section_text(book, start, end):
+    """Texto editable de los bloques start..end-1: un párrafo por línea (con <i>/<b>), "# " delante
+    de un título, y las ilustraciones y separadores como marcas "[Ilustración N]" / "[Separador N]"
+    (N, el índice del bloque) para poder moverlos o borrarlos."""
+    return "\n\n".join(_line(book.blocks[k], k) for k in range(start, end))
+
+
+def _line(b, k):
+    """Línea de section_text del bloque b, que es el número k del libro."""
+    if b.kind in ("p", "heading") and b.opening:
+        text = NOTE.sub(r"[Nota: \1]", b.html).replace(SC_OPEN, "<sc>").replace(SC_CLOSE, "</sc>")
+        return b.opening + line_unescape(text)
+    if b.kind == "p":
+        prefix = ALIGN_PREFIX.get(b.align, "")
+        text = line_unescape(NOTE.sub(r"[Nota: \1]", b.html).replace(SC_OPEN, "<sc>").replace(SC_CLOSE, "</sc>"))
+        return prefix + (HASH + text[1:] if not prefix and text.startswith("# ") else text)
+    if b.kind == "heading":  # su nota, como en un párrafo: salía como <span class="nota"> y se rehacía al guardar
+        return "# " + line_unescape(NOTE.sub(r"[Nota: \1]", b.html).replace(SC_OPEN, "<sc>").replace(SC_CLOSE, "</sc>"))
+    if is_rule(b):
+        return "<hr/>"
+    return f"[{'Ilustración' if b.kind == 'image' else 'Separador'} {k}]"
+
+
+def is_rule(b):
+    """Una raya <hr> (del EPUB o escrita en el código): el elemento de HTML tal cual, nunca un separador de escena."""
+    return b.kind == "break" and b.tag == "hr" and not b.image and not b.html
+
+
+def _balanced(out):
+    """Cada etiqueta abierta se cierra, en orden (las vacías, como <br/>, no cuentan)."""
+    stack = []
+    for close, tag, empty in re.findall(r"<(/?)([A-Za-z][\w:.-]*)[^<>]*?(/?)>", out):
+        if empty or tag.lower() in VOID_ELEMENTS:
+            continue
+        if not close:
+            stack.append(tag)
+        elif not stack or stack.pop() != tag:
+            return False
+    return not stack
+
+
+def _raw_tag(m):
+    """Etiqueta de un EPUB de entrada escrita en el editor (furigana, span con clase): vuelve a ser etiqueta."""
+    return f"<{m[1]}{m[2]}{m[3]}{'/' if m[4] or m[2] in VOID_ELEMENTS else ''}>"
+
+
+def _raw_link(m):
+    """Enlace escrito en el editor (nota de un EPUB, web): vuelve a ser enlace. Uno javascript: se queda como texto."""
+    return m[0] if "javascript:" in m[1].lower() else f"<a{m[1]}>{m[2]}</a>"
+
+
+def _inline(text):
+    """Línea escrita por el usuario a XHTML: escapada, salvo <i> y <b>, que se conservan si están bien
+    cerradas; si no, se quitan para no romper el EPUB. "[Nota: …]" vuelve a ser la nota al pie, si
+    dentro las etiquetas también cierran (si no, cruzarían el límite de la nota)."""
+    out = html.escape(BAD_XML.sub("", text), quote=False)  # un control rompe el XML
+    out = "#" + out[len("&amp;#35;"):] if out.startswith("&amp;#35;") else out  # «&#35; »: un «# » de texto (HASH)
+    out = INLINE.sub(r"<\1\2>", re.sub("&amp;lt;" + _AHEAD, "\x00", out))  # «&lt;b>»: el texto «<b>», no negrita
+    out = RAW_LINK.sub(_raw_link, RAW_TAG.sub(_raw_tag, out))
+    out = out if _balanced(out) else TAGS.sub("", out)
+    out = LINK_MARK.sub(lambda m: f'<a href="{m[1]}">{m[2]}</a>' if _balanced(m[2]) else m[0], out)
+    out = NOTE_MARK.sub(lambda m: f'<span class="nota">{m[1]}</span>' if _balanced(m[1]) else m[0], out)
+    return ICON_MARK.sub(r"<\1>", out).replace("<sc>", SC_OPEN).replace("</sc>", SC_CLOSE).replace("\x00", "&lt;")
+
+
+def edit_section(book, start, end, text, folder=None, exact=False):
+    """Cambia los bloques start..end-1 por el texto editado (formato de section_text). Las marcas
+    recuperan su ilustración o separador; "# Título" crea un título; una línea de solo símbolos
+    ("* * *") crea un separador; "[Imagen nombre]", una ilustración nueva con ese archivo de folder. Ajusta book.candidates y devuelve {índice viejo: índice nuevo} de los
+    bloques que siguen en el libro (los párrafos se sustituyen: no están). exact: el texto es de ahora (el editor
+    escribe «<center>»); sin él, una revisión vieja: un párrafo centrado sin «<center>» sigue siendo el mismo."""
+    old = book.blocks
+    page = old[start - 1].page if start else 1
+    # Un párrafo o título sin cambios sigue igual (página, recuadro, centrado); lo cambiado o nuevo toma
+    # la página del anterior
+    # Línea -> sus bloques en orden: una repetida («「────ッ」») toma cada vez el siguiente, no siempre el primero
+    # (en un EPUB eso la escribía en el elemento de la otra)
+    same = {}
+    for k in range(start, end):
+        if old[k].kind in ("p", "heading"):
+            line = _line(old[k], k).strip()
+            for key in dict.fromkeys((line, line if exact else line.removeprefix(CENTER))):  # vieja: sin <center>
+                same.setdefault(key, []).append(old[k])
+    lines = [line for line in (line.strip() for line in text.splitlines()) if line]
+    # Párrafo cambiado en su sitio, uno por uno (errata, traducción): sigue siendo el mismo del PDF y conserva
+    # su página y su recuadro. Unir o partir párrafos no cuadra uno a uno y toma la página del anterior.
+    origin = {}
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [_line(old[k], k).strip() for k in range(start, end)],
+                                                      lines, autojunk=False).get_opcodes():
+        if op == "replace" and i2 - i1 == j2 - j1:
+            origin |= {j1 + n: (start + i1 + n, old[start + i1 + n]) for n in range(i2 - i1)
+                       if old[start + i1 + n].kind in ("p", "heading")}
+    new, kept, renamed_heads = [], {}, {}
+    for j, line in enumerate(lines):
+        m = TOKEN.fullmatch(line)
+        k = int(m.group(2)) if m else -1
+        picture = PICTURE.fullmatch(line)
+        if picture:  # sin su archivo, descartada: el bloque sigue ahí y los cambios de después cuadran
+            path = Path(folder) / picture[2] if folder else None
+            kind = "break" if picture[1] == "Separador" else "image"
+            new.append(Block(kind, page, image=path.read_bytes()) if path and path.is_file()
+                       else Block(kind, page, keep=False))
+            continue
+        if m and start <= k < end and k not in kept and old[k].kind == ("image" if m.group(1) == "Ilustración" else "break"):
+            kept[k] = start + len(new)
+            new.append(old[k])
+            page = old[k].page
+        elif line in same:
+            was = same[line].pop(0) if len(same[line]) > 1 else same[line][0]  # el último sirve a las copias de más
+            new.append(replace(was))  # copia: la línea puede estar dos veces
+            page = was.page
+        elif (opened := OPENING.match(line)) and line[opened.end():].strip():
+            tag = opened[1].lower()
+            new.append(Block("heading" if tag in HEADING_TAGS else "p", page, _inline(line[opened.end():].strip()),
+                             tag=tag, opening=opened[0]))
+        elif line.startswith("# ") and line[2:].strip():
+            new.append(Block("heading", page, _inline(line[2:].strip())))
+        elif RULE_LINE.fullmatch(line):  # <hr>: el de antes si queda uno (EPUB: su elemento), si no uno nuevo
+            k = next((k for k in range(start, end) if is_rule(old[k]) and k not in kept), None)
+            if k is not None:
+                kept[k] = start + len(new)
+            new.append(old[k] if k is not None else Block("break", page, "", tag="hr"))
+        elif SCENE_BREAK.fullmatch(line):
+            new.append(Block("break", page, html.escape(line, quote=False)))
+        else:
+            prefix, rest = split_prefix(line)
+            align = next((a for a, p in ALIGN_PREFIX.items() if p == prefix), "")
+            new.append(Block("p", page, _inline(rest.strip() if align else line), align=align))
+        if j in origin and new[-1].kind in ("p", "heading") and not (m or line in same):
+            old_k, was = origin[j]
+            page = new[-1].page = was.page
+            new[-1].rect = was.rect
+            now = new[-1]
+            if was.src and was.kind in ("p", "heading"):  # EPUB de entrada: se escribe en el mismo elemento
+                now.src, now.orig, now.title = was.src, was.orig, was.title
+                now.tag = now.tag or was.tag
+            if was.kind == now.kind == "heading":
+                now.image = was.image  # el título dibujado (Witch 1) sigue con su nombre corregido o traducido
+                renamed_heads[old_k] = start + len(new) - 1  # un título editado sigue siendo capítulo si lo era
+            # Traducido sin la marca (revisiones de antes de los recuadros, o la IA la quitó): sigue en su recuadro
+            # y con su viñeta. Quitar solo el recuadro deja el mismo texto, y eso no se toca.
+            if (was.kind == now.kind == "p" and was.align == "frame" and not now.align
+                    and _plain(was) != _plain(now)):
+                now.align = "frame"
+                bullet = _plain(was)[:1]
+                if bullet in BULLETS and _plain(now)[:1] not in BULLETS:
+                    now.html = f"{bullet} {now.html}"
+    if new and start < end and old[start].shell and not new[0].shell:  # la cabecera sigue con su capítulo
+        new[0] = replace(new[0], shell=old[start].shell)
+    book.blocks = old[:start] + new + old[end:]
+    mapping = _Shift(start, end, len(new) - (end - start), kept, len(old))
+    book.candidates = [mapping[k] if k in mapping else renamed_heads[k]
+                       for k in book.candidates if k in mapping or k in renamed_heads]
+    return mapping
+
+
+def set_title_html(book, k, text):
+    """El título k con el formato escrito en el editor (text: su línea sin «# »). Una lista nueva: el deshacer
+    de la ventana guarda la de antes."""
+    blocks = list(book.blocks)
+    blocks[k] = replace(blocks[k], html=_inline(text))
+    book.blocks = blocks
+
+
+class _Shift(collections.abc.Mapping):
+    """{índice viejo: nuevo} de edit_section, calculado al pedirlo: hecho entero, «Todos» de la búsqueda (920
+    párrafos de Eminence 7) llenaba 920 diccionarios de 8000 bloques y tardaba 0,6 s."""
+
+    def __init__(self, start, end, delta, kept, size):
+        self.start, self.end, self.delta, self.kept, self.size = start, end, delta, kept, size
+
+    def __getitem__(self, k):
+        if 0 <= k < self.start:
+            return k
+        if self.end <= k < self.size:
+            return k + self.delta
+        return self.kept[k]
+
+    def __iter__(self):
+        yield from range(self.start)
+        yield from self.kept
+        yield from range(self.end, self.size)
+
+    def __len__(self):
+        return self.start + len(self.kept) + self.size - self.end
+
+    def __repr__(self):
+        return repr(dict(self))
+
+
+
+@_memo  # el informe de calidad lo pide por párrafo tras cada edición
+def _letters(text):
+    return sum(map(str.isalpha, text))
+
+
+def _plain(block):
+    return _unhtml(block.html)
+
+
+@_memo  # tras una edición casi todos los párrafos siguen igual
+def _unhtml(text):
+    if "icono" in text:  # «así ♡ y» sin el icono es «así y», no «así  y»
+        text = ICON_TAG.sub("", text.replace(' <img class="icono"', '<img class="icono"'))
+    return html.unescape(TAGS.sub("", text))
+
+
+
+def move_section(book, start, end, dest):
+    """Mueve los bloques start..end-1 para que empiecen donde estaba el bloque dest (dest fuera del
+    tramo; len(blocks) los lleva al final). Ajusta book.candidates y devuelve {índice viejo: nuevo}."""
+    order = list(range(len(book.blocks)))
+    moved = order[start:end]
+    rest = order[:start] + order[end:]
+    at = rest.index(dest) if dest < len(order) else len(rest)
+    order = rest[:at] + moved + rest[at:]
+    mapping = {old: new for new, old in enumerate(order)}
+    book.blocks = [book.blocks[k] for k in order]
+    book.candidates = sorted(mapping[k] for k in book.candidates)
+    return mapping
+
+
+
+def _words_around(shown, start, end):
+    """Amplía start..end a palabras enteras; si no abarca nada (falta algo, como un «de»), a la palabra de antes
+    y la de después: un subrayado de un espacio no se ve."""
+    if start == end:
+        while start > 0 and shown[start - 1].isspace():
+            start -= 1
+    while start > 0 and not shown[start - 1].isspace():
+        start -= 1
+    while end < len(shown) and not shown[end].isspace():
+        end += 1
+    return start, end
+
+
+def shown_text(b, k):
+    """El texto del bloque k como lo muestra el editor: sin etiquetas, con «[Nota: …]» y el icono como un carácter.
+    Sobre él van las posiciones de Issue.span (el informe lo enseña con lo señalado resaltado)."""
+    shown = TAGS.sub("", ICON.sub("￼", _line(b, k)))  # en la hoja, el icono es un objeto: un carácter
+    return shown[2:] if b.kind == "heading" else shown
+
+

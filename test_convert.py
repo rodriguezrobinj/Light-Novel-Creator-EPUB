@@ -1334,11 +1334,11 @@ def test_trace_svg_enforces_work_pixel_cap_and_avoids_recursion_error():
         data = page.get_pixmap(dpi=72).tobytes("png")
         convert.trace_svg.cache_clear()
         seen_pixels.clear()
-        convert._without_specks = spy_specks
+        convert.svg._without_specks = spy_specks
         try:
             svg = convert.trace_svg(data)
         finally:
-            convert._without_specks = orig_specks
+            convert.svg._without_specks = orig_specks
         assert svg and seen_pixels and max(seen_pixels) <= 85_000, (ww, hh, seen_pixels)
 
     # peine 1400×34 con dientes verticales cada 2 px y size=234: antes lanzaba RecursionError en _simplify
@@ -2348,10 +2348,14 @@ def test_log_summary_groups_errors_freezes_and_slow_work():
         "AttributeError: 'NoneType' object has no attribute 'findBlock'",
         "2026-11-20 18:00:05,000 ERROR   10 [app] Traceback (most recent call last):",
         "AttributeError: 'NoneType' object has no attribute 'findBlock'",
-        "2026-11-20 18:00:06,000 INFO    10 [app] Trabajo _analyze: hecho en 4.0 s"])
+        "2026-11-20 18:00:06,000 INFO    10 [app] Trabajo _analyze: hecho en 4.0 s",
+        # desde lnc/: el archivo de dentro del paquete, aunque no esté en la lista de antes
+        "2026-11-20 18:00:07,000 WARNING 10 [congelada] La ventana no respondió 2.0 s tras «y». Estaba en: 1 de 1",
+        r'  File "C:\x\lnc\ventana\app.py", line 3, in show_book',
+        r'  File "C:\x\lnc\motor\convert\pdf_layout.py", line 5, in _rows'])
     out = registro.summary(text)
     assert "1 sesiones" in out and "2 × AttributeError: 'NoneType' object has no attribute 'findBlock'" in out, out
-    assert "1 × editor.insert_lines: 1.5 s" in out, out
+    assert "1 × editor.insert_lines: 1.5 s" in out and "1 × pdf_layout._rows: 2.0 s" in out, out
     assert "convert.analyze: 1 · 3.50 s" in out and "app._analyze: 1 · 4.00 s" in out, out
     assert registro.summary("") == "El registro está vacío."
     # La memoria del proceso: salía «None MB» en el .exe (el HANDLE de 64 bits cortado por ctypes)
