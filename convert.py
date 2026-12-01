@@ -4020,6 +4020,15 @@ def trace_svg(data, size=128):
             return ""
         if pix.colorspace and pix.colorspace.n not in (1, 3):  # CMYK, paleta
             pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        # un adorno pequeño en un lienzo enorme (kugiri.jpg: 95×2048 casi todo blanco) se escalaba entero y perdía
+        # las rayas finas: se recorta a lo que no es fondo, a resolución original, y se traza el recorte
+        gray = pymupdf.Pixmap(pymupdf.csGRAY, pix)
+        box = _content_box(gray)
+        if box:
+            x0, y0, x1, y1 = box
+            n, s, gw = gray.n, gray.samples, gray.width
+            crop = b"".join(s[(y * gw + x0) * n:(y * gw + x1) * n] for y in range(y0, y1))
+            return trace_svg(pymupdf.Pixmap(pymupdf.csGRAY, x1 - x0, y1 - y0, crop, gray.alpha).tobytes("png"), size)
         orig_w, orig_h = pix.width, pix.height
         # trabajar a más resolución en adornos pequeños conserva rayas finas y esquinas con precisión subpíxel
         out_scale = min(size / max(orig_h, 1), size * 6 / max(orig_w, 1), 4.0)
@@ -4132,7 +4141,7 @@ def trace_svg(data, size=128):
                 if s > cut and (lmin[i] > cut or s >= thresh[i]):
                     fg[i] = 1
 
-    fg = _without_specks(fg, w, h)
+    fg = _without_specks(_bridge_diagonals(fg, w), w, h)
     # caja ajustada a la figura
     x0, y0, x1, y1 = w, h, 0, 0
     for y in range(h):
@@ -4685,6 +4694,47 @@ def _path_d(poly, is_corner, sx, sy, tol=1.0):
         emit_q(p, b_pt)
     cmds.append("Z")
     return "".join(cmds) if len(cmds) > 2 else ""
+
+
+def _bridge_diagonals(fg, w):
+    """fg con un píxel de puente entre los que solo se tocan en diagonal: una raya de 1 px en escalera se partía en
+    motas (motas y trazado van por 4 vecinos) y desaparecía."""
+    last = len(fg) - w
+    i = fg.find(1)
+    while 0 <= i < last:
+        x = i % w
+        if x + 1 < w and fg[i + w + 1] and not fg[i + 1] and not fg[i + w]:
+            fg[i + 1] = 1
+        if x > 0 and fg[i + w - 1] and not fg[i - 1] and not fg[i + w]:
+            fg[i + w] = 1
+        i = fg.find(1, i + 1)
+    return fg
+
+
+def _content_box(pix):
+    """Caja (x0, y0, x1, y1) con margen de lo que no es fondo (alfa, o gris frente a las esquinas) de un Pixmap gris;
+    None si recortaría poco o el fondo es un degradado (entonces trace_svg trabaja con la imagen entera)."""
+    w, h, n, s = pix.width, pix.height, pix.n, pix.samples
+    ch = s[n - 1::n] if pix.alpha else s
+    corners = sorted((ch[0], ch[w - 1], ch[(h - 1) * w], ch[w * h - 1]))
+    if corners[3] - corners[0] > 40:
+        return None
+    bg = (corners[1] + corners[2]) // 2
+    lut = bytes(1 if abs(v - bg) > 24 else 0 for v in range(256))  # 24: por encima del ruido de un JPG
+    x0, y0, x1, y1 = w, h, 0, 0
+    for y in range(h):
+        row = ch[y * w:(y + 1) * w].translate(lut)
+        a = row.find(1)
+        if a >= 0:
+            x0, x1 = min(x0, a), max(x1, row.rfind(1) + 1)
+            y0, y1 = min(y0, y), y + 1
+    if x1 <= x0:
+        return None
+    pad = max(3, (x1 - x0 + y1 - y0) // 30)  # margen de fondo: las esquinas del recorte siguen siendo fondo
+    box = (max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad))
+    if (box[2] - box[0]) * (box[3] - box[1]) > 0.6 * w * h:
+        return None
+    return box
 
 
 def _otsu(counts):

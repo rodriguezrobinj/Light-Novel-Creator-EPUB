@@ -1167,6 +1167,23 @@ def test_trace_svg_keeps_thin_diagonal_and_crisp_bar_corners():
     assert convert.trace_svg(empty.tobytes("png")) == ""
 
 
+def test_trace_svg_crops_small_ornament_on_tall_canvas_before_scaling():
+    """Un adorno pequeño en un lienzo enorme casi todo blanco (kugiri.jpg de un EPUB japonés: 95×2048) se recorta
+    antes de escalar: antes se reducía 16 veces, salía en 2×11 y perdía la raya diagonal fina."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=95, height=2048)
+    page.draw_rect(pymupdf.Rect(33, 770, 48, 860), color=None, fill=(0, 0, 0))  # barra de arriba
+    page.draw_rect(pymupdf.Rect(46, 830, 62, 955), color=None, fill=(0, 0, 0))  # barra de abajo, desplazada
+    page.draw_line((5, 905), (88, 822), color=(0, 0, 0), width=1)  # raya diagonal fina
+    data = page.get_pixmap(dpi=72).tobytes("jpg")
+    svg = convert.trace_svg(data)
+    vw, vh = map(float, re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg).groups())
+    assert vh >= 64, svg[:160]
+    # la diagonal (x 5–88) ensancha la figura: solo las barras (x 33–62) darían ~0,16
+    assert 0.35 <= vw / vh <= 0.55, (vw, vh)
+    assert 0.85 <= _svg_ink_ratio(data, svg) <= 1.20, _svg_ink_ratio(data, svg)
+
+
 def _svg_ink_ratio(data, svg):
     """Cociente entre la tinta total del SVG renderizado a la misma caja y la del original (1,0 = grosor fiel)."""
     orig = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.Pixmap(data))
@@ -1293,10 +1310,10 @@ def test_trace_svg_ignores_semitransparent_background():
     svg_sq = convert.trace_svg(data_sq)
     w_sq, h_sq = map(float, re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg_sq).groups())
     assert 0.45 < w_sq / h_sq < 0.55, (w_sq, h_sq)
-    data_rect = _rgba_png(128, 256, (0, 0, 0, 64), [(32, 64, 96, 192, (0, 0, 0, 255))])
+    data_rect = _rgba_png(160, 256, (0, 0, 0, 64), [(48, 64, 112, 192, (0, 0, 0, 255))])
     svg_rect = convert.trace_svg(data_rect)
     w_r, h_r = map(float, re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg_rect).groups())
-    assert 0.45 < w_r / h_r < 0.55 and h_r < 80, (w_r, h_r)  # recortado al 64×128 (alto ~64, no ~128)
+    assert 0.45 < w_r / h_r < 0.55, (w_r, h_r)  # recortado al 64×128 (1:2), no al lienzo 160×256 (0,625)
 
 
 def test_trace_svg_enforces_work_pixel_cap_and_avoids_recursion_error():
