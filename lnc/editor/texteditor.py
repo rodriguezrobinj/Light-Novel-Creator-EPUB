@@ -337,8 +337,8 @@ class TextEditor:
         QShortcut(QKeySequence("Ctrl+Shift+P"), win, self.open_palette)
         self.reading, self.speaker = None, None  # párrafo que se lee en voz alta (QTextBlock) y la voz (Speaker)
         self.colors = theme.colors(app.dark)
-        editor.IMAGES = _images()
-        editor.LINK_COLOR = self.colors["acc"]  # el azul fijo apenas se leía sobre la hoja oscura (3:1)
+        editor.objects.IMAGES = _images()
+        editor.formats.LINK_COLOR = self.colors["acc"]  # el azul fijo apenas se leía sobre la hoja oscura (3:1)
         # Un EPUB se ve con su CSS y sus fuentes (las clases de sus párrafos); un PDF, con la hoja de siempre
         origin = app.book.origin
         stamp = (os.path.getmtime(origin), os.path.getsize(origin)) if origin and os.path.exists(origin) else None
@@ -1018,7 +1018,7 @@ class TextEditor:
     def recolor(self, dark):
         """Tema cambiado con el editor abierto: iconos de la cinta, colores de la hoja, código y panel de archivos."""
         self.colors = theme.colors(dark)
-        editor.LINK_COLOR = self.colors["acc"]
+        editor.formats.LINK_COLOR = self.colors["acc"]
         self.sheet.tags = theme.editor_tags(dark)
         seen = set()
         for page in self.pages.values():
@@ -3343,8 +3343,8 @@ class TextEditor:
         pictures = {}
         for line in lines:  # imágenes puestas en esta sesión: su archivo en la carpeta del programa
             m = convert.PICTURE.fullmatch(line.strip())
-            if m and editor.IMAGES and (Path(editor.IMAGES) / m[2]).is_file():
-                pictures[line.strip()] = (Path(editor.IMAGES) / m[2]).read_bytes()
+            if m and editor.objects.IMAGES and (Path(editor.objects.IMAGES) / m[2]).is_file():
+                pictures[line.strip()] = (Path(editor.objects.IMAGES) / m[2]).read_bytes()
         files, objects, path, head, body = websheet.sources(self.app.book, start, end, lines, pictures,
                                                             self.app.horizontal_var.get())
         if "webview" in self.pending:  # una carga para ver, pendiente: esta la sustituye
@@ -4712,7 +4712,7 @@ class TextEditor:
         draft = copy.copy(book)  # el libro con este capítulo como está en la hoja; el de la ventana no se toca
         draft.blocks, draft.candidates = list(book.blocks), list(book.candidates)
         try:
-            convert.edit_section(draft, start, end, text, editor.IMAGES, exact=True)
+            convert.edit_section(draft, start, end, text, editor.objects.IMAGES, exact=True)
             stop = end + len(draft.blocks) - len(book.blocks)
             # Con un EPUB, también el archivo de sus notas (notas.xhtml): sin él, la vista previa quitaba el enlace de
             # cada llamada y la nota emergente no salía

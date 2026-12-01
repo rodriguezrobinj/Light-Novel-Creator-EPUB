@@ -2518,12 +2518,12 @@ def test_editor_opens_without_extra_work_and_without_holes():
         convert.Block("p", 1, f"Párrafo {n} con <i>cursiva</i> y algo más de texto para que ocupe.") for n in range(200)]
     window.pdf = make_novel()
     window.show_book(convert.Book("Libro", "", b"", blocks, [0]))
-    dumped, real = [0], editor._lines
+    dumped, real = [0], editor.document._lines
 
     def count(block):
         dumped[0] += 1
         return real(block)
-    editor._lines = count
+    editor.document._lines = count
     try:
         ed = app.TextEditor(window, "0", *window.section_bounds(0))
         root.update()
@@ -2537,7 +2537,7 @@ def test_editor_opens_without_extra_work_and_without_holes():
             block = block.next()
         flags = ed.win.windowFlags()
     finally:
-        editor._lines = real
+        editor.document._lines = real
         ed.win.done(0)
         window.close()
     assert changed == [] and dumped_at_open < 20, (len(changed), dumped_at_open)
@@ -2557,18 +2557,18 @@ def test_editor_code_view_paints_each_line_once():
     window.pdf = make_novel()
     window.show_book(convert.Book("Libro", "", b"", blocks, [0]))
     ed = app.TextEditor(window, "0", *window.section_bounds(0))
-    painted, original = [0], editor.CodeLook.highlightBlock
+    painted, original = [0], editor.code_widgets.CodeLook.highlightBlock
 
     def count(self, text):
         painted[0] += 1
         return original(self, text)
-    editor.CodeLook.highlightBlock = count
+    editor.code_widgets.CodeLook.highlightBlock = count
     try:
         ed.show_view(1)
         root.update()
         lines = ed.code.blockCount()
     finally:
-        editor.CodeLook.highlightBlock = original
+        editor.code_widgets.CodeLook.highlightBlock = original
         ed.win.done(0)
         window.close()
     assert lines >= 301 and painted[0] <= lines + 5, (painted[0], lines)
@@ -6403,12 +6403,12 @@ def test_editor_sheet_colors_once_when_opening():
     qtk.app()
     calls = []
 
-    class Counted(editor.Look):
+    class Counted(editor.sheet.Look):
         def highlightBlock(self, text):
             calls.append(text)
             super().highlightBlock(text)
 
-    real, editor.Look = editor.Look, Counted
+    real, editor.sheet.Look = editor.sheet.Look, Counted
     try:
         sheet = editor.Sheet()
         sheet.resize(600, 400)
@@ -6425,7 +6425,7 @@ def test_editor_sheet_colors_once_when_opening():
         underlined = len(sheet.misspelled())
         sheet.close()
     finally:
-        editor.Look = real
+        editor.sheet.Look = real
     assert opened == 60 and typed == 1, (opened, typed)
     assert underlined == 60, underlined
 
@@ -6850,7 +6850,7 @@ def test_text_editor_links_take_the_theme_blue():
         it += 1
     editor.win.done(0)
     window.close()
-    ed.LINK_COLOR = theme.colors(False)["acc"]  # las hojas sueltas de otras pruebas, como antes
+    ed.formats.LINK_COLOR = theme.colors(False)["acc"]  # las hojas sueltas de otras pruebas, como antes
     assert colors == [theme.colors(True)["acc"]], colors
 
 
@@ -10390,7 +10390,7 @@ def test_text_editor_unlink_restores_text_color():
     content = sheet.content()
     editor.win.done(0)
     window.close()
-    assert blue == sheet_module.QColor(sheet_module.LINK_COLOR).name(), blue
+    assert blue == sheet_module.QColor(sheet_module.formats.LINK_COLOR).name(), blue
     assert not f.isAnchor() and not f.fontUnderline() and not f.hasProperty(f.Property.ForegroundBrush), f
     assert "<a" not in content, content
 
@@ -19761,11 +19761,15 @@ def test_style_guide_tokens_icons_and_no_loose_colors():
     emoji = re.compile("[🀀-🗍🗏-🫿⚠⏮⏭⚙⛓❗⚓]")
     assert not [k for k, v in theme.ICONS.items() if emoji.search(v)], theme.ICONS
     allowed = {"lnc/qt/qtk.py": {"#f08c00"},
-               "lnc/ventana/options.py": set(), "lnc/editor/editor.py": {"#2a62c8", "#888888", "#2e9d4a"},
-               "lnc/ventana/report.py": set()}  # marcas que no cambian con el tema
+               "lnc/ventana/options.py": set(), "lnc/ventana/report.py": set()}
     root = Path(__file__).parent
     allowed.update({path.relative_to(root).as_posix(): {"#1f6fd1", "#7e57c2", "#f08c00"}
                     for path in (root / "lnc/ventana/app").rglob("*.py")})
+    editor_colors = {"formats.py": {"#2a62c8", "#888888"}, "document.py": {"#888888"}, "objects.py": {"#888888"},
+                     "sheet.py": {"#888888", "#2e9d4a"}}  # marcas que no cambian con el tema
+    editor_dir = root / "lnc/editor/editor"
+    allowed.update({path.relative_to(root).as_posix(): editor_colors.get(path.relative_to(editor_dir).as_posix(), set())
+                    for path in sorted(editor_dir.rglob("*.py"))})
     for name, colors in allowed.items():
         text = (root / name).read_text(encoding="utf-8")
         assert not emoji.findall(text), (name, emoji.findall(text))
@@ -20743,7 +20747,7 @@ def test_window_ux_ui_polish_and_live_theme_recolor():
         window.theme_var.set("Oscuro")
         window.apply_theme()
         dark_tags = dict(ed.sheet.tags)
-        dark_link = edmod.LINK_COLOR
+        dark_link = edmod.formats.LINK_COLOR
     finally:
         ed.win.done(0)
         window.theme_var.set("Claro")
