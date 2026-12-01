@@ -1,0 +1,537 @@
+"""Edición y sincronización de la hoja web."""
+
+import difflib
+import html
+import json
+import re
+from pathlib import Path
+
+import shiboken6
+from PySide6.QtCore import QEventLoop, QMimeData, QTimer
+from PySide6.QtGui import QTextCursor
+from PySide6.QtWidgets import QLabel, QMenu, QWidgetAction
+
+from lnc.motor import convert
+from lnc.editor import editor
+from lnc.motor import faithful
+from lnc.qt import qtk
+from lnc.util import sidefiles
+from lnc.qt import theme
+
+from .settings import LOG, WEB_POLL_MS, WEB_TAB
+
+
+def websheet_text_file(blocks):
+    from lnc.editor import websheet  # aquí: websheet trae editor y Qt
+    return websheet.text_file(blocks)
+
+
+class WebMixin:
+    """Mantiene sincronizadas la hoja web y la hoja Qt."""
+
+    def web_undo(self, redo):
+        """Deshacer (o rehacer) en la hoja web; sin nada que deshacer en Chromium, lo hecho por la hoja de Qt (lo que
+        pasó por on_sheet, o lo escrito antes de cambiar de capítulo) se deshace allí."""
+        def done(ok):
+            doc = self.sheet.document()
+            if not ok and self.book_wide():  # lo de otro capítulo: se pasa a él y se sigue en la hoja
+                self.flush_web(lambda: (self.web_done(), self.book_step(redo)))
+            elif not ok and (doc.isRedoAvailable() if redo else doc.isUndoAvailable()):
+                self.on_sheet(self.sheet.redo if redo else self.sheet.undo)
+        self.web.call("undo", redo, done=done)
+
+    def toggle_web(self):
+        """La pestaña «Hoja web» del panel, o vuelta a «Original»."""
+        if self.web is not None:
+            self.side_tabs.setCurrentIndex(0 if self.web_tab() else WEB_TAB)
+
+    def web_tab(self):
+        # al cerrarse el editor aún llegan cambios de foco, con las pestañas ya borradas
+        return self.web is not None and shiboken6.isValid(self.side_tabs) and self.side_tabs.currentIndex() == WEB_TAB
+
+    def doc_rev(self):
+        doc = self.sheet.document()
+        return id(doc), doc.revision()
+
+    def web_died(self):
+        """El proceso de Chromium murió (memoria, GPU): se sigue en la hoja, que ya tiene lo escrito en la web hasta su
+        último volcado, y la web se vuelve a cargar. Antes Aceptar y Cancelar esperaban su respuesta para siempre."""
+        LOG.warning("Editor: la hoja web se cerró (Chromium); se sigue en la hoja")
+        if self.web_on:
+            self.web_done()
+            self.sheet.setFocus()
+        self.tell("Chromium se cerró: lo escrito en la hoja web sigue en la hoja")
+        self.later("webview", 1000, self.refresh_web)  # cuando se pueda (WebSheet.recovering)
+
+    def refresh_web(self):
+        """La hoja web, sin el cursor en ella, enseña lo de la hoja: al cambiar de capítulo o tras escribir."""
+        if self.closed or not self.web_tab() or self.web_on:
+            return
+        if self.current[0] < 0:
+            self.web.show_note("«Contenido» es la lista de capítulos: se edita en la hoja de la izquierda.")
+            return
+        if self.web.recovering():  # recién muerto Chromium: cargar al momento cerraba la aplicación
+            self.later("webview", 1000, self.refresh_web)
+            return
+        if self.web.loaded and self.web_section == self.current and self.web_rev == self.doc_rev():
+            return
+        self.load_web(active=False)
+
+    def sync_web_live(self):
+        """La hoja web, sin el cursor en ella, sigue a la hoja al momento: solo cambian los párrafos que cambiaron,
+        sin recargar la página (recargar tardaba segundos y volvía arriba). Si algo no se puede (otro capítulo, una
+        imagen nueva), se recarga."""
+        if self.closed or self.web is None or self.web_on or not self.web_tab() or self.current[0] < 0:
+            return
+        if self.web_lines is None or self.web_section != self.current:
+            self.refresh_web()
+            return
+        if not self.web.loaded:  # cargando: web_ready la pone al día (recargar en cada tecla no acababa nunca)
+            return
+        from lnc.editor import websheet
+        new = [line for lines in self.sheet.all_lines() for line in lines]
+        old = self.web_lines
+        if new == old:
+            return
+        ops = []
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+            if op == "equal":
+                continue
+            fresh = new[j1:j2]
+            if any((convert.TOKEN.fullmatch(line.strip()) or convert.PICTURE.fullmatch(line.strip()))
+                   and line.strip() not in self.web_objects for line in fresh):
+                self.load_web(active=False)  # una ilustración que la página no tiene
+                return
+            ops.append([i1, i2, [websheet._element(line, self.web_objects, self.web_page) for line in fresh]])
+        self.web_lines, self.web_rev = new, self.doc_rev()
+
+        def done(ok):
+            if not ok:
+                self.load_web(active=False)
+                return
+            if any(i2 - i1 != len(htmls) for i1, i2, htmls in ops):  # párrafos de más o de menos: avisos en su sitio
+                self.web_marks()
+            elif self.show_changes_action.isChecked():
+                self.web.call("setChanges", *self.web_changes())
+            self.web.call("here", self.web_index(self.sheet.textCursor().block()), False, self.here_color())
+        self.web.call("splice", ops[::-1], done=done)
+
+    def activate_web(self):
+        """El cursor entró en la hoja web: desde ahora la cinta y lo escrito van a ella. Si la hoja cambió desde que se
+        cargó, antes se vuelve a cargar."""
+        if self.web_on or not self.web_tab() or self.current[0] < 0:
+            return
+        if not self.web.loaded or self.web_section != self.current or self.web_rev != self.doc_rev():
+            self.load_web(active=True)
+            return
+        self.web_on, self.web_home, self.web_dirty = True, None, False
+        self.leaving = None  # lo de la última salida, ya hecho o perdido con la web
+        if self.reading is not None:  # la voz iba por párrafos de la otra hoja
+            self.stop_reading()
+        self.web_poll.start(WEB_POLL_MS)
+        self.web_marks()
+        self.fit_ribbon_to_view()
+        self.update_tools()
+
+    def load_web(self, active=True):
+        """Pone en la hoja web el capítulo de la hoja (con lo que lleve escrito). active: se escribe en ella."""
+        from lnc.editor import websheet
+        if self.web.recovering():  # recién muerto Chromium: cargar ya cerraba la aplicación
+            self.later("webload", 1000, lambda: self.load_web(active))
+            return
+        start, end = self.current
+        lines = [line for line in editor.dump(self.sheet.document()).split("\n\n") if line.strip()]
+        pictures = {}
+        for line in lines:  # imágenes puestas en esta sesión: su archivo en la carpeta del programa
+            m = convert.PICTURE.fullmatch(line.strip())
+            if m and editor.objects.IMAGES and (Path(editor.objects.IMAGES) / m[2]).is_file():
+                pictures[line.strip()] = (Path(editor.objects.IMAGES) / m[2]).read_bytes()
+        files, objects, path, head, body = websheet.sources(self.app.book, start, end, lines, pictures,
+                                                            self.app.horizontal_var.get())
+        if "webview" in self.pending:  # una carga para ver, pendiente: esta la sustituye
+            qtk.cancel(self.pending.pop("webview"))
+        text = websheet.page(lines, objects, head, body, path)
+        if self.app.book.vertical and self.app.horizontal_var.get():  # como saldrá: de izquierda a derecha
+            text = text.replace("</head>", f"<style>{faithful.HORIZONTAL_CSS}</style></head>", 1)
+        self.web.load_sheet(files, path, text)
+        self.web_lines, self.web_objects, self.web_page = lines, objects, path
+        self.web_on, self.web_dirty, self.web_home = active, False, None
+        self.web_base, self.web_section, self.web_rev = None, self.current, self.doc_rev()
+        if active:
+            self.web_poll.start(WEB_POLL_MS)
+        else:
+            self.web_poll.stop()
+
+    def web_ready(self):
+        """La hoja web cargó: sus marcas, el cursor en el párrafo del de la hoja y lo que esperaba (buscar)."""
+        self.web.call("dump", done=lambda d: setattr(self, "web_base", self.web_text(d)))  # sin tocar: la base
+        self.web.call("here", self.web_index(self.sheet.textCursor().block()), not self.web_on, self.here_color())
+        if self.web_on and self.leaving is None:  # tras un clic en la hoja de Qt, el cursor se queda allí
+            self.web.setFocus()
+        self.web_marks()
+        self.web.call("goHome", self.web_index(self.sheet.textCursor().block()))
+        if not self.web_on:  # lo escrito en la hoja mientras cargaba
+            self.later("webview", 0, self.sync_web_live)
+        then, self.web_then = self.web_then, None
+        if then:  # el de sheet_to_web acaba con web_settled, ya con la selección puesta
+            then()
+        else:
+            self.web_settled()
+
+    def web_settled(self):
+        """La hoja web volvió de on_sheet con su selección: lo pulsado mientras tanto, ahora."""
+        self.web_busy = False
+        if self.web_queue:
+            self.on_sheet(self.web_queue.pop(0))
+
+    def web_index(self, block):
+        """Número del párrafo de la hoja web (hijo de la hoja, como los carga load_web) del bloque de la hoja."""
+        if block.document() is not self.sheet.document():
+            return 0
+        return sum(len(lines) for lines in self.sheet.all_lines()[:block.blockNumber()])
+
+    def web_block(self, n):
+        """El bloque de la hoja del párrafo n de la hoja web (al revés que web_index)."""
+        doc = self.sheet.document()
+        for k, lines in enumerate(self.sheet.all_lines()):
+            n -= len(lines)
+            if n < 0:
+                return doc.findBlockByNumber(k)
+        return doc.lastBlock()
+
+    def poll_web(self):
+        """Cada poco, con la hoja web a la vista: el estado de la cinta, las palabras nuevas que revisar, el borrador
+        y el párrafo del cursor (el panel del original lo sigue)."""
+        if not self.web_on:
+            return
+        self.web.call("state", done=self.web_polled)
+        self.web.call("takeText", done=self.web_typed)
+
+    def web_polled(self, st):
+        if not self.web_on or not shiboken6.isValid(self.sheet):
+            return
+        self.web_state = json.loads(st) if st else {}
+        self.web_dirty = bool(self.web_state.get("dirty"))
+        self.update_tools()
+        self.sync_undo()  # también Rehacer: antes solo Deshacer seguía a la web
+        if self.web_state.get("wants") in ("undo", "redo"):  # Ctrl+Z o Ctrl+Y sin nada que hacer en Chromium
+            self.web_undo(self.web_state["wants"] == "redo")
+        if self.web_state.get("wants") == "paste":  # varios párrafos o una ilustración: los pega la hoja de Qt
+            self.web.call("takePasted", done=self.web_paste)
+        wants = str(self.web_state.get("wants") or "").split()
+        if len(wants) == 3 and wants[0] == "objeto" and wants[2].isdigit():  # Retroceso o Supr junto a un objeto
+            n, back = int(wants[2]), wants[1] == "atrás"
+            self.on_sheet(lambda: self.sheet.drop_object(self.web_block(n), back))
+        if isinstance(self.reading, int) and self.web_state.get("i", -1) != self.reading:
+            self.stop_reading()  # un clic o una tecla en otro párrafo: la voz se calla, como en la hoja
+        home = self.web_state.get("home", -1)
+        if home >= 0 and home != self.web_home:  # la hoja de Qt (oculta) al mismo párrafo: el panel dibuja su página
+            self.web_home = home
+            block = self.web_block(home)
+            if block.isValid() and block != self.sheet.textCursor().block():
+                self.sheet.setTextCursor(QTextCursor(block))
+
+    def web_paste(self, data):
+        """Lo pegado en la hoja web con varios párrafos o ilustraciones ([{html} o {token}]): Chromium lo dejaba
+        suelto fuera de los párrafos, o lo quitaba, y se perdía al volcar. Se pega en la hoja de Qt como allí (una
+        ilustración que ya está no se repite) y la web vuelve con el resultado."""
+        try:
+            items = json.loads(data or "[]")
+        except ValueError:
+            return
+        lines = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("token"):
+                lines.append(str(item["token"]))
+                continue
+            inner = str(item.get("html", ""))
+            try:
+                line = editor.from_code(f"<p>{inner}</p>").strip()
+            except ValueError:  # una etiqueta de fuera partida entre párrafos: su texto solo
+                line = html.unescape(re.sub(r"<[^>]*>", "", inner)).strip().replace("<", "&lt;")
+            if line:
+                lines.append(line)
+        if not lines:
+            return
+        mime = QMimeData()
+        mime.setData(editor.MIME, "\n\n".join(lines).encode("utf-8"))
+        self.on_sheet(lambda: self.sheet.insertFromMimeData(mime))
+
+    def web_text(self, dumped):
+        """lnc.dump() como texto de la hoja (websheet.lines_of), o None si no se pudo."""
+        from lnc.editor import websheet
+        if not dumped:
+            return None
+        try:
+            return websheet.lines_of(dumped, [x for lines in self.sheet.all_lines() for x in lines])
+        except ValueError as e:  # no debería pasar: Chromium siempre cierra sus etiquetas
+            sidefiles.log_error(f"Hoja web: {e}")
+            return None
+
+    def web_changes(self):
+        """(n.º de los párrafos cambiados, HTML de antes de cada párrafo) de la hoja web, en su orden. Lo de antes, solo
+        en el primero de los que vienen del mismo (Intro): la hoja web compara con él los que lo siguen; Chromium saca
+        su texto como el de la hoja (notas, saltos)."""
+        from lnc.editor import websheet
+        removed = self.change_colors()[1]
+        changed = {b.blockNumber() for b in self.sheet.changed_blocks()}
+        marked, before, n, block = [], [], 0, self.sheet.document().firstBlock()
+        deleted, gone, formats = self.sheet.look.deleted if self.sheet.look.changes else {}, [], []
+        for lines in self.sheet.all_lines():
+            original = editor.compared(block, self.sheet.look.firsts)
+            head = original is not None and len(lines) == 1 and editor.original_group(block)[1] == 0
+            above, below, joined = deleted.get(block.blockNumber(), ((), (), ()))
+            if above or below:  # quitados enteros: encima o debajo de este, como en la hoja
+                gone.append([n, " ¶ ".join(map(editor.removed_text, above)),
+                             n + len(lines) - 1, " ¶ ".join(map(editor.removed_text, below))])
+                # con ilustraciones o separadores: su imagen, en el CSS (attr() solo da texto)
+                doc = self.sheet.document()
+                pictures = [websheet.gone_css(editor.removed_pieces(side), removed, self.side_dark,
+                                              lambda n: editor.object_image(doc, n)) for side in (above, below)]
+                if any(pictures):
+                    gone[-1] += pictures
+            for line in lines:
+                # uno unido (Retroceso o Supr) se compara con los dos de antes, como en la hoja: su texto no es nuevo
+                before.append("".join(editor.to_code(x) for x in [original, *joined]) if head else None)
+                if block.blockNumber() in changed:  # una ilustración puesta también: la hoja web la recuadra
+                    marked.append(n)
+                if block.blockNumber() in changed and not (convert.TOKEN.fullmatch(line.strip())
+                                                           or convert.PICTURE.fullmatch(line.strip())):
+                    # mismo texto con otro formato (una palabra en cursiva): sus letras, como en la hoja; solo si
+                    # la línea no lleva saltos ni etiquetas vacías, que en la web no son letras
+                    if head and len(lines) == 1 and editor.plain_line(line) == block.text() == editor.plain_line(
+                            original) and not set(block.text()) & {editor.VOID_CHAR, editor.LINE_BREAK, "\ufffc"}:
+                        formats += [[n, a, size] for a, size in editor.format_spans(original, line)]
+                n += 1
+            block = block.next()
+        return marked, before, gone, formats
+
+    def web_marks(self):
+        """Marcas de la hoja web, las mismas que las de la hoja: palabras que no están, avisos del informe (del color
+        de su gravedad, en su trozo) y párrafos cambiados. Se pintan con resaltados de CSS: el HTML no cambia."""
+        if self.web is None or not self.web.loaded:  # también cuando solo enseña la hoja: sus cambios a la vista
+            return
+        from lnc.editor import websheet
+        colors = theme.mark_colors(self.app.dark)
+        levels = list(convert.LEVELS)
+        marked, before, gone, formats = self.web_changes()
+        issues, self.web_issues, n = [], {}, 0
+        block = self.sheet.document().firstBlock()
+        for lines in self.sheet.all_lines():
+            for line in lines:
+                if not (convert.TOKEN.fullmatch(line.strip()) or convert.PICTURE.fullmatch(line.strip())):
+                    text = block.text()
+                    for issue in self.block_issues(block):
+                        start, end = issue.span or (0, len(text))
+                        start, end = min(start, len(text)), min(end, len(text))
+                        start, end = (start, end) if end > start else (0, len(text))
+                        piece = text[start:end].replace(editor.VOID_CHAR, "").replace(editor.LINE_BREAK, "")
+                        self.web_issues[len(self.web_issues)] = issue
+                        issues.append({"id": len(self.web_issues) - 1, "i": n, "text": piece, "at": start,
+                                       "level": levels.index(issue.level) if issue.level in levels else 0})
+                n += 1
+            block = block.next()
+        data = {"spell": sorted(w.lower() for w in self.unknown - self.ignored_words), "issues": issues,
+                "changed": marked, "show": self.show_changes_action.isChecked(), "before": before, "gone": gone, "formats": formats,
+                "del_css": websheet.DEL_CSS % ((theme.css_color(colors["removed"]),) * 2 + (colors["changed"],)),
+                "colors": {"spell": self.sheet.tags.get("broken", {}).get("foreground", colors["Grave"]),
+                           "change": theme.css_color(colors["added"])},
+                "levels": [colors.get(level, colors["Grave"]) for level in levels]}
+        self.web.call("setMarks", json.dumps(data))
+        self.refill_nav()  # tras las marcas: el panel lista los avisos pintados
+
+    def web_menu(self, pos):
+        """Clic derecho en la hoja web, como en la hoja: sugerencias de la palabra que no está (ignorarla, añadirla al
+        diccionario), cada aviso de ese punto con su explicación, arreglo e ignorar, y deshacer, cortar, copiar,
+        pegar."""
+        from PySide6.QtWebEngineCore import QWebEnginePage
+
+        def show(data):
+            info = json.loads(data or "{}")
+            word = info.get("word", "")
+            menu = QMenu(self.web)
+            self.context, self.context_word, self.context_cursor, self.context_wait = menu, word, None, None
+            if word and word in self.unknown - self.ignored_words:
+                suggestions = self.suggestions.get(word)
+                if suggestions is None:
+                    self.request_suggestions(first=word)
+                for suggestion in suggestions or ():
+                    action = menu.addAction(suggestion, lambda s=suggestion: self.web.call("replaceWord", s))
+                    font = action.font()
+                    font.setBold(True)
+                    action.setFont(font)
+                if not suggestions:
+                    wait = menu.addAction("Buscando sugerencias…" if suggestions is None else "Sin sugerencias")
+                    wait.setEnabled(False)
+                    self.context_wait = wait if suggestions is None else None
+                menu.addAction("Ignorar", lambda: self.ignore_word(word))
+                menu.addAction("Añadir al diccionario de la serie", lambda: self.add_word(word))
+                menu.addSeparator()
+            colors = theme.level_colors(self.app.dark)  # de texto: el naranja del subrayado se leía a 3:1
+            for ident in info.get("issues", []):
+                issue = self.web_issues.get(ident)
+                if issue is None:
+                    continue
+                title = QLabel(f"● {issue.level} · {issue.title}")
+                title.setStyleSheet(f"color: {colors[issue.level]}; font-weight: bold; padding: 6px 12px 2px 12px;")
+                explain = QLabel(issue.problem)
+                explain.setWordWrap(True)
+                explain.setMaximumWidth(380)
+                explain.setStyleSheet("padding: 0 12px 6px 12px;")
+                for label in (title, explain):
+                    action = QWidgetAction(menu)
+                    action.setDefaultWidget(label)
+                    menu.addAction(action)
+                if issue.edit:
+                    change = self.fix_preview(issue)
+                    menu.addAction(f"Arreglar: «{change}»" if issue.edit[2] else "Arreglar: quitar este párrafo",
+                                   lambda i=issue: self.on_sheet(lambda: self.fix_issue(i, go_next=False)))
+                menu.addAction("Quitar comentario" if issue.kind == "comment" else "Ignorar este aviso",
+                               lambda i=issue: (self.ignore_issue(i), self.web_marks()))
+                menu.addAction("Aviso siguiente\tF8", self.next_issue)
+                menu.addSeparator()
+            self.web_menu_more(menu, info, word)
+            page = self.web.page()
+            for item in (("Deshacer", QWebEnginePage.WebAction.Undo), ("Rehacer", QWebEnginePage.WebAction.Redo),
+                         None, ("Cortar", QWebEnginePage.WebAction.Cut), ("Copiar", QWebEnginePage.WebAction.Copy),
+                         ("Pegar", QWebEnginePage.WebAction.Paste), None,
+                         ("Seleccionar todo", QWebEnginePage.WebAction.SelectAll)):
+                if item is None:
+                    menu.addSeparator()
+                else:
+                    menu.addAction(item[0], lambda a=item[1]: page.triggerAction(a))
+            menu.popup(self.web.mapToGlobal(pos))
+        self.web.call("at", pos.x(), pos.y(), done=show)
+
+    def web_menu_more(self, menu, info, word):
+        """Lo demás del clic derecho de la hoja (mark_menu) en la hoja web: cambiar la ilustración, comentario del
+        párrafo, volver al original y sinónimos. Lo que cambia el texto pasa por la hoja de Qt (on_sheet), con el
+        cursor donde se pulsó (lnc.at lo puso)."""
+        token = convert.TOKEN.fullmatch(info.get("token", ""))
+        if token and token[1] == "Ilustración":
+            k = int(token[2])
+            menu.addAction("Cambiar ilustración…", lambda: self.on_sheet(lambda: self.change_picture(k))).setToolTip(
+                "Para moverla, córtala (Ctrl+X) y pégala donde vaya")
+            menu.addSeparator()
+        if info.get("home") is None:
+            return
+        block = self.web_block(info["home"])
+        k = editor.source_of(block)
+        if k is not None and editor._is_text(block) and self.app.book.blocks[k].kind == "p":
+            has = any(i.kind == "comment" for i in self.block_issues(block))
+            menu.addAction("Cambiar comentario…" if has else "Comentario…",
+                           lambda: (self.edit_comment(block), self.web_marks()))
+        if info.get("edited") or self.sheet.can_restore(block, self.loaded()):
+            menu.addAction("Volver al original", lambda: self.on_sheet(self.restore_current))
+        if word and word.isalpha() and word not in self.unknown - self.ignored_words and self.app.spanish():
+            found = editor.synonyms(word)
+            if found:
+                sub = menu.addMenu("Sinónimos")
+                for synonym in found:
+                    shown = editor.match_case(word, synonym)
+                    sub.addAction(shown, lambda s=shown: self.web.call("replaceWord", s))
+        if menu.actions() and not menu.actions()[-1].isSeparator():
+            menu.addSeparator()
+
+    def on_sheet(self, fn):
+        """fn() en la hoja de Qt: con la hoja web, sobre lo escrito en ella y con su selección, y vuelta a la web
+        con el resultado y la selección. Así lo que Chromium no sabe hacer (versalitas, recuadro, unir…) también
+        se hace desde la hoja web."""
+        if not self.web_on:
+            fn()
+        elif self.web_busy:  # la anterior aún recarga la web: si no, esta volcaría la página vieja y la pisaría
+            self.web_queue.append(fn)
+        else:
+            self.web_busy = True
+            self.web_to_sheet(lambda: self.sheet_step(fn))
+
+    def sheet_step(self, fn):
+        try:
+            fn()
+        finally:  # aunque falle, la web vuelve y la cola sigue
+            self.sheet_to_web()
+
+    def web_to_sheet(self, then):
+        """Lo escrito en la hoja web pasa a la de Qt, su selección también (websheet.positions), y luego then()."""
+        from lnc.editor import websheet
+
+        def got(data):
+            info = json.loads(data or "{}")
+            texts, (i, s, e), to = info.get("texts", []), info.get("at") or (-1, 0, 0), info.get("to")
+
+            def at(n, pos):  # posición en la hoja de Qt de pos del párrafo n de la web
+                block = self.web_block(n)
+                table = websheet.positions(texts[n] if n < len(texts) else "", block.text())
+                return block.position() + table[min(pos, len(table) - 1)]
+
+            def flushed():
+                if 0 <= i < len(texts):
+                    cursor = self.sheet.textCursor()
+                    cursor.setPosition(at(i, s))
+                    cursor.setPosition(at(*to) if to else at(i, e), QTextCursor.MoveMode.KeepAnchor)
+                    self.sheet.setTextCursor(cursor)
+                then()
+            self.flush_web(flushed)
+        self.web.call("texts", done=got)
+
+    def sheet_to_web(self):
+        """Vuelve a cargar la hoja web con la hoja de Qt, con su selección."""
+        from lnc.editor import websheet
+        cursor, doc = self.sheet.textCursor(), self.sheet.document()
+        ends = []
+        for pos in (cursor.selectionStart(), cursor.selectionEnd()):
+            block = doc.findBlock(pos)
+            ends.append((self.web_index(block), block.text(), pos - block.position()))
+
+        def place():
+            def got(data):
+                texts = json.loads(data or "{}").get("texts", [])
+                spots = []
+                for n, qt, pos in ends:
+                    if n >= len(texts):
+                        self.web_settled()
+                        return
+                    spots.append((n, websheet.web_position(websheet.positions(texts[n], qt), pos)))
+                (i, a), (j, z) = spots
+                self.web.call("select", i, a, z, j, done=lambda _: self.web_settled())
+            self.web.call("texts", done=got)
+        self.web_then = place
+        # con el clic ya en la hoja (o saliendo de la web), se recarga sin darle el cursor
+        self.load_web(active=self.web_on and self.leaving is None)
+
+    def flush_web(self, then):
+        """Lo escrito en la hoja web pasa a la hoja de Qt (si cambió) y luego then()."""
+        self.web.call("dump", done=lambda dumped: (self.take_web(dumped), then()))
+
+    def take_web(self, dumped):
+        """lnc.dump() de la hoja web, a la hoja de Qt si se escribió en la web desde que cargó."""
+        text = self.web_text(dumped)
+        changed = self.web_base is None or text != self.web_base
+        if text is not None and changed and self.sheet.set_text(text):
+            self.web.call("rehome")  # la hoja de Qt ya tiene los párrafos de ahora
+            self.web_home = None
+        if text is not None:
+            self.web_base, self.web_rev = text, self.doc_rev()  # las dos hojas, iguales
+            self.web_lines = [line for lines in self.sheet.all_lines() for line in lines]
+
+    def web_done(self):
+        """La hoja web deja de ser donde se escribe; sigue a la vista si su pestaña lo está."""
+        self.web_on, self.web_dirty, self.web_busy, self.web_queue = False, False, False, []
+        self.web_poll.stop()
+        self.fit_ribbon_to_view()
+        self.update_tools()
+
+    def web_shown(self):
+        return self.side_web is not None and self.side_tabs.currentIndex() == 1
+
+    def sync_web(self):
+        """Pregunta a la hoja web si tiene cambios ahora mismo (como mucho 1 s): cerrar la ventana no espera al
+        sondeo, y lo escrito en el último medio segundo no contaba."""
+        if not self.web_on:
+            return
+        loop = QEventLoop()
+        self.web.call("state", done=lambda st: (self.web_polled(st), loop.quit()))
+        QTimer.singleShot(1000, loop.quit)
+        loop.exec()
