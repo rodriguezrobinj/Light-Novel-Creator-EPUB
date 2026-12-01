@@ -19760,9 +19760,11 @@ def test_style_guide_tokens_icons_and_no_loose_colors():
     # Excepción: U+1F5CE (documento) sale monocromo, comprobado dibujándolo con la fuente de Windows
     emoji = re.compile("[🀀-🗍🗏-🫿⚠⏮⏭⚙⛓❗⚓]")
     assert not [k for k, v in theme.ICONS.items() if emoji.search(v)], theme.ICONS
-    allowed = {"lnc/qt/qtk.py": {"#f08c00"},
-               "lnc/ventana/options.py": set(), "lnc/ventana/report.py": set()}
+    allowed = {"lnc/ventana/options.py": set(), "lnc/ventana/report.py": set()}
     root = Path(__file__).parent
+    qtk_dir = root / "lnc/qt/qtk"
+    allowed.update({path.relative_to(root).as_posix(): {"#f08c00"} if path == qtk_dir / "views.py" else set()
+                    for path in qtk_dir.rglob("*.py")})
     allowed.update({path.relative_to(root).as_posix(): {"#1f6fd1", "#7e57c2", "#f08c00"}
                     for path in (root / "lnc/ventana/app").rglob("*.py")})
     editor_colors = {"formats.py": {"#2a62c8", "#888888"}, "document.py": {"#888888"}, "objects.py": {"#888888"},
