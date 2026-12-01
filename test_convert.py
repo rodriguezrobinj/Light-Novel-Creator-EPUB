@@ -1084,6 +1084,253 @@ def test_separator_icon_traces_the_ornament_as_inline_svg():
     assert re.search(r'<item [^>]*href="Text/capitulo01.xhtml"[^>]*properties="svg"', own_opf), own_opf
 
 
+def ornament_bar_diagonal_png():
+    """Adorno sintético (a): barra vertical estrecha y raya diagonal fina (alfa antialias < 128) en PNG 68×130."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=68, height=130)
+    page.draw_rect(pymupdf.Rect(32.5, 10, 35.5, 120), color=None, fill=(0, 0, 0))  # barra estrecha 3×110 px
+    page.draw_line((8, 108), (60, 22), color=(0, 0, 0), width=0.45)  # raya diagonal fina antialias
+    return page.get_pixmap(dpi=72, alpha=True).tobytes("png")
+
+
+def ornament_paw_jpg(width=53, height=83):
+    """Adorno sintético (b): huella de 3 tonos (contorno negro, relleno gris medio, hueco blanco) en JPEG pequeño."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=width, height=height)
+    page.draw_oval(pymupdf.Rect(width * 0.18, height * 0.42, width * 0.82, height * 0.90),
+                   color=(0, 0, 0), fill=(0.55, 0.55, 0.55), width=max(1.5, width * 0.06))
+    page.draw_circle((width * 0.50, height * 0.66), width * 0.11, color=(1, 1, 1), fill=(1, 1, 1))
+    for tx, ty in ((0.26, 0.25), (0.50, 0.16), (0.74, 0.25)):
+        page.draw_circle((width * tx, height * ty), width * 0.11,
+                         color=(0, 0, 0), fill=(0.55, 0.55, 0.55), width=max(1.2, width * 0.05))
+    return page.get_pixmap(dpi=72).tobytes("jpg")
+
+
+def ornament_flourish_png():
+    """Adorno sintético (c): floritura curva con curvas de Bézier y círculos sobre fondo transparente."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=240, height=70)
+    shape = page.new_shape()
+    shape.draw_bezier((20, 35), (60, 5), (90, 65), (120, 35))
+    shape.draw_bezier((120, 35), (150, 5), (180, 65), (220, 35))
+    shape.finish(color=(0, 0, 0), width=4, lineCap=1)
+    shape.draw_circle((120, 35), 14)
+    shape.finish(color=(0, 0, 0), fill=None, width=3)
+    shape.draw_circle((20, 35), 5)
+    shape.draw_circle((220, 35), 5)
+    shape.finish(color=(0, 0, 0), fill=(0, 0, 0))
+    shape.commit()
+    return page.get_pixmap(dpi=144, alpha=True).tobytes("png")
+
+
+def test_trace_svg_keeps_thin_diagonal_and_crisp_bar_corners():
+    """Una raya diagonal fina con alfa antialias < 128 sobrevive completa al trazar y una barra estrecha conserva
+    sus esquinas rectas (no se afila en punta de lanza)."""
+    data = ornament_bar_diagonal_png()
+    svg = convert.trace_svg(data)
+    assert svg.startswith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '), svg[:120]
+    assert svg.count("<path ") == 1 and 'fill="currentColor"' in svg and "fill-opacity" not in svg, svg
+    assert len(svg.encode("utf-8")) < 4000, len(svg)
+    # comprobar sobre el rasterizado real con MuPDF
+    with pymupdf.open(stream=svg.encode("utf-8"), filetype="svg") as doc:
+        pix = doc[0].get_pixmap(dpi=144)
+    w, h = pix.width, pix.height
+    cx = w // 2
+
+    def bar_width(y):
+        xs = [x for x in range(max(0, cx - w // 5), min(w, cx + w // 5)) if pix.pixel(x, y)[0] < 180]
+        return (max(xs) - min(xs) + 1) if xs else 0
+
+    w_top, w_mid, w_bot = bar_width(int(h * 0.04)), bar_width(int(h * 0.50)), bar_width(int(h * 0.96))
+    assert w_mid > 0 and w_top >= w_mid * 0.7 and w_bot >= w_mid * 0.7, (w_top, w_mid, w_bot)
+    # comprobar que hay tinta a lo largo de la diagonal a ambos lados de la barra
+    for frac in (0.12, 0.24, 0.34, 0.66, 0.76, 0.88):
+        rx = int(frac * (w - 1))
+        ry = int(((108 + (22 - 108) * frac) - 10) / 110 * (h - 1))
+        dark = min(pix.pixel(max(0, min(w - 1, rx + dx)), max(0, min(h - 1, ry + dy)))[0]
+                   for dx in range(-3, 4) for dy in range(-3, 4))
+        assert dark < 180, (frac, rx, ry, dark)
+    # comprobar que los trazos finos no engordan respecto al original (tinta SVG / original en 0,85–1,20)
+    assert 0.85 <= _svg_ink_ratio(data, svg) <= 1.20, _svg_ink_ratio(data, svg)
+    # también a baja resolución (27×46 con alfa, estilo Eminence pequeño)
+    doc = pymupdf.open()
+    page = doc.new_page(width=27, height=46)
+    page.draw_rect(pymupdf.Rect(12.5, 3, 14.5, 43), color=None, fill=(0, 0, 0))
+    page.draw_line((3, 38), (24, 8), color=(0, 0, 0), width=0.5)
+    low_png = page.get_pixmap(dpi=72, alpha=True).tobytes("png")
+    low_svg = convert.trace_svg(low_png)
+    assert 0.85 <= _svg_ink_ratio(low_png, low_svg) <= 1.20, _svg_ink_ratio(low_png, low_svg)
+    # PNG completamente transparente devuelve ""
+    empty = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), True)
+    empty.clear_with(0)
+    empty.set_alpha(bytes(20 * 20))
+    assert convert.trace_svg(empty.tobytes("png")) == ""
+
+
+def _svg_ink_ratio(data, svg):
+    """Cociente entre la tinta total del SVG renderizado a la misma caja y la del original (1,0 = grosor fiel)."""
+    orig = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.Pixmap(data))
+    ow, oh = orig.width, orig.height
+    if orig.alpha and min(orig.samples[1::2]) < 128:
+        g_pre, al = orig.samples[0::2], orig.samples[1::2]
+        orig_ink = sum(max(0, a - g) for g, a in zip(g_pre, al)) / 255.0
+        ys = [y for y in range(oh) if any(al[y * ow + x] > 16 for x in range(ow))]
+        xs = [x for x in range(ow) if any(al[y * ow + x] > 16 for y in range(oh))]
+    else:
+        gr = orig.samples[0::2] if orig.alpha else orig.samples
+        bg = (gr[0] + gr[ow - 1] + gr[(oh - 1) * ow] + gr[oh * ow - 1]) / 4.0
+        orig_ink = sum(max(0.0, bg - g) for g in gr) / max(bg, 1.0)
+        ys = [y for y in range(oh) if any(abs(gr[y * ow + x] - bg) > 20 for x in range(ow))]
+        xs = [x for x in range(ow) if any(abs(gr[y * ow + x] - bg) > 20 for y in range(oh))]
+    bw = (max(xs) - min(xs) + 1) if xs else ow
+    bh = (max(ys) - min(ys) + 1) if ys else oh
+    with pymupdf.open(stream=svg.encode("utf-8"), filetype="svg") as sdoc:
+        page = sdoc[0]
+        scale = 4.0 * min(bw / max(page.rect.width, 1e-6), bh / max(page.rect.height, 1e-6))
+        spix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY)
+    svg_ink = sum(255 - g for g in spix.samples) / 255.0 / 16.0
+    return svg_ink / max(orig_ink, 1e-6)
+
+
+def test_trace_svg_separates_tones_with_opacity_and_keeps_single_tone_plain():
+    """Un adorno de varios tonos (huella JPEG pequeña con contorno negro, relleno gris y hueco blanco) se traza en
+    capas acumuladas con fill-opacity distinto dejando el hueco sin tinta; uno negro de un solo tono sale en un único
+    <path> sin fill-opacity."""
+    svg = convert.trace_svg(ornament_paw_jpg())
+    assert svg.startswith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '), svg[:120]
+    paths = re.findall(r"<path [^>]+/>", svg)
+    assert len(paths) >= 2 and all('fill="currentColor"' in p for p in paths), paths
+    ops = [m[1] if (m := re.search(r'fill-opacity="([^"]+)"', p)) else "1" for p in paths]
+    assert len(set(ops)) >= 2, ops
+    assert len(svg.encode("utf-8")) < 4000, len(svg)
+    # rasterizar con MuPDF: el centro del hueco queda blanco, el relleno en gris medio y el contorno oscuro
+    with pymupdf.open(stream=svg.encode("utf-8"), filetype="svg") as doc:
+        pix = doc[0].get_pixmap(dpi=144)
+    row_y = int(pix.height * 0.69)
+    row_vals = [pix.pixel(x, row_y)[0] for x in range(pix.width)]
+    assert pix.pixel(pix.width // 2, row_y)[0] > 240, pix.pixel(pix.width // 2, row_y)  # hueco blanco sin tinta
+    assert any(v < 40 for v in row_vals) and any(80 <= v <= 200 for v in row_vals), row_vals[::4]
+    # también en tamaño diminuto (21×37) sin engordar los trazos
+    tiny_jpg = ornament_paw_jpg(21, 37)
+    tiny = convert.trace_svg(tiny_jpg)
+    tiny_ops = re.findall(r'fill-opacity="([^"]+)"', tiny)
+    assert tiny.count("<path ") >= 2 and len(set(tiny_ops)) >= 2, tiny[:200]
+    assert 0.85 <= _svg_ink_ratio(tiny_jpg, tiny) <= 1.20, _svg_ink_ratio(tiny_jpg, tiny)
+    # adorno negro de un solo tono: exactamente un <path> y sin fill-opacity
+    mono = convert.trace_svg(ornament_png())
+    assert mono.count("<path ") == 1 and "fill-opacity" not in mono, mono[:200]
+
+
+def test_trace_svg_fits_smooth_curves_for_flourish():
+    """Una floritura curva se vectoriza con curvas de Bézier (Q o C) y pocos nodos (< 4000 bytes)."""
+    svg = convert.trace_svg(ornament_flourish_png())
+    assert svg.startswith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '), svg[:120]
+    assert 'fill="currentColor"' in svg and ("Q" in svg or "C" in svg), svg[:200]
+    assert len(svg.encode("utf-8")) < 4000, len(svg)
+    with pymupdf.open(stream=svg.encode("utf-8"), filetype="svg") as doc:
+        pix = doc[0].get_pixmap(dpi=144)
+    assert min(pix.samples) < 80, "la floritura trazada no se dibujó"
+
+
+def _rgba_png(width, height, bg, rects):
+    """PNG RGBA sintético con PyMuPDF: fondo bg=(r,g,b,a) y lista de rectángulos (x0, y0, x1, y1, (r,g,b,a))."""
+    buf = bytearray(bytes(bg) * (width * height))
+    for x0, y0, x1, y1, color in rects:
+        r, g, b, a = color
+        row = bytes((r, g, b, a)) * (x1 - x0)
+        for y in range(y0, y1):
+            at = (y * width + x0) * 4
+            buf[at:at + len(row)] = row
+    return pymupdf.Pixmap(pymupdf.csRGB, width, height, bytes(buf), 1).tobytes("png")
+
+
+def test_trace_svg_preserves_thin_rules_and_tiny_holes():
+    """Rayas horizontales finas sobre fondo transparente (incluidas 400×2, 400×1 y 2000×1 todo raya) y un hueco
+    transparente de 1×1 dentro de un rectángulo negro nunca desaparecen al simplificar."""
+    cases = [
+        ("300x20 2px", _rgba_png(300, 20, (0, 0, 0, 0), [(37, 9, 263, 11, (0, 0, 0, 255))])),
+        ("400x2 todo raya", _rgba_png(400, 2, (0, 0, 0, 255), [])),
+        ("400x1 todo raya", _rgba_png(400, 1, (0, 0, 0, 255), [])),
+        ("2000x1 todo raya", _rgba_png(2000, 1, (0, 0, 0, 255), [])),
+        ("2000x1 con margen", _rgba_png(2000, 1, (0, 0, 0, 0), [(20, 0, 1980, 1, (0, 0, 0, 255))])),
+    ]
+    for label, data in cases:
+        svg = convert.trace_svg(data)
+        assert svg.startswith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ') and svg.count("M") == 1, (label, svg)
+    # hueco transparente de 1×1 en un rectángulo negro: conserva contorno exterior y hueco (2 subcaminos)
+    hole_png = _rgba_png(80, 80, (0, 0, 0, 0), [(10, 10, 70, 70, (0, 0, 0, 255)), (40, 40, 41, 41, (0, 0, 0, 0))])
+    hole_svg = convert.trace_svg(hole_png)
+    assert hole_svg.count("M") == 2 and 'fill-rule="evenodd"' in hole_svg, hole_svg[:200]
+
+
+def test_icon_html_caps_width_of_wide_rules():
+    """Un separador muy ancho (como una raya de viewBox 576×2) se limita a 12 em de ancho bajando el alto en
+    proporción para no desbordar la página del lector."""
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 2"><path fill="currentColor" d="M0 0L576 0L576 2L0 2Z"/></svg>'
+    html_out = convert.icon_html(svg)
+    width = float(re.search(r'width="([\d.]+)em"', html_out)[1])
+    height = float(re.search(r'height="([\d.]+)em"', html_out)[1])
+    assert width <= 12.0 and 0 < height < convert.ICON_HEIGHT, html_out
+
+
+def test_trace_svg_separates_two_exact_flat_tones_on_alpha():
+    """Dos tonos planos exactos (gris 155 y negro) sobre fondo transparente salen en 2 capas con fill-opacity distinto
+    (sin error de borde >= vs > en el umbral de Otsu)."""
+    data = _rgba_png(128, 256, (0, 0, 0, 0), [
+        (24, 32, 64, 224, (155, 155, 155, 255)),
+        (64, 32, 104, 224, (0, 0, 0, 255)),
+    ])
+    svg = convert.trace_svg(data)
+    ops = re.findall(r'fill-opacity="([^"]+)"', svg)
+    assert svg.count("<path ") == 2 and len(set(ops)) == 2, (ops, svg[:240])
+
+
+def test_trace_svg_ignores_semitransparent_background():
+    """Un fondo semitransparente (alfa 64) con un rectángulo opaco en el centro se descarta tomando el alfa de las
+    esquinas como fondo, y el viewBox refleja solo el rectángulo central."""
+    # rectángulo central 64×128 (proporción 1:2) sobre fondo semitransparente 200×200 (1:1) y también sobre 128×256
+    data_sq = _rgba_png(200, 200, (0, 0, 0, 64), [(68, 36, 132, 164, (0, 0, 0, 255))])
+    svg_sq = convert.trace_svg(data_sq)
+    w_sq, h_sq = map(float, re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg_sq).groups())
+    assert 0.45 < w_sq / h_sq < 0.55, (w_sq, h_sq)
+    data_rect = _rgba_png(128, 256, (0, 0, 0, 64), [(32, 64, 96, 192, (0, 0, 0, 255))])
+    svg_rect = convert.trace_svg(data_rect)
+    w_r, h_r = map(float, re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg_rect).groups())
+    assert 0.45 < w_r / h_r < 0.55 and h_r < 80, (w_r, h_r)  # recortado al 64×128 (alto ~64, no ~128)
+
+
+def test_trace_svg_enforces_work_pixel_cap_and_avoids_recursion_error():
+    """El tope de 85 000 píxeles de trabajo se aplica siempre (también en 4000×667 y 800×134) y _simplify iterativo
+    no lanza RecursionError con una silueta en peine de cientos de dientes."""
+    seen_pixels = []
+    orig_specks = convert._without_specks
+
+    def spy_specks(fg, w, h):
+        seen_pixels.append(w * h)
+        return orig_specks(fg, w, h)
+
+    # comprobar tope <= 85 000 en 4000×667 y 800×134
+    for ww, hh in ((4000, 667), (800, 134)):
+        doc = pymupdf.open()
+        page = doc.new_page(width=ww, height=hh)
+        page.draw_rect(pymupdf.Rect(ww * 0.25, hh * 0.25, ww * 0.75, hh * 0.75), color=None, fill=(0, 0, 0))
+        data = page.get_pixmap(dpi=72).tobytes("png")
+        convert.trace_svg.cache_clear()
+        seen_pixels.clear()
+        convert._without_specks = spy_specks
+        try:
+            svg = convert.trace_svg(data)
+        finally:
+            convert._without_specks = orig_specks
+        assert svg and seen_pixels and max(seen_pixels) <= 85_000, (ww, hh, seen_pixels)
+
+    # peine 1400×34 con dientes verticales cada 2 px y size=234: antes lanzaba RecursionError en _simplify
+    teeth = [(2, 24, 1398, 32, (0, 0, 0, 255))] + [(x, 2, x + 1, 24, (0, 0, 0, 255)) for x in range(2, 1396, 2)]
+    comb_png = _rgba_png(1400, 34, (0, 0, 0, 0), teeth)
+    comb_svg = convert.trace_svg(comb_png, size=234)
+    assert comb_svg.startswith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '), comb_svg[:120]
+
+
 def test_separator_options():
     blocks = [convert.Block("heading", 1, "Cap 1"), convert.Block("p", 1, "Uno."),
               convert.Block("break", 1, "☆"), convert.Block("p", 1, "Dos."),
