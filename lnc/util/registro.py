@@ -330,7 +330,9 @@ LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ (\w+)\s+(\d+) \[([\w.]
 TIMED = re.compile(r"^(\w+)\(.*\): (\d+\.\d+) s$")
 WORK = re.compile(r"^Trabajo (\w+): hecho en (\d+\.\d+) s")
 FROZEN = re.compile(r"^La ventana no respondió (\d+\.\d+) s")
-APP_FRAME = re.compile(r'File "(?:.*[\\/])?(app|editor|websheet|webview|qtk|options|convert|faithful)\.py", line \d+, '
+# Un archivo de lnc/ (por su nombre: pdf_layout, texteditor…) o, en registros de antes del paquete, uno de la raíz
+APP_FRAME = re.compile(r'File "(?:[^"]*[\\/]lnc[\\/](?:\w+[\\/])*|(?:[^"]*[\\/])?'
+                       r'(?=(?:app|editor|websheet|webview|qtk|options|convert|faithful)\.py"))(\w+)\.py", line \d+, '
                        r"in (\w+)")
 
 
