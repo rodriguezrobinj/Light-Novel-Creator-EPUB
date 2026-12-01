@@ -162,7 +162,7 @@ python -m venv .venv
 
 ### Pruebas automáticas
 
-La suite incluye más de 500 pruebas automatizadas (conversión con PDF sintéticos, edición fiel de EPUB, traducción, informe de calidad y pruebas de interfaz Qt *offscreen*):
+La suite incluye más de 700 pruebas automatizadas en [`tests/`](tests/), un archivo por área (conversión con PDF sintéticos, edición fiel de EPUB, traducción, informe de calidad y pruebas de interfaz Qt *offscreen*):
 
 ```powershell
 # Ejecución en paralelo (4 procesos)
@@ -170,6 +170,9 @@ La suite incluye más de 500 pruebas automatizadas (conversión con PDF sintéti
 
 # Ejecución secuencial en un solo proceso
 .venv\Scripts\python.exe test_convert.py --paralelo 1
+
+# Solo algunas pruebas, por nombre
+.venv\Scripts\python.exe test_convert.py --solo test_a,test_b
 ```
 
 ### Compilar el ejecutable, instalador y paquete portable
@@ -220,7 +223,7 @@ El código está en el paquete [`lnc/`](lnc/), por áreas; en la raíz quedan el
 | [`lnc/editor/`](lnc/editor/) | **Editar texto…**: `texteditor.py` (la ventana), `editor.py` (hoja tipo Word y **Código HTML**), `websheet.py` (**Hoja web**), `webview.py` (Chromium: vista previa del EPUB) y `speech.py` (lectura en voz alta). |
 | [`lnc/qt/`](lnc/qt/) | `qtk.py`: widgets Qt reutilizables y registro de acciones. `theme.py`: paletas Fluent claro/oscuro y QSS. |
 | [`lnc/util/`](lnc/util/) | `sidefiles.py` (archivos junto al libro y ajustes), `registro.py` (registro rotativo, congelaciones y resumen por consola) y `updater.py` (actualizaciones desde GitHub Releases). |
-| [`test_convert.py`](test_convert.py) | Suite completa de pruebas unitarias, de conversión y de interfaz. |
+| [`test_convert.py`](test_convert.py) · [`tests/`](tests/) | Lanzador de la suite y las pruebas por área (`test_pdf_*`, `test_epub_*`, `test_window_*`, `test_editor_*`, `test_web_*`…), con sus ayudas en `tests/helpers.py` y el reparto en procesos en `tests/runner.py`. |
 | [`fonts/`](fonts/) · [`dict/`](dict/) · [`tessdata/`](tessdata/) | Tipografías SIL OFL, diccionario Hunspell `es_ES` + tesauro de sinónimos y modelo OCR `spa` incluidos. |
 
 ---
