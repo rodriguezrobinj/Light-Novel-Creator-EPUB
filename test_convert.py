@@ -6931,9 +6931,9 @@ def test_window_editor_reads_aloud_paragraph_by_paragraph():
         def stop(self):
             self.stops.append(1)
 
-    original, info = texteditor.Speaker, app.messagebox.showinfo
+    original, info = texteditor.language_tools.Speaker, app.messagebox.showinfo
     told = []
-    texteditor.Speaker = FakeSpeaker
+    texteditor.language_tools.Speaker = FakeSpeaker
     app.messagebox.showinfo = lambda title, message, **_: told.append(message)
     try:
         root, window = visible_window()
@@ -6961,7 +6961,7 @@ def test_window_editor_reads_aloud_paragraph_by_paragraph():
         failed = editor.reading
         window.close()
     finally:
-        texteditor.Speaker, app.messagebox.showinfo = original, info
+        texteditor.language_tools.Speaker, app.messagebox.showinfo = original, info
     texts = [first.text(), first.next().next().text()]  # en medio, una ilustración: se salta
     assert first.next().text() == "￼" and two == texts, (two, texts)
     assert told == [speech.NO_VOICE], told
@@ -6978,8 +6978,8 @@ def test_window_reviewer_comments():
     from lnc.ventana import app
     from lnc.editor import texteditor
 
-    original = texteditor._ask_note
-    texteditor._ask_note = lambda parent, note: "Revisar con el traductor: ¿«Tino» o «Tiño»?"
+    original = texteditor.reviews._ask_note
+    texteditor.reviews._ask_note = lambda parent, note: "Revisar con el traductor: ¿«Tino» o «Tiño»?"
     try:
         root, window = visible_window()
         window.pdf = make_novel()
@@ -7015,7 +7015,7 @@ def test_window_reviewer_comments():
         left = window.comments
         window.close()
     finally:
-        texteditor._ask_note = original
+        texteditor.reviews._ask_note = original
     assert marked, "sin fondo amarillo en el párrafo comentado"
     assert on_title == [], on_title
     assert [(i.block, i.level, i.problem) for i in report] == [
@@ -8889,14 +8889,14 @@ def test_editor_draft_written_while_spelling_repaints():
 
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno.")], [0])
-    draft_ms, texteditor.DRAFT_MS = texteditor.DRAFT_MS, 500  # con la espera real (5 s) la prueba tardaba 6 s
+    draft_ms, texteditor.window.DRAFT_MS = texteditor.window.DRAFT_MS, 500  # con la espera real (5 s) la prueba tardaba 6 s
     try:
         QTest.keyClicks(editor.sheet, "hola ")
         for _ in range(15):  # 1,5 s de repintados, uno cada 100 ms: más que la espera del borrador
             editor.sheet.textChanged.emit()
             QTest.qWait(100)
     finally:
-        texteditor.DRAFT_MS = draft_ms
+        texteditor.window.DRAFT_MS = draft_ms
     written = sidefiles.draft_path(window.pdf).exists()
     editor.win.done(0)
     window.close()
@@ -16491,9 +16491,9 @@ def test_websheet_find_read_sync_draft_and_cancel():
         def stop(self):
             pass
 
-    original = texteditor.Speaker, app.messagebox.askyesno
+    original = texteditor.language_tools.Speaker, app.messagebox.askyesno
     asked = []
-    texteditor.Speaker = FakeSpeaker
+    texteditor.language_tools.Speaker = FakeSpeaker
     app.messagebox.askyesno = lambda title, message, **_: asked.append(message) or False
     with with_chromium():
         src = sigil_epub(TMP / "Sigil hoja web A3.epub")
@@ -16567,7 +16567,7 @@ def test_websheet_find_read_sync_draft_and_cancel():
             still = ed.win.isVisible()
             ed.win.done(0)
         finally:
-            texteditor.Speaker, app.messagebox.askyesno = original
+            texteditor.language_tools.Speaker, app.messagebox.askyesno = original
             window.close()
     assert synced and back, (synced, back)
     assert said[:2] == ["Tercero.", "Subparte"] and reading == 1, (said, reading)
