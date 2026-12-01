@@ -1,0 +1,1407 @@
+import xml.etree.ElementTree as ET
+import zipfile
+import pymupdf
+from lnc.motor import convert
+
+from tests.helpers import JPEG, editor_on, epub_file, make_novel, sigil_epub, time_ns, visible_window, visual_sheet
+
+TMP = None
+
+
+def test_editor_pictures_are_read_once_and_reduced():
+    """Las láminas del capítulo se leían enteras cada vez que se abría el editor (registro.log: 1,6 s congelada con
+    5 láminas a color) para verse de 160 px de alto. Se leen una vez, reducidas a 3 veces lo que se ve."""
+    from lnc.ventana import app
+    from lnc.editor import editor
+    root, window = visible_window()
+    try:
+        big = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 1600, 2400), 0)
+        big.clear_with(200)
+        blocks = [convert.Block("heading", 1, "Capítulo 1"), convert.Block("image", 1, "", image=big.tobytes("png")),
+                  convert.Block("p", 1, "Texto.")]
+        window.pdf = make_novel()
+        window.show_book(convert.Book("Libro", "", b"", blocks, [0]))
+        ed = app.TextEditor(window, "0", *window.section_bounds(0))
+        read = []
+        real = pymupdf.Pixmap
+        pymupdf.Pixmap = lambda *a: read.append(1) or real(*a)
+        try:
+            pictures = ed.pictures(0, 3)
+        finally:
+            pymupdf.Pixmap = real
+        ed.win.done(0)
+    finally:
+        window.close()
+    assert read == [], read  # ya leída al abrir el editor
+    assert pictures[1].height() == 3 * editor.THUMB and pictures[1].width() == 320, pictures[1].size()
+    # Un JPEG, Qt lo descodifica ya reducido (2,4 veces más rápido); lo demás va por MuPDF
+    import io
+    from PIL import Image
+    from lnc.qt import qtk
+    data = io.BytesIO()
+    Image.new("RGB", (1600, 2400), (120, 30, 200)).save(data, "JPEG")
+    small = qtk.scaled_jpeg(data.getvalue(), 1260, 3 * editor.THUMB)
+    assert small.height() == 3 * editor.THUMB and small.width() == 320, small.size()
+    assert small.pixelColor(10, 10).blue() > 150  # sus colores, no un gris
+    assert qtk.scaled_jpeg(big.tobytes("png"), 1260, 480) is None
+
+
+def test_editor_opens_without_extra_work_and_without_holes():
+    """Abrir el editor congelaba la ventana 1,4-1,9 s (registro.log). Sobraba: rehacer la ventana de Windows al poner
+    el botón de maximizar con las vistas ya creadas, maquetar la hoja antes de mostrarla (se maqueta otra vez al
+    tomar su ancho) y volcar todos los párrafos para saber que ninguno había cambiado. Sin huecos: cada párrafo
+    con texto tiene sus líneas al mostrarse."""
+    from PySide6.QtCore import Qt
+    from lnc.ventana import app
+    from lnc.editor import editor
+    root, window = visible_window()
+    blocks = [convert.Block("heading", 1, "Capítulo 1")] + [
+        convert.Block("p", 1, f"Párrafo {n} con <i>cursiva</i> y algo más de texto para que ocupe.") for n in range(200)]
+    window.pdf = make_novel()
+    window.show_book(convert.Book("Libro", "", b"", blocks, [0]))
+    dumped, real = [0], editor.document._lines
+
+    def count(block):
+        dumped[0] += 1
+        return real(block)
+    editor.document._lines = count
+    try:
+        ed = app.TextEditor(window, "0", *window.section_bounds(0))
+        root.update()
+        dumped_at_open = dumped[0]
+        changed = ed.sheet.changed_blocks()
+        holes = []
+        block = ed.sheet.document().firstBlock()
+        while block.isValid():
+            if block.length() > 1 and not block.layout().lineCount():
+                holes.append(block.blockNumber())
+            block = block.next()
+        flags = ed.win.windowFlags()
+    finally:
+        editor.document._lines = real
+        ed.win.done(0)
+        window.close()
+    assert changed == [] and dumped_at_open < 20, (len(changed), dumped_at_open)
+    assert holes == [], holes
+    assert flags & Qt.WindowType.WindowMaximizeButtonHint
+
+
+def test_sheet_repaints_when_height_changes_and_underlines_by_word():
+    """Strange Grief 1, prólogo de 432 párrafos: en la hoja salían huecos con el texto «debajo» (el clic lo
+    encontraba), hasta mover el divisor. Al llegar las palabras del corrector, el subrayado letra a letra ensanchaba
+    la palabra, un párrafo de arriba ganaba una línea, los de abajo se movían y lo visible no se volvía a pintar.
+    Se subraya la palabra de una vez y, si el alto de la hoja cambia, se pinta entera."""
+    from lnc.qt import qtk
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    app = qtk.app()
+    sheet = editor.Sheet()
+    sheet.resize(500, 400)
+    sheet.set_content([(k, f"Párrafo {k} con la palabra mitril dentro del texto.") for k in range(200)], {})
+    sheet.show()
+    app.processEvents()
+    sheet.look.set_unknown({"mitril"})
+    app.processEvents()
+    formats = sheet.document().firstBlock().layout().formats()
+    assert [f.length for f in formats] == [len("mitril")], [(f.start, f.length) for f in formats]
+
+    class Paints(QObject):
+        rects = []
+
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.Paint:
+                self.rects.append(event.rect())
+            return False
+
+    paints = Paints()
+    sheet.viewport().installEventFilter(paints)
+    cursor = QTextCursor(sheet.document())  # el alto cambia lejos de lo que se ve, al final de la hoja
+    cursor.movePosition(QTextCursor.MoveOperation.End)
+    cursor.insertBlock()
+    cursor.insertText("Otro párrafo al final.")
+    app.processEvents()
+    assert any(r.height() >= sheet.viewport().height() for r in paints.rects), paints.rects
+    # La hoja está maquetada entera desde que se carga (Qt lo hace a trozos y pintaba con ella a medias: tras saltar
+    # a un párrafo lejano salían solo algunos párrafos), y al desplazarse se pinta entera, no solo la franja nueva
+    last = sheet.document().lastBlock()
+    assert sheet.document().documentLayout().blockBoundingRect(last).top() > 3000 and last.layout().lineCount() > 0
+    del paints.rects[:]
+    sheet.verticalScrollBar().setValue(sheet.verticalScrollBar().value() + 40)
+    app.processEvents()
+    sheet.close()
+    assert any(r.height() >= sheet.viewport().height() for r in paints.rects), paints.rects
+
+
+def test_editor_sheet_round_trip():
+    """La hoja WYSIWYG vuelve a dar el texto de section_text tal cual: aceptar sin cambios no toca el libro."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QImage, QTextDocument
+
+    from lnc.editor import editor
+
+    qtk.app()
+    lines = [(2, "Uno <i>dos</i> tres"), (3, "<b>uno <i>dos</i></b>"), (4, "# Capítulo <i>1</i>"),
+             (5, "[Ilustración 5]"), (6, "* * *"), (7, "[Separador 7]"), (8, "A & B < C [Nota: aclaración]"),
+             (9, "<i>a</i><b>b</b>"), (10, "<i><b>al revés</b></i>")]
+    doc = QTextDocument()
+    picture = QImage(40, 20, QImage.Format.Format_RGB32)
+    editor.load(doc, lines, {5: picture, 7: "❖"})
+    dumped = editor.dump(doc)
+    sources = [editor.source_of(doc.findBlockByNumber(n)) for n in range(doc.blockCount())]
+    assert dumped == "\n\n".join(line for _, line in lines), dumped
+    assert sources == [2, 3, 4, 5, 6, 7, 8, 9, 10], sources
+
+
+def test_editor_shows_epub_tags_as_they_look_and_keeps_them():
+    """Un párrafo de un EPUB con nota enlazada (<a … epub:type>…</a>) y furigana, editado en la hoja: las etiquetas,
+    en gris, vuelven al libro enteras y el párrafo sigue en su elemento; antes el </a> se perdía y edit_section
+    quitaba todas las etiquetas del párrafo."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor, QTextDocument
+
+    from lnc.editor import editor
+
+    qtk.app()
+    book = convert.analyze(sigil_epub(TMP / "Sigil - Volumen 14.epub"))
+    start, end = book.candidates[2], book.candidates[3]
+    k = next(k for k in range(start, end) if "noteref" in book.blocks[k].html)
+    src = book.blocks[k].src
+    doc = QTextDocument()
+    editor.load(doc, [(j, convert._line(book.blocks[j], j)) for j in range(start, end)], {})
+    block = doc.findBlockByNumber(k - start)
+    it, shown = block.begin(), {}
+    while not it.atEnd():
+        f = it.fragment().charFormat()
+        shown[it.fragment().text()] = (f.isAnchor(), f.verticalAlignment() == f.VerticalAlignment.AlignSuperScript,
+                                       f.fontItalic(), f.fontWeight() >= 600)
+        it += 1
+    cursor = QTextCursor(block)
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+    cursor.insertText(" Fin.")
+    convert.edit_section(book, start, end, editor.dump(doc))
+    edited = book.blocks[k]
+    assert edited.html == ('Las <i>leyendas</i> dicen<a href="notas.xhtml#nt1" id="rf1" epub:type="noteref"><sup>❮01❯'
+                           '</sup></a> que el <b>cielo</b> es azul. Fin.'), edited.html
+    assert edited.src == src and edited.tag == "p", (edited.src, src)
+    # Se ve como en el libro, sin código: la llamada, enlace en superíndice; «leyendas» en cursiva; «cielo» en negrita
+    assert not any("<" in text for text in shown), shown
+    assert shown["❮01❯"][:2] == (True, True) and shown["leyendas"][2] and shown["cielo"][3], shown
+
+
+def test_editor_long_separator_is_not_shrunk():
+    """«◇◇◇…» de 42 rombos (Oukoku 4, pág. 107) se dibuja a la medida de la hoja: encogido como imagen, los
+    trazos finos se perdían y el separador salía entrecortado."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Antes."), (2, "[Separador 2]"), (3, "Después.")], {2: "◇" * 42})
+    cursor = QTextCursor(sheet.document().findBlockByNumber(1))
+    cursor.movePosition(QTextCursor.MoveOperation.Right)
+    shown = cursor.charFormat().toImageFormat()
+    picture = sheet.document().resource(sheet.document().ResourceType.ImageResource, shown.name())
+    size = (shown.width(), picture.width(), picture.height(), shown.height())
+    assert size[0] == size[1] <= 420 and size[2] == size[3], size
+
+
+def test_editor_pastes_html_with_italics():
+    """Pegar de Word o de la web (HTML) conserva cursiva, negrita (también la de un estilo font-weight) y
+    superíndice; colores y tamaños no. «[Ilustración 1]» de fuera entra como texto, no como ilustración."""
+    from lnc.qt import qtk
+    from PySide6.QtCore import QMimeData
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Inicio.")], {})
+    sheet.moveCursor(QTextCursor.MoveOperation.End)
+    mime = QMimeData()
+    mime.setHtml('<p>Hola <i>mundo</i></p><p style="color:red;font-size:20pt"><span style="font-weight:700">Fuerte'
+                 '</span> 1<sup>o</sup></p><p>[Ilustración 1]</p>')
+    sheet.insertFromMimeData(mime)
+    assert sheet.content().split("\n\n") == ["Inicio.Hola <i>mundo</i>", "<b>Fuerte</b> 1<sup>o</sup>",
+                                             "[Ilustración 1]"], sheet.content()
+    assert not sheet.objects(), sheet.objects()
+
+
+def test_editor_sheet_actions_paste_and_undo():
+    """Cursiva, negrita y título como en Word; Enter parte y el párrafo nuevo sigue apuntando a su bloque;
+    unir deja un espacio; pegar de fuera trae solo texto; una ilustración no se duplica al pegarla."""
+    from lnc.qt import qtk
+    from PySide6.QtCore import QMimeData
+    from PySide6.QtGui import QImage, QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Fin."), (2, "Dijo hola, y se fue."), (3, "[Ilustración 3]")],
+                      {3: QImage(40, 20, QImage.Format.Format_RGB32)})
+
+    def select(start, end):
+        c = sheet.textCursor()
+        c.setPosition(start)
+        c.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(c)
+
+    def first():
+        return sheet.content().split(chr(10) * 2)[0]
+
+    seen = []
+    select(0, 3)
+    sheet.toggle_italic()
+    seen.append(first())                                     # cursiva sobre "Fin"
+    sheet.toggle_italic()
+    seen.append(first())                                     # otra vez: la quita
+    select(0, 3)
+    sheet.toggle_bold()
+    seen.append(first())
+    sheet.undo()
+    select(0, 0)
+    sheet.toggle_heading()
+    seen.append(first())                                     # título
+    sheet.undo()
+    select(0, 0)
+    sheet.join_next()
+    seen.append(first())                                     # unido con un espacio
+    sheet.undo()
+    seen.append(first())                                     # un Ctrl+Z deshace la unión entera
+    select(9, 9)                                             # "Fin." / "Dijo| hola"
+    sheet.split_here()
+    seen.append(sheet.content().split(chr(10) * 2)[1:3])
+    seen.append(sheet.current_source())                      # el trozo nuevo sigue siendo del bloque 2
+    sheet.undo()
+    mime = QMimeData()
+    mime.setHtml("<p style='font-size:30pt'><b>Pegado</b> de fuera</p>")
+    mime.setText("Pegado de fuera")
+    sheet.moveCursor(QTextCursor.MoveOperation.End)
+    sheet.split_here()
+    sheet.insertFromMimeData(mime)
+    seen.append(sheet.content().split(chr(10) * 2)[-1])      # con su negrita, sin el tamaño
+    sheet.selectAll()
+    copy = sheet.createMimeDataFromSelection()
+    sheet.moveCursor(QTextCursor.MoveOperation.End)
+    sheet.insertFromMimeData(copy)
+    seen.append(sheet.content().count("[Ilustración 3]"))    # la copia de la ilustración no se pega
+    select(0, 0)
+    sheet.textCursor().insertText("X")
+    sheet.selectAll()
+    cut = sheet.createMimeDataFromSelection()
+    sheet.textCursor().removeSelectedText()
+    sheet.insertFromMimeData(cut)
+    seen.append(sheet.content().count("[Ilustración 3]"))    # cortar y pegar la mueve
+    assert seen == ["<i>Fin</i>.", "Fin.", "<b>Fin</b>.", "# Fin.", "Fin. Dijo hola, y se fue.", "Fin.",
+                    ["Dijo", "hola, y se fue."], 2, "<b>Pegado</b> de fuera", 1, 1], seen
+
+
+def test_editor_sheet_moves_whole_paragraphs_with_their_pages():
+    """Cortar párrafos enteros (del principio del 2 al del 6) y pegarlos al principio de otro: cada uno queda en
+    su párrafo, sin pegarse al de destino, y todos conservan su bloque (su página del PDF) y su línea original,
+    también el de destino. Mover 300 de 800 no tarda: antes recorría la hoja entera por cada párrafo."""
+    import time
+
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+
+    def move(count, first, last, to):
+        sheet = editor.Sheet()
+        sheet.set_content([(k, f"Párrafo {k}.") for k in range(count)], {})
+        doc = sheet.document()
+        c = sheet.textCursor()
+        c.setPosition(doc.findBlockByNumber(first).position())
+        c.setPosition(doc.findBlockByNumber(last).position(), QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(c)
+        cut = sheet.createMimeDataFromSelection()  # Ctrl+X sin el portapapeles del sistema
+        sheet.textCursor().removeSelectedText()
+        c.setPosition(doc.findBlockByNumber(to - (last - first)).position())
+        sheet.setTextCursor(c)
+        start = time.perf_counter()
+        sheet.insertFromMimeData(cut)
+        took = time.perf_counter() - start
+        blocks = [doc.findBlockByNumber(n) for n in range(doc.blockCount())]
+        return sheet, [(b.text(), editor.source_of(b)) for b in blocks], took
+
+    sheet, small, _ = move(12, 2, 6, 10)
+    texts, changed = [t for t, _ in small], len(sheet.changed_blocks())
+    sheet.undo()
+    undone = sheet.content()
+    _, big, moved = move(800, 100, 400, 700)
+    assert texts == [f"Párrafo {k}." for k in (0, 1, 6, 7, 8, 9, 2, 3, 4, 5, 10, 11)], texts
+    assert all(t == f"Párrafo {k}." for t, k in small) and changed == 0, (small, changed)
+    assert undone == "\n\n".join(f"Párrafo {k}." for k in (0, 1, 6, 7, 8, 9, 10, 11)), undone
+    assert all(t == f"Párrafo {k}." for t, k in big), [x for x in big if x[0] != f"Párrafo {x[1]}."][:5]
+    assert moved < 3, moved
+
+
+def test_editor_sheet_superscript_small_caps_right():
+    """Superíndice, versalitas y párrafo a la derecha se cargan y vuelven igual; los botones de la hoja los ponen
+    en lo elegido; derecha y centrado se excluyen; Ctrl+D pone a la derecha y Ctrl+Mayús+= el superíndice."""
+    from lnc.qt import qtk
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    lines = [(1, "El 1.<sup>er</sup> de <sc>Rango S</sc>."), (2, "<derecha>Firmado: Rudeus"), (3, "<center>Uno dos"),
+             (4, "tres cuatro")]
+    sheet.set_content(lines, {})
+    same = sheet.content() == "\n\n".join(line for _, line in lines)
+
+    def at(n, start=0, end=None):
+        block = sheet.document().findBlockByNumber(n)
+        c = sheet.textCursor()
+        c.setPosition(block.position() + start)
+        if end is not None:
+            c.setPosition(block.position() + end, QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(c)
+
+    def line(n):
+        return sheet.content().split("\n\n")[n]
+
+    at(3, 0, 4)
+    sheet.toggle_sup()
+    at(3, 5, 11)
+    sheet.toggle_small_caps()
+    marked = line(3)
+    at(2)
+    sheet.toggle_right()
+    right = line(2)
+    at(1)
+    sheet.toggle_right()  # quita la derecha
+    left = line(1)
+    at(3)
+    QTest.keyClick(sheet, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
+    keyed = line(3)
+    at(0, 0, 2)
+    QTest.keyClick(sheet, Qt.Key.Key_Equal, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    assert same, sheet.content()
+    assert marked == "<sup>tres</sup> <sc>cuatro</sc>", marked
+    assert right == "<derecha>Uno dos" and left == "Firmado: Rudeus", (right, left)
+    assert keyed.startswith("<derecha>"), keyed
+    assert line(0).startswith("<sup>El</sup> 1.<sup>er</sup>"), line(0)
+
+
+def test_editor_sheet_note_box_sets_edits_and_removes():
+    """«Nota…» de la cinta: la nota se escribe en un cuadro y va a la hoja como «[Nota: …]» (corchetes de dentro,
+    entre paréntesis: cortarían la nota); con el cursor en ella se encuentra, se edita y, vacía, se quita."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Dijo hola al llegar.")], {})
+    cursor = sheet.textCursor()
+    cursor.setPosition(9)
+    sheet.setTextCursor(cursor)
+    sheet.set_note("Saludo [informal]")
+    added = sheet.content()
+    note = sheet.note_at(12)
+    sheet.set_note("Saludo de Kansai", note[:2])
+    edited = sheet.content()
+    sheet.set_note("", sheet.note_at(12)[:2])
+    assert added == "Dijo hola[Nota: Saludo (informal)] al llegar.", added
+    assert note[2] == "Saludo (informal)" and edited == "Dijo hola[Nota: Saludo de Kansai] al llegar.", edited
+    assert sheet.content() == "Dijo hola al llegar." and sheet.note_at(3) is None, sheet.content()
+
+
+def test_editor_sheet_original_class_on_paragraphs():
+    """«Estilo del original» (EPUB): la clase de párrafo del libro va a los párrafos elegidos sin escribir código; los
+    títulos no cambian, y «Párrafo normal» la quita."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "<h2>Parte uno"), (2, '<p class="no-indent">Uno.'), (3, "Dos.")], {})
+    cursor = sheet.textCursor()
+    cursor.setPosition(0)
+    cursor.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    sheet.set_opening('<p class="space-1">')
+    styled = sheet.content()
+    sheet.set_opening("")
+    plain = sheet.content()
+    assert styled == '<h2>Parte uno\n\n<p class="space-1">Uno.\n\n<p class="space-1">Dos.', styled
+    assert plain == '<h2>Parte uno\n\nUno.\n\nDos.', plain
+
+
+def test_editor_frame_kinds_reach_the_epub():
+    """«Recuadro ▾»: cada recuadro con su tipo (carta, pantalla de juego…) sin escribir CSS. En la hoja va como
+    «<marco carta>»; dos tipos seguidos son dos recuadros; en el EPUB, <div class="marco carta"> con su aspecto."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Querida Teto:"), (2, "Te escribo."), (3, "[Nivel 5]"), (4, "Fin.")], {})
+    cursor = sheet.textCursor()
+    cursor.setPosition(0)
+    cursor.setPosition(sheet.document().findBlockByNumber(1).position() + 2, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    sheet.set_frame("carta")
+    sheet.setTextCursor(QTextCursor(sheet.document().findBlockByNumber(2)))
+    sheet.set_frame("juego")
+    lines = sheet.content().split("\n\n")
+    blocks = [convert.Block("heading", 1, "Capítulo 1")] + [
+        convert.Block("p", 1, convert.split_prefix(x)[1], align=editor.align_of(x)) for x in lines]
+    book = convert.Book("Cartas", "", b"", blocks, [0])
+    out = TMP / "Recuadros.epub"
+    convert.write_epub(book, [(0, "Capítulo 1")], out, contents=False)
+    chapter = next(epub_file(out, n) for n in zipfile.ZipFile(out).namelist() if "Cap" in epub_file(out, n)
+                   and n.endswith(".xhtml") and "nav" not in n)
+    css = "".join(epub_file(out, n) for n in zipfile.ZipFile(out).namelist() if n.endswith(".css"))
+    assert lines == ["<marco carta>Querida Teto:", "<marco carta>Te escribo.", "<marco juego>[Nivel 5]", "Fin."], lines
+    assert chapter.count('<div class="marco carta">') == 1 and chapter.count('<div class="marco juego">') == 1, chapter
+    assert "div.marco.carta" in css and not convert.check_epub(out), convert.check_epub(out)
+
+
+def test_editor_table_and_chapter_link_reach_the_epub():
+    """«Tabla…»: una fila por línea («<tabla>Nivel | 5») que en el EPUB es una tabla de verdad, con su cabecera.
+    «Enlace» a otro capítulo: se guarda por su título (lnc:cap:…) y en el EPUB lleva a su archivo, también en el
+    escritor fiel de un EPUB de entrada."""
+    from lnc.qt import qtk
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Estado:")], {})
+    sheet.insert_table(2, 1)
+    lines = sheet.content().split("\n\n")
+    lines[2] = "<tabla>Nivel | 5"
+    link = '<a href="lnc:cap:Cap%C3%ADtulo%202">el siguiente</a>'
+    blocks = [convert.Block("heading", 1, "Capítulo 1")] + [
+        convert.Block("p", 1, convert._inline(convert.split_prefix(x)[1]), align=editor.align_of(x)) for x in lines] + [
+        convert.Block("p", 1, f"Ver {link}."), convert.Block("heading", 2, "Capítulo 2"), convert.Block("p", 2, "Dos.")]
+    book = convert.Book("Tablas", "", b"", blocks, [0, 5])
+    out = TMP / "Tablas.epub"
+    convert.write_epub(book, [(0, "Capítulo 1"), (5, "Capítulo 2")], out, contents=False)
+    names = zipfile.ZipFile(out).namelist()
+    first = next(epub_file(out, n) for n in names if n.endswith("sec001.xhtml"))
+    # escritor fiel: el enlace a otro capítulo, a su archivo del EPUB
+    src = sigil_epub(TMP / "Sigil enlaces.epub")
+    faithful_book = convert.analyze(src)
+    k = next(n for n, b in enumerate(faithful_book.blocks) if b.html.startswith("Tercero"))
+    faithful_book.blocks[k].html = '<a href="lnc:cap:Cap%C3%ADtulo%202%3A%20H%C3%A9roe">Tercero</a>.'
+    faithful_out = TMP / "Sigil enlaces (LNC).epub"
+    chapters = [(c, faithful_book.blocks[c].title) for c in faithful_book.candidates]
+    convert.write_epub(faithful_book, chapters, faithful_out, style=convert.ORIGINAL, typography=False,
+                       contents=False, separator="Imagen del original")
+    chapter1 = epub_file(faithful_out, "OEBPS/Text/capitulo01.xhtml")
+    assert lines[:2] == ["Estado:", "<tabla cabecera>Columna 1 | Columna 2"], lines
+    assert "<table class=\"tabla\"><tr><th>Columna 1</th><th>Columna 2</th></tr></table>" in first, first
+    assert "<td>Nivel</td><td>5</td>" in first and 'href="sec002.xhtml"' in first, first
+    assert not convert.check_epub(out), convert.check_epub(out)
+    assert '<a href="capitulo02.xhtml">Tercero</a>' in chapter1, chapter1
+
+
+def test_editor_sheet_links_center_levels_case_and_search():
+    """Enlaces, párrafos centrados y tipo de título se ven en la hoja y vuelven al formato del texto; Mayús+F3
+    cambia mayúsculas; buscar y reemplazar en la hoja, con un solo deshacer."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    lines = [(1, "# Capítulo 1"), (2, "# El lado de Teto"), (3, 'Ver <a href="https://example.com/?a=1&b=2">la web</a>.'),
+             (4, "<center>Querida Teto:"), (5, "hola mundo, Hola otra vez.")]
+    sheet.set_content(lines, {}, levels={1: "Capítulo", 2: "Subtítulo"})
+    same = sheet.content() == "\n\n".join(line for _, line in lines)
+
+    def at(n, start=0, end=None):
+        block = sheet.document().findBlockByNumber(n)
+        c = sheet.textCursor()
+        c.setPosition(block.position() + start)
+        if end is not None:
+            c.setPosition(block.position() + end, QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(c)
+
+    def line(n):
+        return sheet.content().split("\n\n")[n]
+
+    seen = []
+    at(1)
+    seen.append(sheet.heading_level())                       # Subtítulo
+    sheet.set_heading("Capítulo")
+    seen.append(sheet.heading_level())
+    at(2, 5)
+    seen.append(sheet.link_at())                             # dentro del enlace
+    at(4, 0, 4)                                              # "hola"
+    sheet.set_link("https://teto.example")
+    seen.append(line(4))
+    sheet.undo()
+    at(3)
+    sheet.toggle_center()
+    seen.append(line(3))                                     # ya no centrado
+    sheet.undo()
+    at(4, 0, 10)                                             # "hola mundo"
+    sheet.change_case()
+    seen.append(line(4)[:10])                                # Hola Mundo
+    sheet.change_case()
+    seen.append(line(4)[:10])                                # HOLA MUNDO
+    sheet.undo()
+    sheet.undo()
+    at(0)
+    found = [sheet.find_next("hola"), sheet.textCursor().selectedText()]
+    seen.append(found)
+    seen.append(sheet.replace_all("hola", "adiós"))
+    seen.append(line(4))
+    sheet.undo()                                             # un solo paso
+    seen.append(line(4))
+    at(4)
+    sheet.insert_note()
+    sheet.textCursor().insertText("aclaración")
+    seen.append(line(4)[:18])
+    assert same, sheet.content()
+    assert seen == ["Subtítulo", "Capítulo", "https://example.com/?a=1&b=2",
+                    '<a href="https://teto.example">hola</a> mundo, Hola otra vez.', "Querida Teto:",
+                    "Hola Mundo", "HOLA MUNDO", [True, "hola"], 2, "adiós mundo, adiós otra vez.",
+                    "hola mundo, Hola otra vez.", "[Nota: aclaración]"], seen
+
+
+def test_editor_sheet_change_case_with_emoji_and_long_letters():
+    """Mayús+F3 con un emoji (dos posiciones en Qt) o con letras que al cambiar se alargan («ß» → «SS», «ﬁ» →
+    «FI»): cambia lo demás sin descolocarse, deja esas como están y un Ctrl+Z lo deshace todo, sin llevarse
+    lo que se escriba después."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "😀 hola mundo"), (2, "straße ﬁn")], {})
+
+    def run(n):
+        block = sheet.document().findBlockByNumber(n)
+        c = sheet.textCursor()
+        c.setPosition(block.position())
+        c.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(c)
+        sheet.change_case()
+        return sheet.document().findBlockByNumber(n).text()
+
+    seen = [run(0), run(0), run(1)]
+    sheet.undo()
+    sheet.undo()
+    sheet.undo()
+    back = sheet.content()
+    sheet.textCursor().insertText("Ya ")
+    sheet.undo()
+    after = sheet.content()
+    assert seen == ["😀 Hola Mundo", "😀 HOLA MUNDO", "Straße ﬁn"], seen
+    assert back == after == "😀 hola mundo\n\nstraße ﬁn", (back, after)
+
+
+def test_editor_sheet_looks_and_spelling():
+    """Los títulos se ven grandes y en negrita sin guardar negrita; las palabras desconocidas salen subrayadas."""
+    from lnc.qt import qtk
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "# Título"), (2, "Ella dijó que sí.")], {})
+    sheet.look.set_unknown({"dijó"})
+    qtk.pump()
+    heading = sheet.document().findBlockByNumber(0).layout().formats()
+    bold = any(f.format.fontWeight() >= 600 for f in heading)
+    assert bold and sheet.content() == "# Título" + chr(10) * 2 + "Ella dijó que sí.", (bold, sheet.content())
+    assert sheet.misspelled() == ["dijó"], sheet.misspelled()
+
+
+def test_editor_sheet_marks_the_right_word_after_emoji():
+    """Tras un emoji (dos posiciones en Qt, un carácter en Python) se subraya la palabra mal escrita, el trozo
+    puesto con «Mostrar cambios» y el trozo de un aviso del informe, no lo de al lado."""
+    import types
+
+    from lnc.ventana import app
+    from lnc.qt import qtk
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCharFormat, QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "😀😀 hola palabrx"), (2, "😀 el gato")], {})
+    sheet.look.set_unknown({"palabrx"})
+    block = sheet.document().findBlockByNumber(1)
+    c = QTextCursor(block)
+    c.setPosition(block.position() + 6)  # tras «😀 el »
+    c.setPosition(block.position() + 10, QTextCursor.MoveMode.KeepAnchor)
+    c.insertText("perro")
+    sheet.look.show_changes("#2e9d4a")
+    qtk.pump()
+
+    def spans(n, style):
+        return sorted((r.start, r.start + r.length) for r in sheet.document().findBlockByNumber(n).layout().formats()
+                      if r.format.underlineStyle() == style)
+
+    spell = spans(0, QTextCharFormat.UnderlineStyle.SpellCheckUnderline)
+    added = sorted((r.start, r.start + r.length) for r in sheet.document().findBlockByNumber(1).layout().formats()
+                   if r.format.background().style() != Qt.BrushStyle.NoBrush)  # lo puesto, de fondo (GitHub)
+    start, end = app.TextEditor.issue_range(sheet.document().findBlockByNumber(0), types.SimpleNamespace(span=(3, 7)))
+    c.setPosition(sheet.document().findBlockByNumber(0).position() + start)
+    c.setPosition(sheet.document().findBlockByNumber(0).position() + end, QTextCursor.MoveMode.KeepAnchor)
+    assert spell == [(10, 17)] and added == [(6, 11)], (spell, added)
+    assert c.selectedText() == "hola", c.selectedText()
+
+
+def test_editor_sheet_colors_once_when_opening():
+    """Abrir un capítulo colorea cada párrafo una vez, y la primera tecla solo el suyo: antes se coloreaba tres
+    veces y la primera tecla congelaba la hoja más de un segundo en un capítulo largo."""
+    from lnc.qt import qtk
+
+    from lnc.editor import editor
+
+    qtk.app()
+    calls = []
+
+    class Counted(editor.sheet.Look):
+        def highlightBlock(self, text):
+            calls.append(text)
+            super().highlightBlock(text)
+
+    real, editor.sheet.Look = editor.sheet.Look, Counted
+    try:
+        sheet = editor.Sheet()
+        sheet.resize(600, 400)
+        sheet.show()
+        sheet.unknown = {"dijó"}
+        sheet.set_content([(k, f"Ella dijó que sí, párrafo {k}.") for k in range(60)], {})
+        qtk.pump()
+        opened = len(calls)
+        calls.clear()
+        cursor = sheet.textCursor()
+        cursor.insertText("x")
+        qtk.pump()
+        typed = len(calls)
+        underlined = len(sheet.misspelled())
+        sheet.close()
+    finally:
+        editor.sheet.Look = real
+    assert opened == 60 and typed == 1, (opened, typed)
+    assert underlined == 60, underlined
+
+
+def sheet_with(lines):
+    """Hoja suelta con lines de section_text; el párrafo n viene del bloque n."""
+    from lnc.editor import editor
+    from lnc.qt import qtk
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content(list(enumerate(lines)), {})
+    return sheet
+
+
+def test_sheet_regex_find_and_replace_with_groups():
+    """Con expresión regular, buscar casa el patrón y reemplazar admite grupos; una expresión que casa vacío no
+    se queda en un bucle."""
+    from PySide6.QtGui import QTextCursor
+    sheet = sheet_with(["Tenía 12 años y <i>3</i> gatos.", "Nada aquí."])
+    found = sheet.find_next("[0-9]+", regex=True) and sheet.textCursor().selectedText()
+    replaced = sheet.replace_current("([0-9]+)", r"«\1»", regex=True)
+    count = sheet.replace_all("([0-9]+) gatos", r"\1 perros", regex=True)
+    empty = sheet.replace_all("x*", "y", regex=True)
+    text = sheet.toPlainText()
+    plain = sheet.replace_all("[0-9]", "N")  # sin regex, los corchetes son texto
+    # una que puede casar vacío halla lo que no lo es: «a*» en «Nada» no se quedaba en la vacía del principio
+    sheet.moveCursor(QTextCursor.MoveOperation.Start)
+    vowels = sheet.find_next("a*", regex=True) and sheet.textCursor().selectedText()
+    assert vowels == "a", vowels
+    assert found == "12" and replaced, (found, replaced)
+    assert count == 1 and empty == 0 and plain == 0, (count, empty, plain)
+    assert text.startswith("Tenía «12» años y 3 perros."), text
+
+
+def test_sheet_symbols_and_typography():
+    """Raya, puntos y comillas con Ctrl+Alt como Word; con texto elegido, las comillas lo envuelven. AltGr+2
+    (Ctrl+Alt) sigue escribiendo «@». «Corregir tipografía» pone rayas y comillas conservando la cursiva, en
+    un solo paso de deshacer."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
+    from PySide6.QtCore import QEvent
+    sheet = sheet_with(["Hola mundo", '-Ven aquí -dijo <i>"Tino"</i>.', "Nada que cambiar."])
+
+    def key(k, text=""):
+        mods = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+        sheet.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, k, mods, text))
+
+    cursor = sheet.document().find("mundo")  # elegida
+    sheet.setTextCursor(cursor)
+    key(Qt.Key.Key_Q)
+    sheet.moveCursor(QTextCursor.MoveOperation.EndOfBlock)
+    key(Qt.Key.Key_Minus)
+    key(Qt.Key.Key_Period)
+    key(Qt.Key.Key_2, "@")  # AltGr+2 en un teclado español
+    first = sheet.document().firstBlock().text()
+    before = sheet.content()
+    changed = sheet.fix_typography()
+    fixed = sheet.content().split("\n\n")[1]
+    sheet.undo()
+    undone = sheet.content() == before
+    assert first == "Hola «mundo»—…@", first
+    assert changed == 1 and fixed == "—Ven aquí —dijo <i>«Tino»</i>.", (changed, fixed)
+    assert undone, sheet.content()
+
+
+def test_sheet_changes_and_restore():
+    """Un párrafo editado cuenta como cambiado y vuelve a su línea original; uno partido o unido no se
+    ofrece para volver (duplicaría o perdería texto): ahí está Deshacer."""
+    from PySide6.QtGui import QTextCursor
+    sheet = sheet_with(["Uno <i>dos</i>.", "Tres cuatro.", "Cinco seis.", "Siete."])
+    loaded = [0, 1, 2, 3]
+    doc = sheet.document()
+    clean = sheet.changed_blocks()
+    cursor = doc.find("dos")
+    cursor.insertText("DOS")
+    edited = [b.text() for b in sheet.changed_blocks()]
+    first = doc.firstBlock()
+    ok = sheet.can_restore(first, loaded)
+    sheet.restore(first)
+    restored = sheet.content().split("\n\n")[0]
+    cursor = doc.find("cuatro")  # partir «Tres cuatro.»
+    cursor.setPosition(cursor.selectionStart())
+    sheet.setTextCursor(cursor)
+    sheet.split_here()
+    split = [sheet.can_restore(b, loaded) for b in sheet.block_of(1)]
+    cursor = doc.find("Cinco")
+    sheet.setTextCursor(cursor)
+    sheet.join_next()  # «Cinco seis.» + «Siete.»
+    joined = sheet.can_restore(sheet.block_of(2)[0], loaded)
+    assert clean == [] and edited == ["Uno DOS."] and ok, (clean, edited, ok)
+    assert restored == "Uno <i>dos</i>.", restored
+    assert split == [False, False] and joined is False, (split, joined)
+
+
+def test_sheet_changed_paragraphs_follow_format_and_undo_quickly():
+    """Los párrafos cambiados se recuerdan entre pausas al escribir, pero una cursiva puesta o quitada, un
+    deshacer o un rehacer se notan igual; mirar 800 párrafos otra vez no cuesta casi nada."""
+    import time
+
+    from PySide6.QtGui import QTextCursor
+    sheet = sheet_with([f"Párrafo {k} con texto." for k in range(800)])
+    doc = sheet.document()
+    first = sheet.changed_blocks()
+    start = time.perf_counter()
+    again = sheet.changed_blocks()
+    took = time.perf_counter() - start
+    cursor = doc.find("texto")
+    sheet.setTextCursor(cursor)
+    sheet.toggle_italic()
+    italic = [b.text() for b in sheet.changed_blocks()]
+    sheet.undo()
+    undone = sheet.changed_blocks()
+    sheet.redo()
+    redone = [b.text() for b in sheet.changed_blocks()]
+    QTextCursor(doc.findBlockByNumber(5)).insertBlock()  # un párrafo nuevo y vacío no cuenta
+    QTextCursor(doc.findBlockByNumber(5)).insertText("Nuevo.")
+    added = [b.text() for b in sheet.changed_blocks()]
+    assert first == again == [] and undone == [], (first, again, undone)
+    assert italic == redone == ["Párrafo 0 con texto."], (italic, redone)
+    assert added == ["Párrafo 0 con texto.", "Nuevo."], added
+    assert took < 0.05, took
+
+
+def test_sheet_replace_sources_and_split_chapter():
+    """El arreglo de «Párrafo partido» une dos párrafos con una ilustración en medio y la ilustración sigue;
+    un arreglo vacío quita el párrafo. «Dividir capítulo» pone un título de capítulo en el cursor."""
+    from lnc.editor import editor
+    sheet = sheet_with(["Empieza la frase", "[Ilustración 1]", "y sigue aquí.", "Línea suelta 12", "Final."])
+    sheet.replace_sources(0, 3, "Empieza la frase y sigue aquí.\n\n[Ilustración 1]")
+    joined = sheet.content().split("\n\n")
+    sheet.replace_sources(3, 4, "")
+    dropped = sheet.content().split("\n\n")
+    cursor = sheet.document().find("sigue")
+    cursor.setPosition(cursor.selectionStart())
+    sheet.setTextCursor(cursor)
+    sheet.split_chapter("Capítulo 2: Otro día")
+    levels = editor.dump_levels(sheet.document())
+    refused = not sheet.split_chapter("Otro")  # el cursor está en el título
+    assert joined == ["Empieza la frase y sigue aquí.", "[Ilustración 1]", "Línea suelta 12", "Final."], joined
+    assert dropped == ["Empieza la frase y sigue aquí.", "[Ilustración 1]", "Final."], dropped
+    assert levels[:3] == [("Empieza la frase y", None), ("# Capítulo 2: Otro día", "Capítulo"),
+                          ("sigue aquí.", None)], levels
+    assert refused
+
+
+def test_changes_shown_split_words_from_their_punctuation():
+    """«Mostrar cambios»: escribir tras una palabra con punto marca solo lo escrito; con «atención.» de una pieza
+    salía «atención.» tachado y «atención aaa.» puesto."""
+    from lnc.editor import editor as ed
+    adds, gone = ed.diff_ops("me llamó la atención.", "me llamó la atención aaa.")
+    after = "me llamó la atención aaa."
+    assert [after[a:a + n] for a, n in adds] == [" aaa"] and not gone, (adds, gone)
+    assert ed.diff_ops("cerca del mío.", "cerca del .")[1] == [(10, "mío")]
+
+
+def test_subtitles_have_their_own_color_in_the_editor():
+    """En la hoja del editor el subtítulo tiene otro color que el capítulo, en los dos temas: en oscuro, con el mismo
+    azul, solo los distinguía el tamaño."""
+    from lnc.editor import editor as ed
+    from lnc.qt import qtk
+    from lnc.qt import theme
+    qtk.app()
+    colors = []
+    for dark in (False, True):
+        sheet = ed.Sheet()
+        sheet.tags = theme.editor_tags(dark)
+        sheet.set_content([(0, "# Capítulo"), (1, "# Subtítulo")], {}, levels={0: "Capítulo", 1: "Subtítulo"})
+        sheet.look.rehighlight()
+        block = sheet.document().firstBlock()
+        found = []
+        while block.isValid():
+            ranges = block.layout().formats()  # la lista viva: su formato muere con ella
+            found.append(ranges[0].format.foreground().color().name())
+            block = block.next()
+        colors.append(found)
+    assert all(chapter != subtitle for chapter, subtitle in colors), colors
+    assert colors[0][0] == theme.editor_tags(False)["heading"]["foreground"], colors
+
+
+def test_editor_file_explorer_lists_separators():
+    """Vista → «Archivos» tiene el grupo «Separadores» con los adornos de escena del libro, aunque vayan dibujados
+    dentro del texto (Separador: «Icono del original»); doble clic los muestra."""
+    from lnc.ventana import app
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 10), False)
+    pix.clear_with(90)
+    ornament = pix.tobytes("png")
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."),
+                                      B("break", 1, "", image=ornament), B("p", 1, "Dos.")], [0])
+    editor.toggle_files()
+    groups = {editor.files.topLevelItem(n).text(0): editor.files.topLevelItem(n)
+              for n in range(editor.files.topLevelItemCount())}
+    seps = groups.get("Separadores")
+    names = [seps.child(n).text(0) for n in range(seps.childCount())] if seps else []
+    if seps:
+        editor.files_go(seps.child(0))
+    viewer = editor.file_view
+    picture = viewer.findChild(app.QLabel).pixmap().width() if viewer else 0
+    if viewer:
+        viewer.close()
+    editor.toggle_files()
+    editor.win.done(0)
+    window.close()
+    assert "Separadores" in groups, list(groups)
+    assert names == ["separador-1.png"], names
+    assert picture == 40, picture
+
+
+def test_paragraph_style_of_titles_whose_row_is_not_chapter_or_subtitle():
+    """Un título cuya fila es «Quitar», «Separador» o «Índice» (la «Sinopsis» de un EPUB) sale en la cinta como
+    título: con su tipo de fila, «Página siguiente» daba «Algo falló» (list.index: x not in list)."""
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.ventana import app
+    from lnc.editor import texteditor
+    from lnc.editor import editor
+    from lnc.qt import qtk
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(0, "# Sinopsis"), (1, "# Contenido"), (2, "# Parte"), (3, "# Prólogo"), (4, "Texto.")], {},
+                      levels={0: app.CUT, 1: app.INDEX, 2: app.SEP, 3: app.OFF})
+    styles = []
+    block = sheet.document().firstBlock()
+    while block.isValid():
+        sheet.setTextCursor(QTextCursor(block))
+        styles.append(sheet.paragraph_style())
+        block = block.next()
+    assert styles == ["Capítulo", "Capítulo", "Capítulo", "Subtítulo", "Normal"], styles
+    assert all(s in texteditor.STYLES for s in styles)
+
+
+def test_editor_set_text_redoes_only_what_changed():
+    """set_text (código HTML, hoja web) rehace solo los párrafos que cambian: los demás quedan como estaban (antes
+    rehacía la hoja entera, medio segundo en cada tecla). Una lista sigue siendo una sola al cambiar un punto."""
+    from lnc.editor import editor
+    sheet = visual_sheet([(1, "Uno."), (2, "<lista decimal>Primero"), (3, "<lista decimal>Segundo"), (4, "Fin.")])
+    doc = sheet.document()
+    first = doc.firstBlock().revision()
+    text = editor.dump(doc)
+    same = sheet.set_text(text)
+    sheet.set_text(text.replace("Segundo", "Segundo bis"))
+    lists = {doc.findBlockByNumber(n).textList() is not None for n in (1, 2)}
+    one = doc.findBlockByNumber(1).textList() == doc.findBlockByNumber(2).textList()
+    kept = doc.firstBlock().revision() == first
+    sheet.set_text(editor.dump(doc).replace("\n\nFin.", ""))  # borrar el último
+    gone = editor.dump(doc)
+    sheet.set_text(gone + "\n\nNuevo.")  # uno nuevo al final
+    assert same is False and lists == {True} and one and kept, (same, lists, one, kept)
+    assert "Segundo bis" in gone and "Fin." not in gone, gone
+    assert editor.dump(doc).endswith("Segundo bis\n\nNuevo."), editor.dump(doc)
+    assert [editor.source_of(doc.findBlockByNumber(n)) for n in range(4)] == [1, 2, 3, 3]
+
+
+def test_editor_inserts_new_pictures():
+    """«Imagen» de la cinta (Insertar) y Ctrl+V de una imagen copiada o de archivos de imagen del Explorador ponen
+    una imagen tras el párrafo; un Ctrl+Z la quita. Al aceptar es una ilustración nueva del libro, con su fila en la
+    lista, y la revisión la recupera al reabrir el PDF (_replay); texto pegado sigue siendo texto."""
+    from lnc.ventana import app
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QImage, QTextCursor
+
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 1, "Dos.")], [0])
+    sheet = editor.sheet
+    png = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 30, 20), False)
+    png.clear_with(90)
+    picture = TMP / f"dibujo-{time_ns()}.png"
+    picture.write_bytes(png.tobytes("png"))
+    sheet.goto_source(1)
+    saved = app.filedialog.askopenfilename
+    try:
+        app.filedialog.askopenfilename = lambda **kwargs: str(picture)
+        next(a for a in editor.picture_btn.menu().actions() if a.text() == "Desde un archivo…").trigger()
+    finally:
+        app.filedialog.askopenfilename = saved
+    from_file = sheet.content().split("\n\n")
+    sheet.moveCursor(QTextCursor.MoveOperation.End)
+    copied = QMimeData()
+    copied.setImageData(QImage(12, 8, QImage.Format.Format_RGB32))
+    sheet.insertFromMimeData(copied)
+    pasted = sheet.content().split("\n\n")
+    sheet.undo()
+    undone = sheet.content().split("\n\n")
+    files = QMimeData()
+    files.setUrls([QUrl.fromLocalFile(str(picture)), QUrl.fromLocalFile(str(picture))])
+    sheet.insertFromMimeData(files)
+    two = sheet.content().split("\n\n")
+    sheet.undo()
+    text = QMimeData()
+    text.setText("Tres.")
+    text.setImageData(QImage(12, 8, QImage.Format.Format_RGB32))  # Word también pone una imagen de lo copiado
+    sheet.insertFromMimeData(text)
+    words = sheet.content().split("\n\n")
+    editor.save()
+    kinds = [(b.kind, b.keep, bool(b.image)) for b in window.book.blocks]
+    rows = [window.tree.set(i, "inc") for i in window.tree.get_children()]
+    edits = list(window.edits)
+    window.close()
+    name = from_file[2][len("[Imagen "):-1]
+    assert from_file == ["# Capítulo 1", "Uno.", f"[Imagen {name}]", "Dos."], from_file
+    assert (app._images() / name).read_bytes()[:3] == b"\xff\xd8\xff", name  # guardada en JPEG
+    assert len(pasted) == 5 and pasted[-1].startswith("[Imagen ") and undone == from_file, (pasted, undone)
+    assert two[-2:] == [f"[Imagen {name}]"] * 2 and len(two) == 6, two
+    assert words[-1] == "Dos.Tres.", words
+    assert kinds == [("heading", True, False), ("p", True, False), ("image", True, True), ("p", True, False)], kinds
+    assert rows == [app.ON, app.IMG], rows
+    book = convert.Book("Libro", "", b"", [B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 1, "Dos.")], [0])
+    app._replay(book, {"edits": edits})
+    assert [b.kind for b in book.blocks] == ["heading", "p", "image", "p"] and book.blocks[2].image, edits
+
+
+def test_window_editor_copies_picture_for_other_programs():
+    """Copiar una ilustración (o una imagen nueva) de la hoja deja la imagen en el portapapeles: pegada en Paint o
+    en el historial de Windows salía vacía. Pegada en la hoja sigue siendo la misma ilustración, sin duplicarse."""
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtWidgets import QApplication
+
+    B = convert.Block
+    art = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 40), False)
+    art.clear_with(120)
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("image", 1, image=art.tobytes("jpg")),
+                                      B("p", 1, "Uno.")], [0])
+    sheet = editor.sheet
+    block = sheet.document().findBlockByNumber(1)
+    c = QTextCursor(block)
+    c.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(c)
+    sheet.copy()
+    root.update()
+    formats = QApplication.clipboard().mimeData().formats()
+    image = QApplication.clipboard().image()
+    sheet.moveCursor(QTextCursor.MoveOperation.End)
+    sheet.paste()
+    content = sheet.content()
+    editor.win.done(0)
+    window.close()
+    QApplication.clipboard().clear()  # con la imagen dentro, el Qt de pruebas (offscreen) se cae al salir
+    assert (image.width(), image.height()) == (60, 40), (formats, image.size())
+    assert content == "# Capítulo 1\n\n[Ilustración 1]\n\nUno.", content
+
+
+def test_editor_changes_illustration():
+    """Clic derecho en una ilustración: «Cambiar ilustración…» la cambia en el libro (App.replace_image) y la hoja
+    muestra ya la nueva con su forma; el texto no cuenta como cambiado."""
+    import dataclasses
+    from PySide6.QtGui import QTextCursor
+
+    B = convert.Block
+    wide = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 400, 100), False)
+    wide.clear_with(200)
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("image", 1, image=JPEG), B("p", 1, "Uno.")],
+                                     [0])
+
+    def fake(k, parent=None):
+        window.book.blocks[k] = dataclasses.replace(window.book.blocks[k], image=wide.tobytes("png"))
+        return parent is editor.win
+
+    window.replace_image = fake
+
+    def size():
+        block = editor.sheet.document().findBlockByNumber(1)
+        f = block.begin().fragment().charFormat().toImageFormat()
+        return round(f.width() / f.height(), 1)
+
+    before = size()
+    pos = editor.sheet.cursorRect(QTextCursor(editor.sheet.document().findBlockByNumber(1))).center()
+    actions = [a.text() for a in editor.mark_menu(pos).actions()]
+    editor.change_picture(1)
+    after = size()
+    dirty = editor.dirty()
+    editor.win.done(0)
+    window.close()
+    assert "Cambiar ilustración…" in actions, actions
+    assert before != 4.0 and after == 4.0 and not dirty, (before, after, dirty)
+
+
+def test_editor_illustration_moved_to_other_chapter_keeps_its_image():
+    """Una ilustración cortada en un capítulo y pegada en otro se perdía al aceptar: edit_section solo recupera las
+    de su capítulo y la dejaba como un párrafo «[Ilustración 1]». Ahora llega con su imagen, la del capítulo de
+    origen se va, y suelta en medio de un párrafo va tras él, sin partirlo."""
+    from PySide6.QtGui import QTextCursor
+    B = convert.Block
+    art = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 30, 40), False)
+    art.clear_with(90)
+    picture = art.tobytes("jpg")
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("image", 1, image=picture), B("p", 1, "Uno."),
+                                      B("heading", 2, "Capítulo 2"), B("p", 2, "Dos tres cuatro.")], [0, 3])
+    sheet = editor.sheet
+    doc = sheet.document()
+    cursor = QTextCursor(doc.findBlockByNumber(1))
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    sheet.cut()
+    editor.step_section(1)
+    root.update()
+    target = QTextCursor(sheet.document().findBlockByNumber(1))
+    target.setPosition(target.position() + 4)  # en medio de «Dos tres cuatro.»
+    sheet.setTextCursor(target)
+    sheet.paste()
+    shown = sheet.content().split("\n\n")
+    editor.save()
+    root.update()
+    blocks = [(b.kind, b.html if b.kind != "image" else b.image == picture) for b in window.book.blocks]
+    window.close()
+    from PySide6.QtWidgets import QApplication
+    QApplication.clipboard().clear()  # con la imagen dentro, el Qt de pruebas (offscreen) se cae al salir
+    assert shown[1] == "Dos tres cuatro." and shown[2].startswith("[Imagen "), shown
+    assert blocks == [("heading", "Capítulo 1"), ("p", "Uno."), ("heading", "Capítulo 2"), ("p", "Dos tres cuatro."),
+                      ("image", True)], blocks
+
+
+def test_editor_page_as_image():
+    """«Imagen ▾ → Página del original…» (Insertar) pone la página del original que se ve a la derecha como imagen
+    tras el párrafo del cursor: créditos o saludos del grupo que como texto se pierden. Al aceptar es una ilustración."""
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 2, "Dos.")], [0])
+    from PySide6.QtGui import QTextCursor
+    action = next(a for a in editor.picture_btn.menu().actions() if a.text().startswith("Página del original"))
+    editor.sheet.setTextCursor(QTextCursor(editor.sheet.document().findBlockByNumber(1)))  # en «Uno.»
+    editor.page = 1
+    action.trigger()
+    root.update()
+    lines = editor.sheet.content().split("\n\n")
+    editor.save()
+    root.update()
+    kinds = [b.kind for b in window.book.blocks]
+    image = window.book.blocks[2].image if kinds[2:3] == ["image"] else b""
+    window.close()
+    assert lines[1] == "Uno." and lines[2].startswith("[Imagen "), lines
+    assert kinds == ["heading", "p", "image", "p"] and image[:3] == b"\xff\xd8\xff", kinds
+
+
+def test_editor_sheet_frames_round_trip_and_toggle():
+    """Los párrafos en recuadro se ven juntos y con borde en la hoja, vuelven igual al texto («<marco>») y el botón
+    «Recuadro» los mete y los saca, con un solo deshacer."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    lines = [(1, "Antes."), (2, "<marco>■ <b>Lorna</b>"), (3, "<marco><b>HP: 10/10</b>"), (4, "Después.")]
+    sheet.set_content(lines, {})
+    assert sheet.content() == "\n\n".join(line for _, line in lines), sheet.content()
+    doc = sheet.document()
+    second, third = doc.findBlockByNumber(1).blockFormat(), doc.findBlockByNumber(2).blockFormat()
+    assert second.topMargin() > 0 and second.bottomMargin() == 0 and third.leftMargin() > second.leftMargin()
+    sheet.resize(500, 400)
+    image = sheet.viewport().grab().toImage()  # el doble borde: dos líneas largas arriba y dos abajo
+    back = image.pixelColor(5, 5)
+    long = [y for y in range(image.height()) if sum(image.pixelColor(x, y) != back for x in range(60, 440, 4)) > 80]
+    assert len(long) == 4, long
+    c = sheet.textCursor()
+    c.setPosition(doc.findBlockByNumber(3).position())
+    sheet.setTextCursor(c)
+    assert not sheet.is_framed()
+    sheet.toggle_frame()
+    assert sheet.is_framed() and sheet.content().endswith("<marco>Después."), sheet.content()
+    c.setPosition(doc.findBlockByNumber(1).position())
+    c.setPosition(doc.findBlockByNumber(3).position() + 2, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(c)
+    sheet.toggle_frame()
+    assert "<marco>" not in sheet.content(), sheet.content()
+    sheet.undo()
+    assert sheet.content().count("<marco>") == 3, sheet.content()
+
+
+def test_editor_sheet_has_no_empty_paragraphs_after_style_change():
+    """Nageki 1, epílogo: párrafos invisibles en la hoja (hueco con el texto «debajo») hasta ensancharla. Tras un
+    cambio de estilo Qt maqueta a trozos; si entonces llega el subrayado del corrector, da la maquetación por
+    acabada y deja párrafos sin líneas. Ningún párrafo con texto se queda sin maquetar."""
+    import random
+
+    from lnc.qt import qtk
+
+    from lnc.editor import editor
+
+    root = qtk.app()
+    rnd = random.Random(3)
+    words = "la casa del bosque tenía una puerta roja y nadie sabía quién vivía allí maná zzkx".split()
+    sheet = editor.Sheet()
+    sheet.resize(530, 420)
+    sheet.show()
+    sheet.set_content([(k, " ".join(rnd.choice(words) for _ in range(rnd.randint(3, 120)))) for k in range(432)], {})
+    sheet.setStyleSheet(sheet.styleSheet() + " ")  # como un cambio de tema o de zoom de la ventana
+    sheet.look.set_unknown({"maná", "zzkx"}, changed={"maná", "zzkx"})
+    for _ in range(200):
+        root.processEvents()
+    empty, block = 0, sheet.document().firstBlock()
+    while block.isValid():
+        empty += block.layout().lineCount() == 0
+        block = block.next()
+    sheet.close()
+    assert empty == 0, empty
+
+
+def test_editor_sheet_aligns_inside_frames_and_makes_lists():
+    """En un recuadro el texto iba siempre a la izquierda y pegado; ahora se centra o va a la derecha («<marco
+    centro>») y sus párrafos se separan un poco. Los párrafos elegidos se vuelven lista de viñetas o numerada
+    («<lista decimal>»), como en Word: Intro en un elemento vacío sale de ella y todo se deshace de una vez."""
+    from lnc.qt import qtk
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    lines = [(1, "Antes."), (2, "<marco>NOMBRE: Teto"), (3, "<marco derecha>CLASE: Espadachín"),
+             (4, "<lista decimal>Uno"), (5, "<lista decimal>Dos"), (6, "<lista disc>Punto"), (7, "Después.")]
+    sheet.set_content(lines, {})
+    assert sheet.content() == "\n\n".join(line for _, line in lines), sheet.content()
+    doc = sheet.document()
+
+    def at(n, end=None):
+        c = sheet.textCursor()
+        c.setPosition(doc.findBlockByNumber(n).position())
+        if end is not None:
+            c.setPosition(doc.findBlockByNumber(end).position() + 1, QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(c)
+
+    def line(n):
+        return sheet.content().split("\n\n")[n]
+
+    third = doc.findBlockByNumber(2)
+    assert third.blockFormat().topMargin() == editor.FRAME_GAP and third.blockFormat().alignment() & Qt.AlignmentFlag.AlignRight
+    assert doc.findBlockByNumber(3).textList() == doc.findBlockByNumber(4).textList() != doc.findBlockByNumber(5).textList()
+    at(1)
+    sheet.toggle_center()
+    assert line(1) == "<marco centro>NOMBRE: Teto" and sheet.is_framed() and sheet.is_centered(), line(1)
+    sheet.set_align(None)
+    assert line(1) == "<marco>NOMBRE: Teto", line(1)
+    sheet.undo()
+    sheet.undo()
+    assert sheet.content() == "\n\n".join(line for _, line in lines), sheet.content()
+    at(0, 1)  # dos párrafos, uno en recuadro: lista con letras; salen del recuadro
+    sheet.set_list("lower-alpha")
+    assert (line(0), line(1)) == ("<lista lower-alpha>Antes.", "<lista lower-alpha>NOMBRE: Teto"), sheet.content()
+    sheet.undo()
+    assert sheet.content() == "\n\n".join(line for _, line in lines), sheet.content()
+    at(6)
+    sheet.set_list("disc")  # se une a la lista de arriba, del mismo estilo
+    assert line(6) == "<lista disc>Después." and doc.findBlockByNumber(6).textList() == doc.findBlockByNumber(5).textList()
+    sheet.set_list("disc")  # el mismo estilo otra vez: la quita
+    assert line(6) == "Después." and sheet.list_style() is None, line(6)
+    c = sheet.textCursor()
+    c.setPosition(doc.findBlockByNumber(4).position() + 3)  # final de «Dos»
+    sheet.setTextCursor(c)
+    sheet.split_here()  # elemento nuevo, vacío
+    assert sheet.list_style() == "decimal"
+    sheet.split_here()  # Intro en el vacío: fuera de la lista
+    assert sheet.list_style() is None and sheet.content() == "\n\n".join(line for _, line in lines), sheet.content()
+    sheet.moveCursor(QTextCursor.MoveOperation.End)
+    sheet.split_here()
+    sheet.set_list("decimal")  # como Word: la lista se empieza en el párrafo vacío y luego se escribe
+    started = sheet.list_style()
+    sheet.textCursor().insertText("Nuevo")
+    assert started == "decimal" and sheet.content().endswith("Después.\n\n<lista decimal>Nuevo"), (started, sheet.content())
+
+
+def test_editor_visual_table_create_edit_templates_and_delete():
+    """Editor visual de tablas: crea una tabla con celdas vacías y formato, la detecta con table_at, permite editar
+    filas/columnas/orden y plantillas en un solo deshacer, ofrece «Editar tabla…» en el clic derecho y llega al EPUB."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QTextCursor
+    from lnc.ventana import app
+    from lnc.editor import editor
+
+    # celdas vacías conservadas en table_row
+    row_html = convert.table_row("Atributo |  | 10")
+    assert row_html == '<table class="tabla"><tr><td>Atributo</td><td></td><td>10</td></tr></table>', row_html
+
+    root, window, ed = editor_on([convert.Block("heading", 1, "Capítulo 1"),
+                                  convert.Block("p", 1, "Antes."),
+                                  convert.Block("p", 1, "Después.")], [0])
+    try:
+        # Insertar desde el diálogo visual usando una plantilla + añadir fila + mover fila
+        cur = ed.sheet.textCursor()
+        cur.setPosition(ed.sheet.document().findBlockByNumber(1).position())
+        ed.sheet.setTextCursor(cur)
+
+        def drive_insert():
+            dlg = ed.table_window
+            dlg.parts["template"].setCurrentText("Pantalla de estado")
+            dlg.parts["add_row"]()
+            r = dlg.parts["table"].rowCount() - 1
+            dlg.parts["table"].item(r, 0).setText("Rango")
+            dlg.parts["table"].item(r, 1).setText("<i>S</i>")
+            dlg.parts["table"].setCurrentCell(r, 0)
+            dlg.parts["move_up"]()
+            dlg.parts["ok"].click()
+
+        QTimer.singleShot(0, drive_insert)
+        ed.table_dialog()
+        lines = ed.sheet.content().split("\n\n")
+        assert lines[1] == "Antes." and lines[-1] == "Después.", lines
+        assert lines[2] == "<tabla cabecera>Atributo | Valor", lines
+        assert any("<i>S</i>" in ln for ln in lines), lines
+
+        # Cursor dentro de la tabla -> table_at la detecta y clic derecho ofrece «Editar tabla…» y «Quitar tabla»
+        tbl_block = ed.sheet.document().findBlockByNumber(2)
+        c = QTextCursor(tbl_block)
+        ed.sheet.setTextCursor(c)
+        found = ed.sheet.table_at()
+        assert found is not None and found[3] is True and found[2][0] == ["Atributo", "Valor"], found
+        menu = ed.mark_menu(ed.sheet.cursorRect(c).center())
+        actions = [a.text() for a in menu.actions()]
+        assert "Editar tabla…" in actions and "Quitar tabla" in actions, actions
+
+        # Editar tabla existente (sin cabecera, añadir columna) y comprobar que un solo Ctrl+Z la revierte
+        before_edit = ed.sheet.content()
+
+        def drive_edit():
+            dlg = ed.table_window
+            assert dlg.windowTitle() == "Editar tabla"
+            dlg.parts["head"].setChecked(False)
+            dlg.parts["add_col"]()
+            dlg.parts["table"].item(0, 2).setText("Notas")
+            dlg.parts["ok"].click()
+
+        QTimer.singleShot(0, drive_edit)
+        ed.table_dialog()
+        edited_lines = ed.sheet.content().split("\n\n")
+        assert edited_lines[2].startswith("<tabla>") and "Notas" in edited_lines[2], edited_lines
+        ed.sheet.undo()
+        assert ed.sheet.content() == before_edit
+
+        # Quitar tabla entera y comprobar que Antes. y Después. siguen intactos
+        ed.sheet.delete_table()
+        after_delete = ed.sheet.content().split("\n\n")
+        assert after_delete == ["# Capítulo 1", "Antes.", "Después."], after_delete
+    finally:
+        ed.win.done(0)
+        window.close()
+
+
+def test_editor_heading_looks_like_title_not_link():
+    """I5: el título del capítulo en la hoja va en la tinta del tema y seminegrita, sin subrayado ni azul de acento,
+    conservando la onda de ortografía y sin alterar lo que devuelve dump()."""
+    from lnc.ventana import app
+    from lnc.editor import editor
+    from lnc.qt import theme
+    from PySide6.QtGui import QTextCharFormat
+
+    B = convert.Block
+    blocks = [B("heading", 1, "Parte Uno: Stifled Shadow"), B("p", 1, "Texto del capítulo.")]
+    root, window = visible_window()
+    window.pdf = make_novel()
+    window.show_book(convert.Book("Libro", "", b"", blocks, [0]))
+    try:
+        for choice, dark in (("Claro", False), ("Oscuro", True)):
+            window.theme_var.set(choice)
+            window.apply_theme()
+            ed = app.TextEditor(window, "0", *window.section_bounds(0))
+            try:
+                ed.sheet.look.set_unknown({"Stifled"})
+                root.update()
+                block = ed.sheet.document().firstBlock()
+                before_dump = editor.dump(ed.sheet.document())
+                ranges = block.layout().formats()
+                # Primer tramo («Parte Uno: »): sin subrayado, peso >= 600, color ink (no acento)
+                title_fmt = next(r.format for r in ranges if r.start == 0)
+                spell_fmt = next(r.format for r in ranges
+                                 if r.start <= block.text().index("Stifled") < r.start + r.length)
+                colors = theme.colors(dark)
+                fg = title_fmt.foreground().color().name()
+                assert not title_fmt.fontUnderline(), (choice, title_fmt.underlineStyle())
+                assert title_fmt.fontWeight() >= 600, (choice, title_fmt.fontWeight())
+                assert fg == colors["ink"] and fg != colors["acc"], (choice, fg, colors["ink"], colors["acc"])
+                assert spell_fmt.underlineStyle() == QTextCharFormat.UnderlineStyle.SpellCheckUnderline, choice
+                assert before_dump == "# Parte Uno: Stifled Shadow\n\nTexto del capítulo.", before_dump
+            finally:
+                ed.win.done(0)
+    finally:
+        window.close()
+
+
+def test_table_row_closes_tags_in_each_cell():
+    """Ctrl+B en una fila de tabla entera («<b>A | B</b>»): partida tal cual daba <td><b>A</td><td>B</b></td>, un
+    XHTML roto que algunos lectores no abren. Cada celda cierra y reabre lo que cruza."""
+    row = convert.table_row("<b>A | <i>B | C</i></b> | D")
+    ET.fromstring(row)
+    assert row == ('<table class="tabla"><tr><td><b>A</b></td><td><b><i>B</i></b></td><td><b><i>C</i></b></td>'
+                   "<td>D</td></tr></table>"), row
+    assert convert.table_row("Nivel | 5", head=True) == '<table class="tabla"><tr><th>Nivel</th><th>5</th></tr></table>'
+
+
+def test_editor_regex_replace_sees_lookarounds():
+    """Reemplazar con «foo(?=bar)» o «(?<=foo)ba»: Buscar los hallaba, pero la expresión se probaba con lo elegido
+    suelto, sin lo de alrededor, y no cambiaba nada."""
+    from PySide6.QtWidgets import QApplication
+    from lnc.editor import editor
+    QApplication.instance() or QApplication([])
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "foobar foobaz")], {})
+    assert sheet.replace_all(r"foo(?=bar)", "X", regex=True) == 1 and sheet.dumped() == "Xbar foobaz", sheet.dumped()
+    sheet.set_content([(1, "foobar foobaz")], {})
+    assert sheet.replace_all(r"(?<=foo)ba", "Y", regex=True) == 2 and sheet.dumped() == "fooYr fooYz", sheet.dumped()
+    sheet.set_content([(1, "ab ab")], {})
+    assert sheet.replace_all(r"(\w)(\w)", r"\2\1", regex=True) == 2 and sheet.dumped() == "ba ba", sheet.dumped()
