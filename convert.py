@@ -4238,13 +4238,13 @@ def _local_extrema(buf, w, h):
             b = y * w
             left[b] = buf[b]
             right[b + w - 1] = buf[b + w - 1]
-        hmax = bytes(map(max, left, buf, right))
-        hmin = bytes(map(min, left, buf, right))
+        hmax = bytes(map(max, left, buf, right, strict=True))
+        hmin = bytes(map(min, left, buf, right, strict=True))
     else:
         hmax = hmin = buf
     if h > 1:
-        omax = bytes(map(max, hmax[:w] + hmax[:-w], hmax, hmax[w:] + hmax[-w:]))
-        omin = bytes(map(min, hmin[:w] + hmin[:-w], hmin, hmin[w:] + hmin[-w:]))
+        omax = bytes(map(max, hmax[:w] + hmax[:-w], hmax, hmax[w:] + hmax[-w:], strict=True))
+        omin = bytes(map(min, hmin[:w] + hmin[:-w], hmin, hmin[w:] + hmin[-w:], strict=True))
     else:
         omax, omin = hmax, hmin
     return omax, omin
