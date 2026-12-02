@@ -22,8 +22,6 @@ MODULES = [
     "test_window_series",
     "test_window_search_and_commands",
     "test_editor_sheet",
-    # navegación antes que código, como en el archivo único: un EPUB abierto en «Código HTML» deja estado en Qt
-    # que mueve el botón ▶ de test_text_editor_warns_title_is_an_image
     "test_editor_navigation",
     "test_editor_code",
     "test_editor_history",

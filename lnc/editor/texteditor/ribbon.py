@@ -411,6 +411,9 @@ class RibbonMixin:
         self.chapter_btn.setToolTip("Ir a otro capítulo")
         self.review_btn = tool("✓", "Marca el capítulo como revisado y pasa al siguiente sin revisar (Ctrl+Intro)",
                                self.toggle_reviewed, True)
+        # fijo: el tema solo nombra al mostrarse un botón sin letras, y este pasa de «✓ Revisado · 3/25» a «✓» al
+        # compactarse la cinta (abierto ancho y luego estrechado, el lector leía «marca de verificación»)
+        self.review_btn.setAccessibleName("Marca el capítulo como revisado y pasa al siguiente sin revisar")
         self.tabs_row = _row(tabs, 1, self.chapter_btn, self.review_btn, spacing=6)
         column.addLayout(self.tabs_row)
         column.addWidget(pages)
