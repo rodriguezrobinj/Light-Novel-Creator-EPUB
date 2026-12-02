@@ -693,10 +693,12 @@ class RibbonMixin:
         self.underline_btn.setChecked(f.fontUnderline() and not f.isAnchor())
         self.strike_btn.setChecked(f.fontStrikeOut())
         self.sub_btn.setChecked(self.sheet.is_sub())
-        self.justify_btn.setChecked(self.sheet.paragraph_css("text-align") == "justify")
+        justified = self.sheet.paragraph_css("text-align") == "justify"
+        self.justify_btn.setChecked(justified)
         self.sup_btn.setChecked(self.sheet.is_sup())
         self.caps_btn.setChecked(self.sheet.is_small_caps())
-        self.left_btn.setChecked(not self.sheet.is_centered() and not self.sheet.is_right())
+        # como en la hoja web: justificado no es también «Izquierda»
+        self.left_btn.setChecked(not justified and not self.sheet.is_centered() and not self.sheet.is_right())
         self.center_btn.setChecked(self.sheet.is_centered())
         self.right_btn.setChecked(self.sheet.is_right())
         self.frame_btn.setChecked(self.sheet.is_framed())
