@@ -171,8 +171,9 @@ La suite incluye más de 700 pruebas automatizadas en [`tests/`](tests/), un arc
 # Ejecución secuencial en un solo proceso
 .venv\Scripts\python.exe test_convert.py --paralelo 1
 
-# Solo algunas pruebas, por nombre
+# Solo algunas pruebas: por nombre, módulo o patrón
 .venv\Scripts\python.exe test_convert.py --solo test_a,test_b
+.venv\Scripts\python.exe test_convert.py --solo "test_pdf_*,test_editor_code"
 ```
 
 ### Compilar el ejecutable, instalador y paquete portable
@@ -213,15 +214,15 @@ La aplicación guarda un registro rotativo en `registro.log` (junto a los ajuste
 
 ## Arquitectura del proyecto
 
-El código está en el paquete [`lnc/`](lnc/), por áreas; en la raíz quedan el arranque, el build y las pruebas.
+El código está en el paquete [`lnc/`](lnc/), por áreas; en la raíz quedan el arranque, el build y las pruebas. Los módulos grandes son subpaquetes de archivos de menos de ~900 líneas cuyo `__init__.py` reexporta sus nombres, así que `convert.analyze` o `app.App` se usan igual que antes.
 
 | Archivo / Carpeta | Responsabilidad |
 | :--- | :--- |
 | [`main.py`](main.py) | Arranque de la app: `python main.py [libro]`. |
-| [`lnc/motor/`](lnc/motor/) | Sin interfaz. `convert.py`: análisis de PDF, generación de EPUB 3 / EPUB 2 / KEPUB / PDF, OCR, limpieza tipográfica, ortografía e informe de calidad. `faithful.py`: lectura y escritura fiel de EPUB de entrada parcheando solo lo que cambió. `translate.py`: traducción por lotes (Google, DeepL, OpenAI, DeepSeek, Claude, Gemini, OpenRouter y APIs locales). `grammar.py` (LanguageTool) y `upscale.py` (Real-ESRGAN). |
-| [`lnc/ventana/`](lnc/ventana/) | `app.py`: ventana principal, series, lotes, ómnibus, QR, EPUBCheck y proceso trabajador aislado. Sus diálogos: `options.py` (**Opciones**), `versions.py`, `illustrations.py`, `translation.py`, `palette.py` (paleta de comandos) y `report.py` (gráficos del informe de calidad); `rows.py` y `pages.py`, piezas compartidas con el editor. |
-| [`lnc/editor/`](lnc/editor/) | **Editar texto…**: `texteditor.py` (la ventana), `editor.py` (hoja tipo Word y **Código HTML**), `websheet.py` (**Hoja web**), `webview.py` (Chromium: vista previa del EPUB) y `speech.py` (lectura en voz alta). |
-| [`lnc/qt/`](lnc/qt/) | `qtk.py`: widgets Qt reutilizables y registro de acciones. `theme.py`: paletas Fluent claro/oscuro y QSS. |
+| [`lnc/motor/`](lnc/motor/) | Sin interfaz. `convert/`: análisis de PDF, generación de EPUB 3 / EPUB 2 / KEPUB / PDF, OCR, limpieza tipográfica, ortografía e informe de calidad. `faithful/`: lectura y escritura fiel de EPUB de entrada parcheando solo lo que cambió. `translate.py`: traducción por lotes (Google, DeepL, OpenAI, DeepSeek, Claude, Gemini, OpenRouter y APIs locales). `grammar.py` (LanguageTool) y `upscale.py` (Real-ESRGAN). |
+| [`lnc/ventana/`](lnc/ventana/) | `app/`: ventana principal (`core` con la ventana y un *mixin* por tema), series, lotes, ómnibus, QR, EPUBCheck y proceso trabajador aislado. Sus diálogos: `options.py` (**Opciones**), `versions.py`, `illustrations.py`, `translation/`, `palette.py` (paleta de comandos) y `report.py` (gráficos del informe de calidad); `rows.py` y `pages.py`, piezas compartidas con el editor. |
+| [`lnc/editor/`](lnc/editor/) | **Editar texto…**: `texteditor/` (la ventana), `editor/` (hoja tipo Word y **Código HTML**), `websheet.py` (**Hoja web**), `webview.py` (Chromium: vista previa del EPUB) y `speech.py` (lectura en voz alta). |
+| [`lnc/qt/`](lnc/qt/) | `qtk/`: widgets Qt reutilizables y registro de acciones. `theme.py`: paletas Fluent claro/oscuro y QSS. |
 | [`lnc/util/`](lnc/util/) | `sidefiles.py` (archivos junto al libro y ajustes), `registro.py` (registro rotativo, congelaciones y resumen por consola) y `updater.py` (actualizaciones desde GitHub Releases). |
 | [`test_convert.py`](test_convert.py) · [`tests/`](tests/) | Lanzador de la suite y las pruebas por área (`test_pdf_*`, `test_epub_*`, `test_window_*`, `test_editor_*`, `test_web_*`…), con sus ayudas en `tests/helpers.py` y el reparto en procesos en `tests/runner.py`. |
 | [`fonts/`](fonts/) · [`dict/`](dict/) · [`tessdata/`](tessdata/) | Tipografías SIL OFL, diccionario Hunspell `es_ES` + tesauro de sinónimos y modelo OCR `spa` incluidos. |
