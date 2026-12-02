@@ -1338,3 +1338,203 @@ def test_printed_toc_lines_and_matching():
     assert not convert._toc_match(key("Capítulo 1"), key("Capítulo 10: Los viajes"))
     assert convert._toc_match(key("Capítulo 4: Thousand Tricks"), key("Capítulo 4: Mil Trucos"))
     assert not convert._toc_match(key("Capítulo 4: Mil Trucos"), key("Capítulo 5: Mil Trucos"))
+
+
+def test_printed_toc_dash_wrapped_page_numbers():
+    """Mitsuha 7 y 11 (Bell T): el índice impreso rodea el número de página con guiones («…… - 20 -»);
+    _toc_entries debe separar título y número, y analyze() reconocer la página como índice."""
+    from types import SimpleNamespace as R
+
+    rows = lambda *texts: [R(text=t) for t in texts]
+    assert convert._toc_entries(rows(
+        "Capitulo 63: Contraataque ........ - 20 -",
+        "Capitulo 64: Victoria …… – 35",
+        "Epilogo …… 50",
+    )) == [("Capitulo 63: Contraataque", 20), ("Capitulo 64: Victoria", 35), ("Epilogo", 50)]
+    doc = pymupdf.open()
+    add_page(doc, 1, [
+        (72, 120, "Capitulo 63: Contraataque ............. - 20 -", 11, "helv"),
+        (72, 145, "Capitulo 64: Victoria ............. - 35 -", 11, "helv"),
+        (72, 170, "Epilogo ............. - 50 -", 11, "helv"),
+    ])
+    chapter_page(doc, 2, [(72, 100, "Capitulo 63: Contraataque", 20, "helv")])
+    path = TMP / "indice-guiones-pagina.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    assert book.toc == [("Capitulo 63: Contraataque", 20), ("Capitulo 64: Victoria", 35), ("Epilogo", 50)], book.toc
+    assert [plain(book.blocks[k].html) for k in book.candidates] == ["Capitulo 63: Contraataque"]
+
+
+def test_printed_toc_promotes_body_size_headings_and_demotes_acts():
+    """Strongest Exorcist 2-6 y Kage 5: títulos del índice impreso en letra de texto y sin negrita («Acto 1»,
+    «Nota Final del Traductor – Falscher») pasan a heading; los «Acto N» repetidos por capítulo quedan como
+    subtítulos, los capítulos como candidatos y la prosa normal no cambia."""
+    doc = pymupdf.open()
+    para = lambda y, t: [(92, y, line(t, 57), 11, "cour"),
+                         (72, y + 14, line("sigue el parrafo del texto", 60), 11, "cour"),
+                         (72, y + 28, "fin.", 11, "cour")]
+    add_page(doc, 1, [
+        (72, 100, "Contenido", 20, "hebo"),
+        (72, 140, "Capitulo 1 .......... 2", 11, "helv"),
+        (72, 160, "Acto 1 .......... 2", 11, "helv"),
+        (72, 180, "Acto 2 .......... 3", 11, "helv"),
+        (72, 200, "Capitulo 2 .......... 4", 11, "helv"),
+        (72, 220, "Acto 1 .......... 4", 11, "helv"),
+        (72, 240, "Nota Final del Traductor .......... 5", 11, "helv"),
+    ])
+    add_page(doc, 2, [(72, 120, "Capitulo 1", 11, "cour"), (72, 140, "Acto 1", 11, "cour")]
+             + para(180, "Primera escena del primer capitulo")
+             + [(72, 240, "Acto 1.", 11, "cour")])  # termina en punto: prosa, no título
+    add_page(doc, 3, [(72, 120, "Acto 2", 11, "cour")] + para(160, "Segunda escena del primer capitulo"))
+    add_page(doc, 4, [(72, 120, "Capitulo 2", 11, "cour"), (72, 140, "Acto 1", 11, "cour")]
+             + para(180, "Primera escena del segundo capitulo"))
+    add_page(doc, 5, [(72, 120, "Nota Final del Traductor - Falscher", 11, "cour")]
+             + para(160, "Gracias por leer la traduccion del tomo"))
+    path = TMP / "indice-cuerpo-actos.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    heads = [(plain(b.html), k in book.candidates) for k, b in enumerate(book.blocks) if b.kind == "heading"]
+    assert heads == [
+        ("Capitulo 1", True), ("Acto 1", False), ("Acto 2", False),
+        ("Capitulo 2", True), ("Acto 1", False), ("Nota Final del Traductor - Falscher", True),
+    ], heads
+    assert any(b.kind == "p" and plain(b.html) == "Acto 1." for b in book.blocks)
+    assert convert.is_subpart("Acto 1")
+
+
+def test_chapters_without_keywords_before_late_chapter_zero():
+    """Megami no Yuusha 6 (sin marcadores ni índice): los capítulos no llevan palabra clave y el único «Capítulo 0»
+    está al final en un avance. Los títulos previos con prosa larga son capítulos; la portadilla sin prosa, no."""
+    doc = pymupdf.open()
+    long_prose = [(72, 150 + 14 * n, line(f"Linea {n} de la historia principal del capitulo", 58), 11, "cour")
+                  for n in range(38)]
+    add_page(doc, 1, [(150, 200, "Megami no Yuusha", 28, "hebo"), (170, 320, "- Volumen 6 -", 24, "helv")])
+    titles = ["Hacer limpieza cuando la guerra ha terminado", "Horario Escolar", "Una gran historia de amor"]
+    for n, title in enumerate(titles, 2):
+        add_page(doc, n, [(72, 110, title, 20, "hebo")] + long_prose)
+    # Más grande que los capítulos reales: prueba que no lo quita el filtro de heading_size
+    add_page(doc, 5, [(72, 110, "Capitulo 0: Avance", 30, "hebo"),
+                      (72, 160, "Avance breve de otra novela.", 11, "cour")])
+    path = TMP / "capitulos-sin-clave.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    chapters = [plain(book.blocks[k].html) for k in book.candidates]
+    assert chapters == titles + ["Capitulo 0: Avance"], chapters
+    assert "Megami no Yuusha" not in chapters and "- Volumen 6 -" not in chapters
+
+
+def test_separated_chapter_label_and_name_on_same_page_join():
+    """Maryoku 6 (pág. 190): «Historia corta adicional» y «Juego de rol de mesa» separados en vertical en la misma
+    página salían como dos capítulos; deben unirse en uno sin juntar apartados ni otro título con palabra clave."""
+    doc = pymupdf.open()
+    body = lambda y: [(92, y, line("Texto normal de la historia de esta pagina", 57), 11, "cour"),
+                      (72, y + 14, "fin del parrafo.", 11, "cour")]
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "hebo")] + body(150))
+    add_page(doc, 2, [(72, 120, "Historia corta adicional", 20, "hebo"),
+                      (72, 220, "Juego de rol de mesa", 20, "hebo")] + body(270))
+    add_page(doc, 3, [(72, 120, "Capitulo 2", 20, "hebo"), (72, 220, "Parte 1", 16, "hebo")] + body(270))
+    add_page(doc, 4, [(72, 120, "Anexo", 20, "hebo"), (72, 220, "Epilogo: Despedida", 20, "hebo")] + body(270))
+    path = TMP / "etiqueta-separada.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    page2 = [b for b in book.blocks if b.page == 2 and b.kind == "heading"]
+    assert [plain(b.html) for b in page2] == ["Historia corta adicional: Juego de rol de mesa"], page2
+    assert page2[0].rect[1] < 120 and page2[0].rect[3] > 220, page2[0].rect
+    assert [plain(b.html) for b in book.blocks if b.page == 3 and b.kind == "heading"] == ["Capitulo 2", "Parte 1"]
+    assert [plain(b.html) for b in book.blocks if b.page == 4 and b.kind == "heading"] == ["Anexo", "Epilogo: Despedida"]
+
+
+def test_link_sections_keeps_prose_epilogue_with_single_url():
+    """Mitsuha 1: «Epílogo 1» son varios párrafos de prosa del autor con una URL a una revista oficial;
+    no debe proponerse como publicidad, mientras que una sección corta de redes sí."""
+    doc = pymupdf.open()
+    para = lambda y, t: [(92, y, line(t, 57), 11, "cour"),
+                         (72, y + 14, line("sigue escribiendo el autor en este parrafo", 60), 11, "cour"),
+                         (72, y + 28, "muchas gracias por leer.", 11, "cour")]
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv")] + para(150, "Comienza la aventura"))
+    add_page(doc, 2, [(72, 100, "Epilogo 1", 20, "helv")]
+             + para(140, "Hola a todos, gracias por leer este volumen")
+             + para(195, "Trabaje mucho en la historia con el ilustrador")
+             + para(250, "El manga salio en https://revista.ejemplo.jp/mitsuha")
+             + para(305, "Espero que nos veamos pronto en el volumen dos")
+             + para(360, "Tambien quiero agradecer a todo el equipo editorial")
+             + para(415, "Fue un proceso divertido escribir sobre Mitsuha")
+             + para(470, "Sin mas que decir, hasta la proxima ocasion")
+             + para(525, "Muchas gracias de nuevo a todos los lectores")
+             + [(72, 595, "Redes del grupo", 20, "helv"),
+                (92, 635, "Siguenos en https://discord.gg/grupo y Patreon.", 11, "cour")])
+    path = TMP / "epilogo-url.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    proposed = [plain(book.blocks[k].html) for k in convert.link_sections(book)]
+    assert proposed == ["Redes del grupo"], proposed
+
+
+def test_printed_toc_spaced_dots_and_pages_that_repeat_it():
+    """Maryoku 1 A5 (el «Contenido» de write_pdf): índice con puntos espaciados («. . . . 219»). Una página que
+    repite tres títulos del índice es otra lista (Eminence 7, pág. 7, la del original en inglés) y un enlace del
+    índice («PATREON.COM/…», Mitsuha 11) es publicidad: ninguno de los dos pasa a título."""
+    from types import SimpleNamespace as R
+
+    assert convert._toc_entries([R(text="Historia extra: La aldea pionera . . . . . . . . 219")]) == [
+        ("Historia extra: La aldea pionera", 219)]
+    doc = pymupdf.open()
+    add_page(doc, 1, [
+        (72, 100, "Contenido", 20, "hebo"),
+        (72, 140, "Prologo: Un comienzo . . . . . . . . 3", 11, "helv"),
+        (72, 160, "Capitulo 1: La ciudad . . . . . . . . 4", 11, "helv"),
+        (72, 180, "Historia extra: La aldea pionera . . . . . . . . 5", 11, "helv"),
+        (72, 200, "patreon.com/grupo . . . . . . . . 6", 11, "helv"),
+    ])
+    add_page(doc, 2, [(72, 120, "Prologo: Un comienzo", 11, "cour"), (72, 140, "Capitulo 1: La ciudad", 11, "cour"),
+                      (72, 160, "Historia extra: La aldea pionera", 11, "cour")])  # otra lista, no capítulos
+    for n, title in enumerate(["Prologo: Un comienzo", "Capitulo 1: La ciudad", "Historia extra: La aldea pionera",
+                               "patreon.com/grupo"], 3):
+        add_page(doc, n, [(72, 120, title, 11, "cour"), (92, 160, line("Texto de la historia que sigue", 57), 11, "cour"),
+                          (72, 174, "fin.", 11, "cour")])
+    path = TMP / "indice-puntos-espaciados.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    heads = [(b.page, plain(b.html)) for b in book.blocks if b.kind == "heading"]
+    assert heads == [(3, "Prologo: Un comienzo"), (4, "Capitulo 1: La ciudad"),
+                     (5, "Historia extra: La aldea pionera")], heads
+
+
+def test_late_keyword_guards_character_pages_and_smaller_subtitles():
+    """Sin marcadores: la ficha «Personajes» con biografías antes del primer capítulo no pasa a capítulo aunque lleve
+    prosa, y un subtítulo menor bajo «Prologo» en la misma página no se une a la etiqueta."""
+    doc = pymupdf.open()
+    long_prose = [(72, 150 + 14 * n, line(f"Linea {n} con la biografia de un personaje del libro", 58), 11, "cour")
+                  for n in range(38)]
+    add_page(doc, 1, [(72, 110, "Personajes", 20, "hebo")] + long_prose)
+    add_page(doc, 2, [(72, 110, "Prologo", 24, "hebo"), (72, 200, "El lado de Selene", 16, "hebo"),
+                      (92, 240, line("Texto del prologo que sigue", 57), 11, "cour"), (72, 254, "fin.", 11, "cour")])
+    path = TMP / "personajes-y-prologo.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    heads = [(plain(b.html), k in book.candidates) for k, b in enumerate(book.blocks) if b.kind == "heading"]
+    assert heads == [("Personajes", False), ("Prologo", True), ("El lado de Selene", False)], heads
+
+
+def test_printed_toc_indented_entries_are_subtitles_and_shouts_are_prose():
+    """El «Contenido» que escribe write_pdf (Maryoku 1 A5) cuelga los subtítulos sangrados bajo su capítulo: siguen
+    siendo subtítulos. Una línea de diálogo que grita una entrada corta («¡VAN!», Easygoing 1 A5) es prosa."""
+    doc = pymupdf.open()
+    add_page(doc, 1, [
+        (72, 100, "Contenido", 20, "hebo"),
+        (72, 140, "Capitulo 1: La ciudad . . . . . . . . 2", 11, "helv"),
+        (100, 160, "Lado de la bruja . . . . . . . . 2", 11, "helv"),
+        (100, 180, "Van . . . . . . . . 3", 11, "helv"),
+        (72, 200, "Capitulo 2: El bosque . . . . . . . . 3", 11, "helv"),
+    ])
+    text = lambda y: [(92, y, line("Texto de la historia que sigue", 57), 11, "cour"), (72, y + 14, "fin.", 11, "cour")]
+    add_page(doc, 2, [(72, 110, "Capitulo 1: La ciudad", 20, "hebo")] + text(150)
+             + [(72, 220, "Lado de la bruja", 11, "cour")] + text(260) + [(92, 320, "¡VAN!", 11, "cour")])
+    add_page(doc, 3, [(72, 110, "Van", 11, "cour")] + text(150) + [(72, 220, "Capitulo 2: El bosque", 20, "hebo")]
+             + text(260))
+    path = TMP / "indice-sangrado.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    heads = [(plain(b.html), k in book.candidates) for k, b in enumerate(book.blocks) if b.kind == "heading"]
+    assert heads == [("Capitulo 1: La ciudad", True), ("Lado de la bruja", False), ("Van", False),
+                     ("Capitulo 2: El bosque", True)], heads
