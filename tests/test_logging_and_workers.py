@@ -691,3 +691,14 @@ def test_worker_disk_errors_are_in_spanish():
     assert "solo lectura" in said and "Libro.epub.tmp" in said and "Errno" not in said, said
     assert "espacio" in app._disk_error(OSError(errno.ENOSPC, "No space left on device", "x.epub"))
     assert "No se encontró" in app._disk_error(FileNotFoundError(errno.ENOENT, "No such file", "y.pdf"))
+
+
+def test_runner_solo_takes_names_modules_and_patterns():
+    """--solo aceptaba solo nombres exactos de prueba: ahora también módulos, archivos y comodines."""
+    from tests.runner import select
+
+    tests = [("test_pdf_structure", "test_a"), ("test_pdf_images", "test_b"), ("test_web_sheet_editing", "test_c")]
+    assert select(tests, "test_a") == ([tests[0]], set())
+    assert select(tests, "test_pdf_*") == (tests[:2], set())
+    assert select(tests, "tests/test_web_sheet_editing.py, test_a") == ([tests[0], tests[2]], set())
+    assert select(tests, "test_a,test_nada*") == ([tests[0]], {"test_nada*"})

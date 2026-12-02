@@ -63,6 +63,18 @@ def discover():
     return tests
 
 
+def select(tests, solo):
+    """Filtra por nombre de prueba o de módulo, con comodines; un archivo vale por su módulo.
+    Devuelve las pruebas elegidas y los patrones que no eligieron ninguna."""
+    from fnmatch import fnmatchcase
+
+    patterns = {Path(p.strip()).stem if p.strip().endswith(".py") else p.strip() for p in solo.split(",")}
+    patterns.discard("")
+    hit = {p: [t for t in tests if fnmatchcase(t[1], p) or fnmatchcase(t[0], p)] for p in patterns}
+    chosen = {t for found in hit.values() for t in found}
+    return [t for t in tests if t in chosen], {p for p, found in hit.items() if not found}
+
+
 def no_modal_dialogs():
     """Sin pantalla, un aviso modal bloquearía la prueba: los que ninguna prueba espera se apuntan y responden «No»."""
     from lnc.qt import qtk
@@ -187,15 +199,14 @@ def main(launcher):
     parser = argparse.ArgumentParser()
     parser.add_argument("--parte", metavar="K/N")
     parser.add_argument("--paralelo", type=int, metavar="N")
-    parser.add_argument("--solo", metavar="PRUEBA[,PRUEBA...]")
+    parser.add_argument("--solo", metavar="PRUEBA[,PRUEBA...]",
+                        help="pruebas o módulos por nombre o patrón: test_a,test_pdf_*,tests/test_web_sheet_editing.py")
     args = parser.parse_args()
     tests = discover()
     if args.solo is not None:
-        names = {name.strip() for name in args.solo.split(",")}
-        unknown = names - {name for _, name in tests}
+        tests, unknown = select(tests, args.solo)
         if unknown:
             parser.error(f"Pruebas desconocidas: {', '.join(repr(name) for name in sorted(unknown))}")
-        tests = [(module, name) for module, name in tests if name in names]
 
     if args.parte is not None:
         part, parts = map(int, args.parte.split("/"))
