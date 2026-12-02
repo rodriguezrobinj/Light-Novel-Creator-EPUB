@@ -626,3 +626,328 @@ def test_websheet_find_read_sync_draft_and_cancel():
     assert dirty and drafted, (dirty, drafted, why)
     assert "web" in focused and "qt" not in focused, focused
     assert asked and still, (asked, still)  # preguntó y, al decir que no, el editor sigue abierto
+
+
+def test_websheet_clean_hr_newlines_spans_sources_and_zip_cache():
+    """lines_of conserva <hr/>, clean() colapsa saltos y desenvuelve <span> anidados sin cruzar etiquetas,
+    sources() sanea <head>/<body>, no falla con [Ilustración N] sin imagen y cachea el zip por (ruta, mtime, tamaño)."""
+    import zipfile
+    from lnc.editor import websheet
+
+    # <hr/> sobrevive al volcado
+    dumped_hr = json.dumps([
+        {"tag": "p", "attrs": {}, "html": "Antes", "token": ""},
+        {"tag": "hr", "attrs": {}, "html": "", "token": ""},
+        {"tag": "p", "attrs": {}, "html": "Después", "token": ""},
+    ])
+    assert websheet.lines_of(dumped_hr) == "Antes\n\n<hr/>\n\nDespués", websheet.lines_of(dumped_hr)
+
+    # \n en innerHTML y <span> anidados no rompen editor.from_code
+    dumped_complex = json.dumps([
+        {"tag": "p", "attrs": {}, "html": "Primera\nsegunda", "token": ""},
+        {"tag": "p", "attrs": {}, "html": '<span>a <i><span style="color: red">b</span></i></span>', "token": ""},
+    ])
+    got = websheet.lines_of(dumped_complex)
+    assert "Primera segunda" in got and '<i><span style="color: red">b</span></i>' in got, got
+
+    # [Ilustración 0] sobre un bloque sin imagen no lanza TypeError
+    empty_book = convert.Book("T", "", b"", [convert.Block("p", 1, "texto", image=None)], [], origin=None)
+    files, objects, *_ = websheet.sources(empty_book, 0, 1, ["[Ilustración 0]"], {})
+    assert "[Ilustración 0]" in objects and objects["[Ilustración 0]"][0] is None, objects
+
+    # sources() sanea <script>, <base>, <meta http-equiv>, onload= y cachea lecturas del zip
+    src = sigil_epub(TMP / "Sigil cache.epub")
+    dirty_epub = TMP / "Sigil sucio.epub"
+    with zipfile.ZipFile(src) as a, zipfile.ZipFile(dirty_epub, "w") as b:
+        for info in a.infolist():
+            data = a.read(info)
+            if info.filename.endswith("capitulo01.xhtml"):
+                data = data.replace(
+                    b"</head>",
+                    b'<script>alert(1)</script><base href="https://evil.example/"/>'
+                    b'<meta http-equiv="refresh" content="0;url=https://evil.example/"/></head>',
+                ).replace(b"<body>", b'<body class="ok" onload="alert(2)">')
+            b.writestr(info, data)
+    book = convert.analyze(dirty_epub)
+    k = next(c for c in book.candidates if book.blocks[c].title.startswith("Capítulo 1"))
+    opens = []
+    real_zip = websheet.zipfile.ZipFile
+
+    class CountingZip(real_zip):
+        def __init__(self, *args, **kwargs):
+            opens.append(args[0])
+            super().__init__(*args, **kwargs)
+
+    websheet._ZIP_CACHE = (None, None)
+    websheet.zipfile.ZipFile = CountingZip
+    try:
+        _, _, _, head1, body1 = websheet.sources(book, k, k + 3, ["Hola"], {})
+        _, _, _, head2, body2 = websheet.sources(book, k, k + 3, ["Hola"], {})
+    finally:
+        websheet.zipfile.ZipFile = real_zip
+    assert len(opens) == 1, f"se releyó el zip {len(opens)} veces"
+    assert "<script" not in head1.lower() and "<base" not in head1.lower() and "http-equiv" not in head1.lower(), head1
+    assert "onload" not in body1.lower() and 'class="ok"' in body1, body1
+    assert head1 == head2 and body1 == body2
+
+
+def test_websheet_paste_html5_sanitizes_token_and_escapes_href():
+    """Hoja web (XHTML): pegar HTML5 de navegador/Word (<meta>, <br>, &nbsp;, href con &) no falla con SyntaxError;
+    un data-token externo sin .lnc-obj ni formato válido no inyecta marcas en la hoja."""
+    def paste(html_text):
+        return ("(function(){var dt=new DataTransfer(); dt.setData('text/html', " + json.dumps(html_text) + ");"
+                "dt.setData('text/plain', 'fallback'); document.getElementById('lnc-sheet').dispatchEvent("
+                "new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); return 1})()")
+
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil html5 paste.epub")
+        root, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k = next(c for c in window.book.candidates if window.book.blocks[c].title.startswith("Capítulo 1"))
+            ed = web_editor(window, k)
+            js(ed.web, "(function(){var p=Array.from(document.querySelectorAll('#lnc-sheet p')).find("
+                       "e=>e.textContent.startsWith('Tercero'));var r=document.createRange();r.selectNodeContents(p);"
+                       "r.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(r);return 1})()")
+            js(ed.web, paste('<meta charset="utf-8"><p>Pegado<br><b>HTML5</b>&nbsp;'
+                             '<a href="https://ejemplo.com/?a=1&b=2">web</a></p>'))
+            pasted_ok = wait_for(lambda: "HTML5" in (js(ed.web, "document.getElementById('lnc-sheet').innerText") or ""), 5)
+            # data-token falso desde fuera no debe convertirse en título ni en objeto
+            js(ed.web, paste('<p>Texto <span data-token="# Falso">normal</span></p>'))
+            flushed = []
+            ed.flush_web(lambda: flushed.append(True))
+            wait_for(lambda: flushed, 5)
+            dumped = editor_dump(ed)
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert pasted_ok, "pegar HTML5 falló en el documento XHTML"
+    assert 'href="https://ejemplo.com/?a=1&amp;b=2"' in dumped or 'href="https://ejemplo.com/?a=1&b=2"' in dumped, dumped
+    assert "# Falso" not in dumped and "<b>HTML5</b>" in dumped, dumped
+
+
+def test_websheet_chapter_switch_and_live_sync_never_overwrite_or_lose_edits():
+    """Ni un volcado tardío ni un flush_web mientras carga sobreescriben otro capítulo; además sync_web_live actualiza
+    web_base para que editar en Qt y deshacer luego en la hoja web no se pierda al volcar."""
+    from PySide6.QtGui import QTextCursor
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil carreras.epub")
+        root, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k1 = next(c for c in window.book.candidates if window.book.blocks[c].title.startswith("Capítulo 1"))
+            k2 = next(c for c in window.book.candidates if window.book.blocks[c].title.startswith("Capítulo 2"))
+            ed = web_editor(window, k1)
+            cap1_dump = js(ed.web, "lnc.dump()")
+
+            # 1) Simular cambio al capítulo 2 y flush_web antes de que termine load_web + take_web tardío del cap 1
+            ed.open_section(*window.section_bounds(k2))
+            assert wait_for(lambda: ed.current == window.section_bounds(k2) and ed.web.loaded, 15)
+            cap2_before = editor_dump(ed)
+            # Simula que web todavía carga (loaded=False, web_base=None) y llega un flush_web: no debe pisar cap 2
+            ed.web.loaded = False
+            ed.web_base = None
+            called = []
+            ed.flush_web(lambda: called.append(True))
+            wait_for(lambda: called, 5)
+            # Simula también un take_web tardío cuya web_section pertenece al capítulo 1
+            ed.web_section = window.section_bounds(k1)
+            ed.take_web(cap1_dump)
+            cap2_after = editor_dump(ed)
+            ed.web_section = ed.current
+            ed.load_web(active=False)
+            assert wait_for(lambda: ed.web.loaded and not ed.web_on, 10)
+
+            # 2) sync_web_live actualiza web_base: editar en Qt, entrar a la web y volver al texto original debe guardarse
+            orig_block = next(b for b in ed.blocks() if "Quinto" in b.text())
+            c = QTextCursor(orig_block)
+            c.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+            c.insertText(" EditadoQt")
+            assert wait_for(lambda: "EditadoQt" in (js(ed.web, "document.getElementById('lnc-sheet').innerText") or ""), 5)
+            ed.activate_web()
+            assert wait_for(lambda: ed.web_on and ed.web.loaded, 5)
+            js(ed.web, "(function(){var p=Array.from(document.querySelectorAll('#lnc-sheet p')).find("
+                       "e=>e.textContent.includes('EditadoQt'));p.textContent=p.textContent.replace(' EditadoQt','');"
+                       "return 1})()")
+            done = []
+            ed.flush_web(lambda: done.append(True))
+            wait_for(lambda: done, 5)
+            reverted = "EditadoQt" not in editor_dump(ed)
+
+            # 3) web_text con código roto avisa al usuario con self.tell en español
+            bad = ed.web_text(json.dumps([{"tag": "p", "attrs": {}, "html": "<i>sin cerrar", "token": ""}]))
+            warned = bad is None and "hoja web" in ed.note.text().lower()
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert cap2_after == cap2_before and "Quinto" in cap2_after, (cap2_before, cap2_after)
+    assert reverted, "sync_web_live dejó web_base obsoleto y se perdió la vuelta al texto original"
+    assert warned, "web_text no avisó al usuario al fallar el volcado"
+
+
+def test_websheet_empty_paragraph_mapping_picture_reload_and_visual_sync():
+    """Párrafos vacíos en WebSheet no desplazan home ni on_sheet ni marcas; clic derecho en ilustración devuelve su
+    token; change_picture recarga la web; web_menu busca ortografía sin distinguir mayúsculas; lncDiff tiene tope."""
+    from PySide6.QtCore import QPoint
+    import shiboken6
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil mapeo y visual.epub")
+        root, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k = next(c for c in window.book.candidates if window.book.blocks[c].title.startswith("Capítulo 1"))
+            ed = web_editor(window, k)
+
+            # 1) Insertar párrafo vacío al principio: home de «Tercero.» y on_sheet siguen apuntando al párrafo correcto
+            js(ed.web, "(function(){var s=document.getElementById('lnc-sheet');var e=document.createElement('p');"
+                       "e.innerHTML='<br/>';s.insertBefore(e,s.firstChild);lnc.rehome();return 1})()")
+            js(ed.web, "(function(){var p=Array.from(document.querySelectorAll('#lnc-sheet p')).find("
+                       "e=>e.textContent.startsWith('Tercero'));var r=document.createRange();r.selectNodeContents(p);"
+                       "var g=getSelection();g.removeAllRanges();g.addRange(r);return 1})()")
+            ed.do("toggle_center")
+            assert wait_for(lambda: not ed.web_busy and ed.web.loaded, 10)
+            centered_tercero = any(x.startswith("<center>") and "Tercero" in x for x in editor_dump(ed).split("\n\n"))
+
+            # 2) Clic derecho sobre <figure class="lnc-obj"> devuelve su token
+            fig_xy = json.loads(js(ed.web, "(function(){var f=document.querySelector('#lnc-sheet figure.lnc-obj');"
+                                           "f.scrollIntoView({block:'center'});var b=f.getBoundingClientRect();"
+                                           "return JSON.stringify([Math.round(b.left+b.width/2),Math.round(b.top+b.height/2)]);})()"))
+            at_fig = json.loads(js(ed.web, f"lnc.at({fig_xy[0]}, {fig_xy[1]})") or "{}")
+            has_fig_token = at_fig.get("token", "").startswith("[Ilustración ")
+
+            # 3) web_menu reconoce palabra desconocida sin distinguir mayúsculas («templo» vs «Templo»)
+            ed.unknown |= {"templo"}
+            ed.suggestions["templo"] = ["tiemplo"]
+            t_xy = json.loads(js(ed.web, "(function(){var w=document.createTreeWalker(document.getElementById('lnc-sheet'),4),n;"
+                                         "while((n=w.nextNode())){var i=n.data.indexOf('Templo');if(i>=0){var r=document.createRange();"
+                                         "r.setStart(n,i+1);r.setEnd(n,i+2);r.startContainer.parentElement.scrollIntoView({block:'center'});"
+                                         "var b=r.getBoundingClientRect();return JSON.stringify([Math.round(b.left+b.width/2),Math.round(b.top+b.height/2)]);}}"
+                                         "return '[0,0]';})()"))
+            ed.web_menu(QPoint(t_xy[0], t_xy[1]))
+            menu_ok = wait_for(lambda: getattr(ed, "context", None) is not None and shiboken6.isValid(ed.context)
+                               and any(a.text() == "tiemplo" for a in ed.context.actions()), 5)
+            if getattr(ed, "context", None) is not None and shiboken6.isValid(ed.context):
+                ed.context.close()
+
+            # 4) tope de lncDiff en párrafos gigantes (no cuelga ni dispara OOM)
+            big_ops = json.loads(js(ed.web, "JSON.stringify(lncDiff('a '.repeat(2000), 'b '.repeat(2000)))") or "[]")
+            capped = len(big_ops) == 1 and big_ops[0][0] == "add"
+
+            # 5) change_picture invalida web_rev y recarga la Hoja web cuando solo está mostrando la hoja
+            pic_k = next(n for n, b in enumerate(window.book.blocks) if b.kind == "image" and n >= k)
+            ed.web_done()
+            old_loads = ed.web.loads
+            saved_replace = window.replace_image
+            window.replace_image = lambda idx, parent=None: True
+            try:
+                ed.change_picture(pic_k)
+            finally:
+                window.replace_image = saved_replace
+            reloaded = wait_for(lambda: ed.web.loads > old_loads and ed.web.loaded, 10)
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert centered_tercero, "un párrafo vacío desplazó on_sheet al párrafo equivocado"
+    assert has_fig_token, at_fig
+    assert menu_ok, "web_menu no reconoció la palabra desconocida con distinta mayúscula"
+    assert capped, big_ops
+    assert reloaded, "change_picture no recargó la hoja web con la imagen nueva"
+
+
+def test_websheet_live_splice_keeps_qt_nonbreaking_space():
+    from PySide6.QtGui import QTextCursor
+    from lnc.editor.texteditor import WEB_TAB
+    from tests.helpers import editor_on
+
+    with with_chromium():
+        blocks = [convert.Block("heading", 1, "Capítulo"), convert.Block("p", 1, "Uno dos.")]
+        _, window, ed = editor_on(blocks, [0])
+        try:
+            ed.side_tabs.setCurrentIndex(WEB_TAB)
+            assert wait_for(lambda: ed.web.loaded and not ed.web_on)
+            block = ed.sheet.document().lastBlock()
+            cursor = QTextCursor(block)
+            cursor.setPosition(block.position() + 3)
+            cursor.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText("\u00a0")
+            assert "Uno\u00a0dos." in editor_dump(ed)
+            ed.sync_web_live()
+            ed.activate_web()
+            assert js(ed.web, "document.querySelector('#lnc-sheet p').textContent") == "Uno\u00a0dos."
+            done = []
+            ed.flush_web(lambda: done.append(True))
+            assert wait_for(lambda: done)
+            assert "Uno\u00a0dos." in editor_dump(ed)
+        finally:
+            ed.win.done(0)
+            window.close()
+
+
+def test_websheet_command_keeps_index_after_break_with_id():
+    from lnc.editor.texteditor import WEB_TAB
+    from tests.helpers import editor_on
+
+    with with_chromium():
+        blocks = [convert.Block("heading", 1, "Capítulo"), convert.Block("p", 1, '<br id="marca"/>'),
+                  convert.Block("p", 1, "Siguiente.")]
+        _, window, ed = editor_on(blocks, [0])
+        try:
+            ed.side_tabs.setCurrentIndex(WEB_TAB)
+            assert wait_for(lambda: ed.web.loaded)
+            ed.activate_web()
+            assert wait_for(lambda: ed.web_on and ed.web.loaded)
+            assert js(ed.web, "lnc.select(2, 0, 10)")
+            ed.do("toggle_center")
+            assert wait_for(lambda: ed.web.loaded and not ed.web_busy)
+            title, anchor, paragraph = editor_dump(ed).split("\n\n")
+            assert title == "# Capítulo" and anchor in ('<br id="marca"/>', '<br id="marca" />'), (title, anchor)
+            assert paragraph == "<center>Siguiente.", paragraph
+        finally:
+            ed.win.done(0)
+            window.close()
+
+
+def test_websheet_dump_preserves_nested_self_closing_span():
+    from lnc.editor import websheet
+
+    dumped = json.dumps([{"tag": "p", "attrs": {}, "html": '<span><span id="marca"/>Texto</span>', "token": ""}])
+    assert websheet.lines_of(dumped) == '<span id="marca"/>Texto'
+
+
+def test_websheet_draft_ignores_late_dump_after_chapter_change():
+    from lnc.util import sidefiles
+
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil borrador tardío.epub")
+        _, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            first, second = [k for k in window.book.candidates if window.book.blocks[k].title.startswith("Capítulo")][:2]
+            ed = web_editor(window, first)
+            assert ed.web_on and ed.web.loaded
+            ed.web_poll.stop()
+            section = ed.current
+            delayed = []
+            call = ed.web.call
+            ed.web.call = lambda name, *args, done=None: delayed.append(done)
+            try:
+                ed.write_draft()
+            finally:
+                ed.web.call = call
+            assert len(delayed) == 1
+            ed.open_section(*window.section_bounds(second))
+            assert wait_for(lambda: ed.current != section and ed.web.loaded)
+            path = sidefiles.draft_path(src)
+            fresh = editor_dump(ed) + "\n\nEdición del segundo."
+            ed.write_draft(fresh)
+            before = json.loads(path.read_text(encoding="utf-8"))
+            assert before["pages"][0]["start"] == ed.current[0]
+            delayed[0](json.dumps([{"tag": "p", "attrs": {}, "html": "Edición tardía del primero.", "token": ""}]))
+            assert json.loads(path.read_text(encoding="utf-8")) == before
+            ed.win.done(0)
+        finally:
+            window.close()

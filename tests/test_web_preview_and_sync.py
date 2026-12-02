@@ -859,6 +859,8 @@ def test_epub_view_does_not_run_the_book_scripts():
     import io
     with with_chromium():
         from lnc.editor import webview
+        from lnc.qt import qtk
+        qtk.app()
         if not webview.AVAILABLE:
             return
         body = ('<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>c'
@@ -877,3 +879,167 @@ def test_epub_view_does_not_run_the_book_scripts():
         got = js(view, "JSON.stringify([window.__ran || null, window.__h || null, 1 + 1])")
         view.close()
     assert got == "[null,null,2]", got
+
+
+def test_epub_view_blocks_no_head_script_meta_refresh_and_file_css():
+    """Seguridad en Chromium: un XHTML/HTML sin <head>, con comentario <!-- <head> --> o atributo con «>» no ejecuta
+    <script>; <meta refresh> a http y un clic en enlace externo en WebSheet no sacan la vista de epub://; file:// CSS
+    no se carga (sin LocalAccessAllowed); rutas con «#» cargan bien, «..» se rechaza y console mal formado no falla."""
+    import io
+    from lnc.editor import websheet
+    from lnc.qt import qtk
+    with with_chromium() as webview:
+        qtk.app()  # sola, sin otra prueba antes, no había QApplication y Chromium cerraba el proceso
+        if not webview.AVAILABLE:
+            return
+        local_css = TMP / f"local-{time_ns()}.css"
+        local_css.write_text("body { background-color: rgb(12, 34, 56); }", encoding="utf-8")
+        # 1) HTML sin <head> con <script> que deja marca en el DOM, más <meta refresh> a http y CSS file://
+        no_head = (
+            '<html><body><p>Texto</p>'
+            '<script>document.body.setAttribute("data-pwn","1");window.__pwn=1;</script></body></html>'
+        )
+        redir_and_file = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<html xmlns="http://www.w3.org/1999/xhtml"><!-- <head> -->'
+            '<head title=">"><title>R</title>'
+            '<meta http-equiv="refresh" content="0;url=http://127.0.0.1:9/escaped"/>'
+            f'<link rel="stylesheet" href="{local_css.as_uri()}"/>'
+            '</head><body><p>Seguro</p>'
+            '<script>document.body.setAttribute("data-pwn","2");window.__pwn=2;</script></body></html>'
+        )
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("OEBPS/nohead.html", no_head)
+            z.writestr("OEBPS/Cap #1.xhtml", redir_and_file)
+            z.writestr("../secreto.txt", "secreto")
+        epub_bytes = buf.getvalue()
+
+        view = webview.EpubView()
+        view.resize(400, 600)
+        view.show()
+        loaded = []
+        view.loadFinished.connect(loaded.append)
+        view.show_file(epub_bytes, "OEBPS/nohead.html", (300, 400))
+        assert wait_for(lambda: loaded, 10), "no cargó HTML sin head"
+        pwn1 = js(view, "document.body.hasAttribute('data-pwn')")
+        has_traversal = any(".." in k for k in view.zip.files)
+
+        loaded.clear()
+        view.show_file(epub_bytes, "OEBPS/Cap #1.xhtml", (300, 400))
+        assert wait_for(lambda: loaded, 10), "no cargó ruta con #"
+        wait_for(lambda: False, 0.5)  # margen por si <meta refresh> intentase navegar
+        stayed_epub = view.url().scheme() == "epub"
+        pwn2 = js(view, "document.body.hasAttribute('data-pwn')")
+        bg = js(view, "getComputedStyle(document.body).backgroundColor")
+        # data-lnc corrupto en consola no debe lanzar ValueError
+        view.page().javaScriptConsoleMessage(0, "lnc-line abc", 1, "")
+        view.page().javaScriptConsoleMessage(0, "lnc-scroll x y z", 1, "")
+        view.close()
+
+        # 2) En WebSheet: window.lnc aislado en ApplicationWorld (invisible desde world 0) y clic en http no navega
+        ws = webview.WebSheet()
+        ws.resize(400, 600)
+        ws.show()
+        ready = []
+        ws.ready.connect(lambda: ready.append(True))
+        page_html = websheet.page(['Ver <a href="http://127.0.0.1:9/fuera">enlace</a>'], {}, path="OEBPS/Cap #1.xhtml")
+        ws.load_sheet({}, "OEBPS/Cap #1.xhtml", page_html)
+        assert wait_for(lambda: ready, 10), "WebSheet no cargó ruta con #"
+        main_world_lnc = []
+        ws.evaluate("typeof window.lnc", main_world_lnc.append, world=0)
+        wait_for(lambda: main_world_lnc, 5)
+        js(ws, "document.querySelector('a').click()")
+        wait_for(lambda: False, 0.4)
+        ws_stayed = ws.url().scheme() == "epub" and bool(js(ws, "!!window.lnc"))
+        ws.close()
+
+    assert pwn1 is False and pwn2 is False, (pwn1, pwn2)
+    assert not has_traversal, "el zip no rechazó claves con .."
+    assert stayed_epub, "meta refresh sacó a EpubView de epub://"
+    assert bg != "rgb(12, 34, 56)", f"se cargó CSS de file:// ({bg})"
+    # con el JS de la página apagado el mundo 0 ni ejecuta («»): window.lnc no se alcanza desde el libro
+    assert main_world_lnc and main_world_lnc[0] in (None, "", "undefined"), main_world_lnc
+    assert ws_stayed, "un clic en enlace externo sacó a WebSheet de epub://"
+
+
+def test_epub_view_tags_nested_blocks_and_cover_recovers_on_load_error():
+    """TAG_JS etiqueta bloques con hijos anidados igual que FIND_JS, patch() ignora respuestas tras borrar la vista,
+    WebSheet._loaded(False) oculta la portada y suelta failed, y hold() limpia el estilo residual de show_note()."""
+    import io
+    import shiboken6
+    from lnc.qt import qtk
+    with with_chromium() as webview:
+        qtk.app()
+        if not webview.AVAILABLE:
+            return
+        body = ('<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>x'
+                '</title></head><body><div class="box">Texto principal<div class="sub">nota</div></div></body></html>')
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("OEBPS/c.xhtml", body)
+        view = webview.EpubView()
+        view.resize(400, 600)
+        view.show()
+        paged = []
+        view.paged.connect(paged.append)
+        view.show_file(buf.getvalue(), "OEBPS/c.xhtml", (300, 400))
+        assert wait_for(lambda: paged, 10)
+        view.tag([[0, "textoprincipal", 0, -1]])
+        tagged = wait_for(lambda: js(view, "!!document.querySelector('[data-lnc-b=\"0\"]')"), 5)
+        # patch sobre vista borrada no lanza error
+        called = []
+        cb = webview._alive(view, lambda ok: ok is False and called.append(True))
+        shiboken6.delete(view)
+        cb(False)
+
+        # WebSheet: show_note en modo dead ensucia cover; hold() lo limpia y _loaded(False) oculta cover y emite failed
+        ws = webview.WebSheet()
+        ws.resize(300, 300)
+        ws.show()
+        ws.dead = True
+        ws.show_note("Aviso temporal")
+        had_style = bool(ws.cover.styleSheet()) and ws.cover.text() == "Aviso temporal"
+        ws.dead = False
+        ws.setUrl(ws.url())  # sin esquema epub aún
+        failed = []
+        ws.failed.connect(lambda: failed.append(True))
+        ws._loaded(False)
+        hidden_on_fail = not ws.cover.isVisible() and bool(failed)
+        ws.close()
+    assert tagged, "TAG_JS no etiquetó <div> con hijo anidado"
+    assert called == [], called
+    assert had_style and hidden_on_fail, (had_style, hidden_on_fail)
+
+
+def test_websheet_preserves_head_style_cdata_and_comments():
+    from lnc.editor import websheet
+    from lnc.qt import qtk
+
+    style = '<style><![CDATA[p { color: rgb(12, 34, 56); } p::before { content: "<script></head>"; }]]></style>'
+    comment = '<!-- <script> <base> </head> -->'
+    path = "capitulo.xhtml"
+    origin = TMP / "estilo-cdata.epub"
+    with zipfile.ZipFile(origin, "w") as z:
+        z.writestr(path, f'<html xmlns="http://www.w3.org/1999/xhtml"><head>{comment}{style}'
+                   '<script type="application/json">{}</script><base href="otro/"></base>'
+                   '<meta http-equiv="refresh" content="0;url=otro.xhtml"/>'
+                   '</head><body><p>Texto</p></body></html>')
+    book = convert.Book("Libro", "", b"", [convert.Block("p", 1, "Texto", src=(path,))], [], origin=origin)
+    lines = ["Texto"]
+    files, objects, sheet_path, head, body = websheet.sources(book, 0, 1, lines, {})
+    assert style in head and comment in head, head
+    assert 'type="application/json"' not in head and 'href="otro/"' not in head and "http-equiv" not in head
+
+    with with_chromium() as webview:
+        qtk.app()
+        view = webview.WebSheet()
+        try:
+            view.resize(400, 600)
+            view.show()
+            view.load_sheet(files, sheet_path, websheet.page(lines, objects, head, body, sheet_path))
+            assert wait_for(lambda: view.loaded)
+            assert js(view, "getComputedStyle(document.querySelector('#lnc-sheet p')).color") == "rgb(12, 34, 56)"
+            assert js(view, "typeof lnc.dump") == "function"
+        finally:
+            view.close()
