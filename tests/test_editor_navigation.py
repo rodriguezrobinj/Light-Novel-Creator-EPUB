@@ -1182,3 +1182,66 @@ def test_window_editor_bad_replacement_group_is_told_not_raised():
         window.close()
     assert all(s.startswith("Reemplazo no válido") for s in said), said
     assert found and moved and picked == "Las leyendas", (found, moved, picked)
+
+
+def test_editor_keeps_cursor_justify_and_panel_keys():
+    """Volver a un capítulo (también tras «Reemplazar todo», que abre los demás) deja el cursor donde estaba, no en el
+    párrafo 1. Un párrafo justificado no marca también «Izquierda». Una tecla que la hoja no usa (Mayús+F10) no se
+    la traga el panel de la derecha."""
+    from lnc.ventana import app
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
+
+    root, window = visible_window()
+    try:
+        window.pdf = make_novel()
+        window.show_book(convert.analyze(window.pdf))
+        chapters = [i for i in window.tree.get_children() if window.tree.set(i, "inc") == app.ON]
+        window.tree.selection_set(chapters[1])
+        ed = window.edit_text()
+        sheet = ed.sheet
+        sheet.moveCursor(QTextCursor.MoveOperation.End)
+        at = sheet.textCursor().position()
+        ed.open_section(*window.section_bounds(int(chapters[0])))
+        ed.open_section(*window.section_bounds(int(chapters[1])))
+        back = sheet.textCursor().position()
+        ed.find_entry.setText("Capitulo")
+        ed.replace_entry.setText("Capitulo")  # igual: abre los capítulos con coincidencias y vuelve
+        sheet.moveCursor(QTextCursor.MoveOperation.End)
+        ed.replace_everywhere()
+        after_replace = sheet.textCursor().position()
+        sheet.goto_source(int(chapters[1]) + 1)
+        sheet.toggle_justify()
+        ed.update_tools()
+        justified = ed.justify_btn.isChecked() and not ed.left_btn.isChecked()
+        ed.side.setFocus()
+        root.update()
+        focus = app.QApplication.focusWidget()
+        key = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+        passed = (focus is ed.side or ed.side.isAncestorOf(focus)) and ed.side_key(key) is False
+        ed.win.done(0)
+    finally:
+        window.close()
+    assert back == at and after_replace == at, (at, back, after_replace)
+    assert justified
+    assert passed
+
+
+def test_editor_saves_pre_trailing_spaces_as_the_only_change():
+    from PySide6.QtGui import QTextCursor
+    from lnc.util import sidefiles
+
+    blocks = [convert.Block("heading", 1, "Capítulo"),
+              convert.Block("p", 1, "Línea", tag="pre", opening="<pre>")]
+    _, window, ed = editor_on(blocks, [0])
+    try:
+        cursor = QTextCursor(ed.sheet.document().lastBlock())
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+        cursor.insertText("  ")
+        assert ed.dirty()
+        ed.write_draft()
+        assert "<pre>Línea  " in sidefiles.draft_path(window.pdf).read_text(encoding="utf-8")
+        ed.save()
+        assert window.book.blocks[1].html == "Línea  "
+    finally:
+        window.close()

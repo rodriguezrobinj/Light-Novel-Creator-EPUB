@@ -67,7 +67,9 @@ class ActionLog(QObject):
             action = obj.actionAt(event.position().toPoint())
             return f"Menú «{action.text().replace('&', '')}»{where}" if action and action.text() else None
         if isinstance(obj, QAbstractButton):
-            name = obj.text().replace("&", "") or obj.toolTip().split("\n")[0] or obj.objectName()
+            # un botón solo con icono salía «Clic «»» en el registro: sin pista de qué se pulsó
+            name = (obj.text().replace("&", "").strip() or obj.toolTip().split("\n")[0] or obj.accessibleName()
+                    or obj.objectName() or type(obj).__name__)
             state = (" → no" if obj.isChecked() else " → sí") if obj.isCheckable() else ""  # cambia tras soltar
             return f"Clic{side} «{name}»{state}{where}"
         if isinstance(obj, QTabBar):

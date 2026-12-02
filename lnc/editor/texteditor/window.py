@@ -163,7 +163,7 @@ class TextEditor(
         self.web_dirty, self.web_then, self.web_home = False, None, None
         self.web_busy, self.web_queue = False, []  # on_sheet en curso y lo pulsado mientras tanto
         # Lo que la web volcó al cargar (sin tocar), su capítulo y la versión de la hoja que enseña
-        self.web_base, self.web_section, self.web_rev = None, None, None
+        self.web_base, self.web_section, self.web_rev, self.web_gen = None, None, None, 0
         self.web_lines, self.web_objects, self.web_page = None, {}, ""  # lo que enseña la hoja web (sync_web_live)
         self.epub_lines, self.epub_drawn = None, None  # la pestaña EPUB: lo que tiene puesto; lo que se dibujó
         self.epub_stale = False  # algo que patch_epub no pudo poner: draw_web lo rehará
@@ -177,6 +177,7 @@ class TextEditor(
             self.web_poll.timeout.connect(self.poll_web)
             self.web_issues = {}  # id -> Issue de los avisos pintados en la hoja web
             self.web.ready.connect(self.web_ready)
+            self.web.failed.connect(self.web_failed)
             self.web.menu_at.connect(self.web_menu)
             self.web.died.connect(self.web_died)
             for key, action in (("F7", lambda: self.next_change()), ("F8", lambda: self.next_issue()),
@@ -515,16 +516,20 @@ class TextEditor(
         if self.web is not None and (focus is self.web or self.web.isAncestorOf(focus)):
             return False
         mods, key = event.modifiers(), event.key()
-        command = mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)             or Qt.Key.Key_F1 <= key <= Qt.Key.Key_F35
-        if not command or event.matches(QKeySequence.StandardKey.Copy)                 or event.matches(QKeySequence.StandardKey.SelectAll):
+        command = (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+                   or Qt.Key.Key_F1 <= key <= Qt.Key.Key_F35)
+        if (not command or event.matches(QKeySequence.StandardKey.Copy)
+                or event.matches(QKeySequence.StandardKey.SelectAll)):
             return False
         target = self.code if self.code.isVisible() else self.sheet
+        forwarded = QKeyEvent(QEvent.Type.KeyPress, key, mods, event.text())
         self.forwarding = True  # la tecla reenviada pasa otra vez por este filtro
         try:
-            QApplication.sendEvent(target, QKeyEvent(QEvent.Type.KeyPress, key, mods, event.text()))
+            QApplication.sendEvent(target, forwarded)
         finally:
             self.forwarding = False
-        return True
+        # lo que la hoja no usa (Mayús+F10, AltGr) sigue al panel: antes se perdía
+        return forwarded.isAccepted()
 
     def on_focus(self, old, new):
         """El cursor pasa de una hoja a otra: a la web, se escribe en ella; a la hoja, lo escrito en la web pasa a la
@@ -534,9 +539,10 @@ class TextEditor(
         if new is self.web or self.web.isAncestorOf(new):
             self.activate_web()
         elif self.web_on and any(new is w or w.isAncestorOf(new) for w in (self.sheet, self.code)):
+            if self.leaving is not None:  # ya se está volcando al salir: no lanzar un segundo flush_web
+                return
             pos = self.sheet.textCursor().position()
-            if self.leaving is None:
-                self.leaving = []
+            self.leaving = []
 
             def back():
                 self.web_done()
@@ -557,8 +563,11 @@ class TextEditor(
         if not text or not self.web_on:
             return
         if not self.web_busy and self.web.loaded and self.web_base is not None:  # recargando, el volcado sería viejo
-            # si al volver ya se salió de la web, su volcado ya pasó y este marcaría la web como al día sin estarlo
-            self.web.call("dump", done=lambda d: self.web_on and not self.web_busy and self.take_web(d))
+            gen, section = self.web_gen, self.current
+            # descarta respuestas tardías si cambió la carga o el capítulo antes de llegar
+            self.web.call("dump", done=lambda d: (self.web_on and not self.web_busy and gen == self.web_gen
+                                                  and section == self.current and self.web_section == self.current
+                                                  and self.take_web(d)))
         self.send_words(text)
         if "draft" not in self.pending:
             self.later("draft", DRAFT_MS, self.write_draft)

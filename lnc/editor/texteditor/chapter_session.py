@@ -13,6 +13,7 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QFrame, QListWidgetItem
 
 from lnc.motor import convert
+from lnc.motor.convert.markup import _strip_section_line
 from lnc.editor import editor
 from lnc.util import sidefiles
 from lnc.qt.qtk import messagebox
@@ -100,6 +101,9 @@ class ChapterSessionMixin:
         if self.reading is not None:
             self.stop_reading()
         self.leave_titles()
+        if self.current in self.pages and (start, end) != self.current:
+            # setDocument pone el cursor al principio: al volver (también tras «Reemplazar todo») se sigue donde se dejó
+            self.pages[self.current]["at"] = self.sheet.textCursor().position()
         page = self.pages.get((start, end))
         if page is None:
             lines, levels = self.section_lines(start, end)
@@ -121,6 +125,10 @@ class ChapterSessionMixin:
         self.epub_lines = None  # la pestaña EPUB es de otro capítulo hasta que se dibuje este
         if focus is not None:
             self.sheet.goto_source(focus)
+        elif "at" in page and self.sheet.textCursor().position() == 0:
+            cursor = self.sheet.textCursor()
+            cursor.setPosition(min(page.pop("at"), self.sheet.document().characterCount() - 1))
+            self.sheet.setTextCursor(cursor)
         row = next((n for n, s in enumerate(self.sections) if s[1:3] == (start, end)), None)
         title = self.sections[row][0] if row is not None else self.app.tree.set(self.item, "title")
         self.win.setWindowTitle(f"Texto · {title}")
@@ -230,7 +238,15 @@ class ChapterSessionMixin:
         if not self.app.pdf or self.closed or not shiboken6.isValid(self.win):
             return
         if self.web_on and current is None:
-            self.web.call("dump", done=lambda d: self.write_draft(self.web_text(d) or editor.dump(self.sheet.document())))
+            section, gen = self.current, self.web_gen
+
+            def got(dumped):
+                # Una respuesta tardía no puede convertirse en el borrador de otro capítulo.
+                if not self.closed and self.current == self.web_section == section and self.web_gen == gen:
+                    text = self.web_text(dumped)
+                    self.write_draft(editor.dump(self.sheet.document()) if text is None else text)
+
+            self.web.call("dump", done=got)
             return
         path = _draft_path(self.app.pdf)
         pages = []
@@ -279,8 +295,11 @@ class ChapterSessionMixin:
             draft = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return  # sin borrador, o roto: nada que recuperar
-        pages = [p for p in draft.get("pages", []) if isinstance(p, dict)] if isinstance(draft, dict) else []
-        shells = [x for x in draft.get("shells", []) if isinstance(x, list) and len(x) == 5]             if isinstance(draft, dict) else []
+        def listed(key):  # un borrador editado a mano o roto («pages»: 5) no cierra el editor
+            found = draft.get(key) if isinstance(draft, dict) else None
+            return found if isinstance(found, list) else []
+        pages = [p for p in listed("pages") if isinstance(p, dict)]
+        shells = [x for x in listed("shells") if isinstance(x, list) and len(x) == 5]
         try:
             when = datetime.fromisoformat(str(draft.get("saved"))).strftime("del %d/%m a las %H:%M")
         except (AttributeError, ValueError):
@@ -360,10 +379,9 @@ class ChapterSessionMixin:
                 self.chapter_list.setCurrentItem(item)
 
     def page_dirty(self, page, text=None):
-        """¿Cambió algo que edit_section lea en esa sección? Líneas en blanco y espacios sobrantes no cuentan.
-        text: su dump, si ya se tiene."""
+        """Detecta los cambios que leerá edit_section, incluidos los espacios de <pre>."""
         def lines(text):
-            return [line.strip() for line in text.splitlines() if line.strip()]
+            return [line for raw in text.splitlines() if (line := _strip_section_line(raw))]
         text = self.sheet.dumped(page["doc"]) if text is None else text
         return lines(text) != lines("\n\n".join(line for _, line in page["lines"])) or self.retyped(page)
 

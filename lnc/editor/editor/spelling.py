@@ -60,6 +60,8 @@ def _plural(word):
         return word + "s"
     if word[-1] in "sx":
         return word
+    if word[-1] == "z":  # «lápiz» → «lápices», no «lápizes»
+        return word[:-1] + "ces"
     if len(word) > 1 and word[-2] in "áéíóú":  # la tilde de «-ción» se va al ganar una sílaba
         word = word[:-2] + "aeiou"["áéíóú".index(word[-2])] + word[-1]
     return word + "es"
