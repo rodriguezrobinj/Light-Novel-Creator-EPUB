@@ -744,7 +744,9 @@ def test_editor_code_view_whole_page_with_editable_head():
         ed.toggle_code()
         shown = ed.code.code().split("\n")
         first = ed.code.document().findBlockByNumber(6)
-        indented = first.text() == "<h1>Capítulo 1</h1>" and first.blockFormat().leftMargin() >= 45  # 3 niveles
+        from lnc.editor import editor
+        level = ed.code.fontMetrics().horizontalAdvance(editor.INDENT)  # de la letra que haya: 3 niveles
+        indented = first.text() == "<h1>Capítulo 1</h1>" and level > 0 and first.blockFormat().leftMargin() == 3 * level
         family = ed.code.font().family()
         ed.code.setPlainText(ed.code.code().replace('<meta charset="utf-8"/>', '<meta charset="utf-8"/><meta '
                                                     'name="lnc" content="sí"/>'))

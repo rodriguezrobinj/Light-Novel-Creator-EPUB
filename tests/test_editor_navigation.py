@@ -276,6 +276,11 @@ def test_text_editor_warns_title_is_an_image():
                                                      convert.Block("image", 1, image=pix.tobytes("jpeg"))], [0]))
     window.tree.selection_set(window.tree.get_children()[0])
     editor = window.edit_text()
+    # de una pantalla de 1366 px: maximizado en la de offscreen (800 px), la fila de ◀ ▶ no cabía en el panel y los
+    # botones se pisaban, así que cualquier cambio de ancho movía ▶
+    root.update()  # tras abrirse maximizado
+    editor.win.showNormal()
+    editor.win.resize(1366, 760)
     root.update()
     shown = []
     for k in range(5):

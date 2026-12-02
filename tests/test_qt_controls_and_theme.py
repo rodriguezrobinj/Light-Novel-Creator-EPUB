@@ -1119,6 +1119,7 @@ def test_text_editor_home_ribbon_edition_group_and_font_grid():
         ed.win.resize(1366, 700)
         ed.win.show()
         root.update()
+        ed.fit_ribbon()  # el ajuste que dejó pendiente el resize, ya hecho: luego no deshace el compact_to(2)
         home = ed.ribbon_pages.widget(0)
         home_row = home.layout()
         groups = {}
