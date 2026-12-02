@@ -19,6 +19,59 @@ from tests.helpers import (
 TMP = None
 
 
+def test_editor_code_validates_sheet_values_before_replacing_text():
+    from lnc.editor import editor
+
+    original = "primero\n\noriginal\n\núltimo"
+    sheet = visual_sheet(list(enumerate(original.split("\n\n"))))
+    for invalid, message in [
+        ('<p style="text-indent: 1..2em">editado', "Valor CSS numérico no válido"),
+        ('<p><span style="font-size: 1..2em">editado</span>', "Valor CSS numérico no válido"),
+        ('<p><img class="icono" src="data:image/png;base64,A" alt=""/>', "El icono en línea"),
+    ]:
+        code = ["<p>primero</p>", invalid + "</p>", "<p>último</p>"]
+        errors = editor.validate_html(code)
+        assert len(errors) == 1 and errors[0][0] == 2 and message in errors[0][1], errors
+        for apply in (lambda: editor.from_code("\n".join(code)),
+                      lambda: sheet.set_text(f"primero\n\n{invalid}\n\núltimo")):
+            try:
+                apply()
+            except ValueError as error:
+                assert message in str(error), error
+            else:
+                assert False, invalid
+        assert sheet.content() == original and not sheet.document().isUndoAvailable()
+    assert sheet.set_text("primero\n\neditado\n\núltimo")
+    sheet.undo()
+    assert sheet.content() == original
+
+
+def test_editor_code_preserves_attribute_entities_and_literal_tags():
+    from lnc.editor import editor
+
+    code = ('<p><span title="La &quot;A&quot; &lt; B">literal &#60;b&gt;</span> '
+            '<a href="https://ejemplo.test/?a=1&amp;b=2">enlace</a></p>')
+    line = editor.from_code(code)
+    sheet = visual_sheet([(0, "original")])
+    assert sheet.set_text(line)
+    assert sheet.toPlainText() == "literal <b> enlace"
+    assert editor.to_code(sheet.content()) == code.replace("&#60;", "&lt;")
+    assert sheet.content() == line
+
+
+def test_editor_code_keeps_originals_with_identical_html():
+    from lnc.editor import editor
+
+    lines = ["<center>Igual", '<p class="center">Igual', "Otro"]
+    sheet = visual_sheet(list(enumerate(lines)))
+    code = editor.to_code(sheet.content()).replace("Otro", "Cambio")
+    assert code.splitlines()[0] == code.splitlines()[1]
+    assert sheet.set_text(editor.from_code(code, lines))
+    assert sheet.content().split("\n\n") == [*lines[:2], "Cambio"]
+    changed_first = code.replace("Igual", "Distinto", 1)
+    assert editor.from_code(changed_first, lines).split("\n\n")[1] == lines[1]
+
+
 def test_editor_code_view_paints_each_line_once():
     """Hoja → «Código HTML» congelaba la ventana 8 s con un capítulo de 900 párrafos: cargar el código lo coloreaba,
     darle aire entre párrafos lo volvía a colorear y «Mostrar cambios» otra vez, y cada línea subía hasta la primera

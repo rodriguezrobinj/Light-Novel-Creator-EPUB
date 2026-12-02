@@ -565,7 +565,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, EditingMixin, QTextEdi
         symbols = {Qt.Key.Key_Minus: lambda: self.insert_symbol("—"), Qt.Key.Key_Period: lambda: self.insert_symbol("…"),
                    Qt.Key.Key_Q: lambda: self.wrap("«", "»")}
         if (typed and typed.isprintable() and not ctrl) or key in (
-                Qt.Key.Key_Backspace, Qt.Key.Key_Delete, Qt.Key.Key_Return, Qt.Key.Key_Enter)                 or event.matches(QKeySequence.StandardKey.Cut) or event.matches(QKeySequence.StandardKey.Paste):
+                Qt.Key.Key_Backspace, Qt.Key.Key_Delete, Qt.Key.Key_Return, Qt.Key.Key_Enter) \
+                or event.matches(QKeySequence.StandardKey.Cut) or event.matches(QKeySequence.StandardKey.Paste):
             self.keep_objects_apart()
         if not mods and key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) and self.object_key(key):
             return

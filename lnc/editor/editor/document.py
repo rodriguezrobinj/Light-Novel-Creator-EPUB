@@ -2,6 +2,7 @@
 
 import base64
 import bisect
+import binascii
 import difflib
 import re
 
@@ -27,6 +28,7 @@ from lnc.motor import convert
 
 from .formats import (
     BOOK_LOOK,
+    BREAK_TAG,
     CANON,
     CENTERED,
     FONT_SIZE,
@@ -51,10 +53,13 @@ from .formats import (
     TABLE_ROW,
     VOID,
     VOID_CHAR,
+    _attr,
     _plain_format,
     _serialize,
     _stack_of,
+    _style,
     _wanted,
+    css_number,
     link_format,
     look_format,
     paragraph_look,
@@ -99,15 +104,16 @@ def _insert_marked(cursor, text, color="#888888", para=None):
             cursor.insertText(value, f)
             continue
         if kind == "br":
+            f.setProperty(BREAK_TAG, value)
             cursor.insertText(LINE_BREAK, f)
             continue
-        if kind == "void":
+        picture = _icon_image(value) if kind == "icon" else None
+        if kind == "void" or picture is None:
             f.setProperty(VOID, value)
             cursor.insertText(VOID_CHAR, f)
             continue
         m = convert.ICON.fullmatch(value)
         marks = f
-        picture = QImage.fromData(base64.b64decode(m[1]))
         tinted = QPainter(picture)
         tinted.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
         tinted.fillRect(picture.rect(), QColor(color))
@@ -123,6 +129,30 @@ def _insert_marked(cursor, text, color="#888888", para=None):
         f.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignMiddle)
         f.setProperty(ICON, value)
         cursor.insertImage(f)
+
+
+def _icon_image(tag):
+    """Un icono inválido del libro conserva su etiqueta, aunque la hoja no pueda dibujarlo."""
+    try:
+        picture = QImage.fromData(base64.b64decode(convert.ICON.fullmatch(tag)[1], validate=True))
+    except binascii.Error:
+        return None
+    return None if picture.isNull() else picture
+
+
+def validate_line(line):
+    """Comprueba lo que la hoja interpreta antes de reemplazar texto."""
+    prefix, body = convert.split_prefix(line)
+    items = parse_inline(body)
+    stack_tags = {tag for _, _, stack in items for tag in stack}
+    for tag in (prefix, *sorted(stack_tags)):
+        style = _style(_attr(tag, "style"))
+        for key, units in (("font-size", "(em|rem|%)"), ("text-indent", "(em|px|%)?")):
+            value = style.get(key, "").lower().removesuffix("!important").strip()
+            css_number(value, units, strict=True)
+    for kind, value, _ in items:
+        if kind == "icon" and _icon_image(value) is None:
+            raise ValueError("El icono en línea no contiene una imagen válida.")
 
 
 def _strip(line):
@@ -305,8 +335,8 @@ def shape_format(f, shape):
     align = {"center": Qt.AlignmentFlag.AlignHCenter, "right": Qt.AlignmentFlag.AlignRight,
              "justify": Qt.AlignmentFlag.AlignJustify}.get(shape.get("align"), Qt.AlignmentFlag.AlignLeft)
     f.setAlignment(align)
-    m = re.fullmatch(r"([\d.]+)\s*(em|px|%)?", shape.get("indent", "") or "")
-    f.setTextIndent(0 if not m else float(m[1]) * {"em": FONT_SIZE * 1.33, "%": 4.2}.get(m[2], 1))
+    indent, unit = css_number(shape.get("indent", "") or "", "(em|px|%)?")
+    f.setTextIndent(indent * {"em": FONT_SIZE * 1.33, "%": 4.2}.get(unit, 1))
     f.setLeftMargin(36 if shape.get("quote") else 0)
     f.setRightMargin(36 if shape.get("quote") else 0)
     return f
@@ -317,8 +347,10 @@ def _canonical(line):
     bare = line.strip()
     if convert.TOKEN.fullmatch(bare):
         return bare
-    text = _serialize(parse_inline(_strip(line))).strip()
-    head = line[:len(line) - len(_strip(line))]
+    head, body = convert.split_prefix(line)
+    text = _serialize(parse_inline(body))
+    if not head.startswith(("<pre>", "<pre ")):
+        text = text.strip()
     text = convert.HASH + text[1:] if not head and text.startswith("# ") else text  # como _lines
     return head + text if text else ""
 
@@ -338,7 +370,9 @@ def _lines(block):
     out, seq = [], []
 
     def flush():
-        text = _serialize(seq).strip()
+        text = _serialize(seq)
+        if not prefix.startswith(("<pre>", "<pre ")):
+            text = text.strip()
         seq.clear()
         if text:  # un párrafo que empieza por «# » escrito no es un título
             out.append(prefix + (convert.HASH + text[1:] if not prefix and text.startswith("# ") else text))
@@ -358,14 +392,18 @@ def _lines(block):
         if icon:
             seq.append(("icon", icon, tags))
             continue
-        if f.property(VOID):
-            seq += [("void", f.property(VOID), tags)] * fragment.text().count(VOID_CHAR)
+        if f.isImageFormat():
             continue
-        text = fragment.text().replace("￼", "").replace(VOID_CHAR, "")
-        for n, piece in enumerate(text.split(LINE_BREAK)):  # Mayús+Intro: <br/>
-            if n:
-                seq.append(("br", None, tags))
-            if piece:
+        text = fragment.text()
+        void = f.property(VOID)
+        markers = LINE_BREAK + (VOID_CHAR if void else "")
+        pieces = re.split(f"([{markers}])", text) if void or LINE_BREAK in text else (text,)
+        for piece in pieces:
+            if piece == LINE_BREAK:
+                seq.append(("br", f.property(BREAK_TAG) or "<br/>", tags))
+            elif void and piece == VOID_CHAR:
+                seq.append(("void", void, tags))
+            elif piece:
                 seq.append(("text", piece, tags))
     flush()
     return out
@@ -376,8 +414,9 @@ def block_lines(block):
     para edit_section: conserva su página y su recuadro)."""
     lines = _lines(block)
     f = block.blockFormat()
-    if f.property(ORIGINAL) is not None and "\n\n".join(lines) == f.property(CANON):
-        return [f.property(ORIGINAL)]
+    original = original_of(block)
+    if original is not None and "\n\n".join(lines) == (f.property(CANON) or ""):
+        return [original]
     return lines
 
 
@@ -469,8 +508,17 @@ def deleted_paragraphs(doc, baseline, firsts=None):
 
     def put(n, slot, lines):
         out.setdefault(n, ([], [], []))[slot].extend(lines)
-    ops = difflib.SequenceMatcher(None, [_same(line) for line in baseline], keys, autojunk=False).get_opcodes()
+    before_keys = [_same(line) for line in baseline]
+    first, end_before, end_after = 0, len(before_keys), len(keys)
+    while first < min(end_before, end_after) and before_keys[first] == keys[first]:
+        first += 1
+    while end_before > first and end_after > first and before_keys[end_before - 1] == keys[end_after - 1]:
+        end_before -= 1
+        end_after -= 1
+    ops = difflib.SequenceMatcher(None, before_keys[first:end_before], keys[first:end_after],
+                                  autojunk=False).get_opcodes()
     for op, i1, i2, j1, j2 in ops:
+        i1, i2, j1 = i1 + first, i2 + first, j1 + first
         pending = [line for line in baseline[i1:i2] if line.strip()] if op in ("delete", "replace") else []
         before = blocks[j1 - 1] if j1 else None
         if before is not None and pending and before.blockNumber() in markable:

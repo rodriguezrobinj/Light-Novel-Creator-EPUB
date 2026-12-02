@@ -8,6 +8,174 @@ from tests.helpers import JPEG, editor_on, epub_file, make_novel, sigil_epub, ti
 TMP = None
 
 
+def test_sheet_keeps_text_typed_after_empty_anchor():
+    from PySide6.QtTest import QTest
+
+    line = 'A<a id="x"></a>B'
+    sheet = visual_sheet([(0, line)])
+    cursor = sheet.textCursor()
+    cursor.setPosition(2)
+    sheet.setTextCursor(cursor)
+    QTest.keyClicks(sheet, "XYZ")
+    assert sheet.content() == 'A<a id="x"></a>XYZB'
+    sheet.undo()
+    assert sheet.content() == line
+
+
+def test_sheet_round_trip_keeps_overridden_markup():
+    from PySide6.QtGui import QTextCursor
+
+    lines = ['<b id="xref" style="font-weight: normal">hola</b>', '<sup>x<sub>2</sub></sup>',
+             '<p class="nota">  espacios  ', '<ruby>x<rt>y</rt></ruby>', 'A\u2060B']
+    sheet = visual_sheet(list(enumerate(lines)))
+    assert sheet.content() == "\n\n".join(lines)
+    cursor = sheet.textCursor()
+    cursor.select(QTextCursor.SelectionType.BlockUnderCursor)
+    sheet.setTextCursor(cursor)
+    sheet.toggle_bold()
+    assert sheet.content().split("\n\n")[0] == '<b id="xref" style="font-weight: normal"><b>hola</b></b>'
+    sheet.undo()
+    assert sheet.content() == "\n\n".join(lines)
+
+
+def test_sheet_edits_note_after_emoji():
+    sheet = visual_sheet([(0, "😀 [Nota: hola] final")])
+    start, end, original = sheet.note_at(8)
+    assert (start, end, original) == (3, 15, "hola")
+    sheet.set_note("nueva", (start, end))
+    assert sheet.content() == "😀 [Nota: nueva] final"
+
+
+def test_sheet_font_family_escapes_style_attributes():
+    from PySide6.QtGui import QTextCursor
+
+    sheet = visual_sheet([(0, "texto")])
+    cursor = sheet.textCursor()
+    cursor.select(QTextCursor.SelectionType.BlockUnderCursor)
+    sheet.setTextCursor(cursor)
+    sheet.set_family("Times New Roman")
+    assert sheet.content() == '<span style="font-family: &quot;Times New Roman&quot;">texto</span>'
+    assert convert._inline(sheet.content()) == sheet.content()
+    sheet = visual_sheet([(0, '<p style="font-family: &quot;Times New Roman&quot;">texto')])
+    sheet.toggle_justify()
+    assert sheet.content() == '<p style="font-family: &quot;Times New Roman&quot;; text-align: justify">texto'
+
+
+def test_sheet_edit_keeps_pre_spaces_and_break_attributes():
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    lines = ['<pre>  Hola  ', 'Hola<br id="marca"/>mundo']
+    sheet = visual_sheet(list(enumerate(lines)))
+    for n, offset in enumerate((5, 2)):
+        block = sheet.document().findBlockByNumber(n)
+        cursor = QTextCursor(block)
+        cursor.setPosition(block.position() + offset)
+        cursor.insertText("X")
+    expected = ['<pre>  HolXa  ', 'HoXla<br id="marca"/>mundo']
+    assert sheet.content().split("\n\n") == expected
+    code = editor.to_code(sheet.content())
+    assert code.splitlines()[0] == '<pre>  HolXa  </pre>'
+    book = convert.Book("Libro", "", b"", [convert.Block("p", 1, "  Hola  ", tag="pre", opening="<pre>")], [])
+    convert.edit_section(book, 0, 1, expected[0])
+    assert book.blocks[0].html == "  HolXa  "
+
+
+def test_sheet_edits_whole_link_and_keeps_unique_id():
+    from PySide6.QtGui import QTextCursor
+
+    line = '<a id="marca" href="https://antes.test">uno <b>dos</b> tres</a>'
+    sheet = visual_sheet([(0, line)])
+    cursor = sheet.textCursor()
+    cursor.setPosition(5)
+    sheet.setTextCursor(cursor)
+    sheet.set_link("https://despues.test")
+    assert sheet.content() == line.replace("antes.test", "despues.test")
+    sheet.undo()
+    assert sheet.content() == line
+    cursor.setPosition(4)
+    cursor.setPosition(7, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    sheet.set_link("https://despues.test")
+    assert sheet.content().count('id="marca"') == 1
+    assert sheet.content().count('href="https://antes.test"') == 2
+
+
+def test_sheet_heading_format_uses_each_paragraph_base():
+    from PySide6.QtGui import QTextCursor
+
+    sheet = visual_sheet([(0, "<p>uno"), (1, "<h1>dos")])
+    cursor = QTextCursor(sheet.document().lastBlock())
+    cursor.setPosition(cursor.position() + 3, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    sheet.toggle_bold()
+    assert sheet.content() == '<p>uno\n\n<h1><span style="font-weight: normal">dos</span>'
+    sheet.undo()
+    cursor.select(QTextCursor.SelectionType.Document)
+    sheet.setTextCursor(cursor)
+    sheet.clear_format()
+    assert sheet.content() == "<p>uno\n\n<h1>dos"
+
+
+def test_sheet_regex_replace_after_emoji():
+    sheet = visual_sheet([(0, "😀abc abc")])
+    assert sheet.replace_all(r"(abc)", r"X\1", regex=True) == 2
+    assert sheet.content() == "😀Xabc Xabc"
+
+
+def test_sheet_regex_word_class_takes_accents():
+    """\\w con tildes, como «Ver todos» (re de Python): «(\\w+)» partía «canción» en «canci» y «n», y «\\w+mente»
+    cambiaba solo «pidamente» de «rápidamente»."""
+    sheet = visual_sheet([(0, "La canción corrió rápidamente.")])
+    assert sheet.replace_all(r"\w+mente", "X", regex=True) == 1
+    assert sheet.content() == "La canción corrió X.", sheet.content()
+    assert sheet.replace_all(r"(\w+)", "Y", whole=True, regex=True) == 4
+    assert sheet.content() == "Y Y Y Y.", sheet.content()
+
+
+def test_sheet_toggles_bold_on_selection_after_emoji():
+    from PySide6.QtGui import QTextCursor
+
+    sheet = visual_sheet([(0, "a😀z")])
+    cursor = sheet.textCursor()
+    cursor.setPosition(3)
+    cursor.setPosition(4, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    sheet.toggle_bold()
+    assert sheet.content() == "a😀<b>z</b>"
+    sheet.undo()
+    assert sheet.content() == "a😀z"
+
+
+def test_sheet_deleted_paragraphs_fast_with_repeated_lines():
+    from time import perf_counter
+
+    from lnc.editor.editor.document import deleted_paragraphs
+
+    baseline = ["Repetido."] * 2000
+    sheet = visual_sheet(list(enumerate(baseline)))
+    cursor = sheet.textCursor()
+    cursor.setPosition(1)
+    cursor.insertText("x")
+    start = perf_counter()
+    assert deleted_paragraphs(sheet.document(), baseline) == {}
+    elapsed = perf_counter() - start
+    assert elapsed < 0.3, elapsed
+
+
+def test_sheet_italic_on_illustration_is_noop():
+    from PySide6.QtGui import QTextCursor
+
+    sheet = visual_sheet([(0, "[Ilustración 1]")])
+    cursor = sheet.textCursor()
+    cursor.select(QTextCursor.SelectionType.Document)
+    sheet.setTextCursor(cursor)
+    sheet.toggle_italic()
+    assert not sheet.document().isUndoAvailable()
+    assert sheet.content() == "[Ilustración 1]"
+
+
 def test_editor_pictures_are_read_once_and_reduced():
     """Las láminas del capítulo se leían enteras cada vez que se abría el editor (registro.log: 1,6 s congelada con
     5 láminas a color) para verse de 160 px de alto. Se leen una vez, reducidas a 3 veces lo que se ve."""

@@ -574,7 +574,8 @@ def test_links_and_centered_paragraphs_reach_the_epub():
                      ("Fin de la carta.", "center"),
                      ('&lt;a href="javascript:alert(1)"&gt;no&lt;/a&gt;', "")], htmls
     # el enlace javascript: quedó como texto, y así vuelve (escapado: no se toma por enlace al reabrir)
-    assert again == lines[:2] + ['&lt;a href="javascript:alert(1)">no&lt;/a>'], again
+    # el atributo sigue escapado (&amp;), como en «Código HTML»: guardarlo otra vez no lo cambia
+    assert again == [lines[0].replace("&b=", "&amp;b="), lines[1], '&lt;a href="javascript:alert(1)">no&lt;/a>'], again
     assert 'href="https://example.com/?a=1&amp;b=2"' in text and 'class="center"' in text, text
     assert not problems, problems
 
