@@ -288,6 +288,17 @@ def test_text_editor_warns_title_is_an_image():
         editor.draw_source()
         root.update()
         shown.append((editor.source_note.isVisibleTo(editor.win), editor.next_page.x()))
+    # A 1093 px (1366 con el zoom de Windows al 125 %) el aviso ensanchaba el panel y la hoja se estrechaba y
+    # recolocaba su texto al entrar o salir de un título dibujado: su hueco está siempre
+    editor.win.resize(1093, 760)
+    panel = []
+    for k in (1, 0, 1):
+        editor.sheet.goto_source(k)
+        editor.draw_source()
+        root.update()
+        panel.append((editor.source_note.isVisibleTo(editor.win), editor.side.width(), editor.sheet.width()))
+    editor.win.resize(1366, 760)
+    root.update()
     text = editor.source_note.text()
     # El título dibujado se ve como su dibujo en la hoja y se guarda como su texto
     drawn = editor.sheet.document().firstBlock().text() == "￼" and editor.sheet.content().startswith("# Capítulo 1\n")
@@ -313,6 +324,7 @@ def test_text_editor_warns_title_is_an_image():
         drawn, centered, hand, beside, focused, still, editor.sheet.content()[:40])
     assert [on for on, _ in shown] == [True, False, True, False, False] and "imagen" in text, (shown, text)
     assert len({x for on, x in shown if not on}) == 1, shown  # la ilustración (k = 4) no mueve el botón
+    assert [on for on, _, _ in panel] == [False, True, False] and len({(w, s) for _, w, s in panel}) == 1, panel
 
 
 def test_text_editor_chapter_list_is_a_small_popup():

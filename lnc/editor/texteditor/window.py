@@ -223,6 +223,10 @@ class TextEditor(
             "El EPUB usa este dibujo con el texto del título"),
             "warn")
         self.source_note.setToolTip("En el PDF este título es una imagen: compruébalo con el original")
+        # oculto guarda su hueco: al aparecer ensanchaba el panel y la hoja se estrechaba y recolocaba su texto
+        policy = self.source_note.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.source_note.setSizePolicy(policy)
         self.source_note.hide()
         self.page_label = _label("", "muted")
         self.page_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
