@@ -59,12 +59,18 @@ _LINE_NAMES = sorted(set(RAW_TAG_NAMES) | {"a", "sc", "center", "marco", "derech
 _AHEAD = r"(?=/?(?:" + "|".join(_LINE_NAMES) + r")(?![\w:.-]))"
 LITERAL_LT, ESCAPED_LT = re.compile("<" + _AHEAD), re.compile("&lt;" + _AHEAD)
 HASH = "&#35;"  # «# » escrito al principio de un párrafo: en su línea, así; sin escapar, el párrafo pasaba a título
+_MARKUP_TAG = re.compile(r"""</?[A-Za-z](?:"[^"]*"|'[^']*'|[^<>"'])*>""")
+_ATTR_ENTITY = re.compile(r"&amp;(?=(?:amp|lt|gt|quot|apos|#\d+|#[xX][0-9a-fA-F]+);)")
 
 
 def line_unescape(text):
-    """HTML del libro -> texto de una línea del editor: html.unescape, salvo un «&lt;b>» de texto, que sigue escapado
-    (ESCAPED_LT). shortcut: «&lt;b>» escrito tal cual como texto sale «<b>» (ambiguo; nadie lo escribe)."""
-    return html.unescape(ESCAPED_LT.sub("\x00", text)).replace("\x00", "&lt;")
+    """Descodifica el texto sin abrir los atributos ni convertir un «<b>» literal en negrita."""
+    out, at = [], 0
+    for tag in _MARKUP_TAG.finditer(text):
+        out.extend((LITERAL_LT.sub("&lt;", html.unescape(text[at:tag.start()])), tag[0]))
+        at = tag.end()
+    out.append(LITERAL_LT.sub("&lt;", html.unescape(text[at:])))
+    return "".join(out)
 HEADING_TAGS = {f"h{n}" for n in range(1, 7)}
 # Etiqueta de apertura de un párrafo al principio de una línea del editor (Block.opening)
 OPENING = re.compile(r'<(p|h[1-6]|li|div|blockquote|dd|dt|pre)((?:\s+[\w:.-]+="[^"<>]*")*)\s*>')
@@ -209,12 +215,14 @@ def _balanced(out):
 
 def _raw_tag(m):
     """Etiqueta de un EPUB de entrada escrita en el editor (furigana, span con clase): vuelve a ser etiqueta."""
-    return f"<{m[1]}{m[2]}{m[3]}{'/' if m[4] or m[2] in VOID_ELEMENTS else ''}>"
+    attrs = _ATTR_ENTITY.sub("&", m[3])
+    return f"<{m[1]}{m[2]}{attrs}{'/' if m[4] or m[2] in VOID_ELEMENTS else ''}>"
 
 
 def _raw_link(m):
     """Enlace escrito en el editor (nota de un EPUB, web): vuelve a ser enlace. Uno javascript: se queda como texto."""
-    return m[0] if "javascript:" in m[1].lower() else f"<a{m[1]}>{m[2]}</a>"
+    attrs = _ATTR_ENTITY.sub("&", m[1])
+    return m[0] if "javascript:" in html.unescape(attrs).lower() else f"<a{attrs}>{m[2]}</a>"
 
 
 def _inline(text):
@@ -229,6 +237,13 @@ def _inline(text):
     out = LINK_MARK.sub(lambda m: f'<a href="{m[1]}">{m[2]}</a>' if _balanced(m[2]) else m[0], out)
     out = NOTE_MARK.sub(lambda m: f'<span class="nota">{m[1]}</span>' if _balanced(m[1]) else m[0], out)
     return ICON_MARK.sub(r"<\1>", out).replace("<sc>", SC_OPEN).replace("</sc>", SC_CLOSE).replace("\x00", "&lt;")
+
+
+def _strip_section_line(line):
+    """Quita los espacios de separación; los de un pre forman parte del texto."""
+    line = line.lstrip()
+    opened = OPENING.match(line)
+    return line if opened and opened[1] == "pre" else line.rstrip()
 
 
 def edit_section(book, start, end, text, folder=None, exact=False):
@@ -246,15 +261,15 @@ def edit_section(book, start, end, text, folder=None, exact=False):
     same = {}
     for k in range(start, end):
         if old[k].kind in ("p", "heading"):
-            line = _line(old[k], k).strip()
+            line = _strip_section_line(_line(old[k], k))
             for key in dict.fromkeys((line, line if exact else line.removeprefix(CENTER))):  # vieja: sin <center>
                 same.setdefault(key, []).append(old[k])
-    lines = [line for line in (line.strip() for line in text.splitlines()) if line]
+    lines = [line for raw in text.splitlines() if (line := _strip_section_line(raw))]
     # Párrafo cambiado en su sitio, uno por uno (errata, traducción): sigue siendo el mismo del PDF y conserva
     # su página y su recuadro. Unir o partir párrafos no cuadra uno a uno y toma la página del anterior.
     origin = {}
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [_line(old[k], k).strip() for k in range(start, end)],
-                                                      lines, autojunk=False).get_opcodes():
+    baseline = [_strip_section_line(_line(old[k], k)) for k in range(start, end)]
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, baseline, lines, autojunk=False).get_opcodes():
         if op == "replace" and i2 - i1 == j2 - j1:
             origin |= {j1 + n: (start + i1 + n, old[start + i1 + n]) for n in range(i2 - i1)
                        if old[start + i1 + n].kind in ("p", "heading")}
@@ -277,9 +292,10 @@ def edit_section(book, start, end, text, folder=None, exact=False):
             was = same[line].pop(0) if len(same[line]) > 1 else same[line][0]  # el último sirve a las copias de más
             new.append(replace(was))  # copia: la línea puede estar dos veces
             page = was.page
-        elif (opened := OPENING.match(line)) and line[opened.end():].strip():
+        elif (opened := OPENING.match(line)) and (body := line[opened.end():] if opened[1].lower() == "pre"
+                                                   else line[opened.end():].strip()):
             tag = opened[1].lower()
-            new.append(Block("heading" if tag in HEADING_TAGS else "p", page, _inline(line[opened.end():].strip()),
+            new.append(Block("heading" if tag in HEADING_TAGS else "p", page, _inline(body),
                              tag=tag, opening=opened[0]))
         elif line.startswith("# ") and line[2:].strip():
             new.append(Block("heading", page, _inline(line[2:].strip())))

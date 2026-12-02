@@ -26,6 +26,7 @@ from .document import (
     side_of,
     source_of,
     unframe_format,
+    validate_line,
 )
 from .formats import (
     BOOK_LOOK,
@@ -222,39 +223,45 @@ class EditingMixin:
         levels = {**kept, **(levels or {})} if src is not None else kept
         # y las de lo aceptado otras veces (replay_history): al deshacer hasta ellas se comparan con el principio
         loaded = {line for _, line in self.origins.get(doc, [])} | set(self.look.firsts)
+        existing = {line for group in old for line in group} | loaded
+        for _, line in pairs:
+            if line not in existing:
+                validate_line(line)
         cursor = QTextCursor(doc)
         cursor.beginEditBlock()
-        if b > a:
-            cursor.setPosition(first)
-            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-            cursor.removeSelectedText()
-        insert_lines(cursor, pairs, self.pictures, remember=True, color=self.color, levels=levels)
-        block = doc.findBlockByNumber(a)
-        for _ in pairs:  # solo los párrafos como al cargar recuerdan su línea (Volver al original, cambios)
-            f = block.blockFormat()
-            if f.property(ORIGINAL) is not None and f.property(ORIGINAL) not in loaded:
-                f.clearProperty(ORIGINAL)
-                f.clearProperty(CANON)
-                cursor.setPosition(block.position())
-                cursor.setBlockFormat(f)
-            block = block.next()
-        if src is not None:  # los de fuera del tramo, del bloque de sources
-            outside, at = [], 0
-            for g in range(a):
-                outside.append((doc.findBlockByNumber(g), src[at][0]))
-                at += len(old[g])
-            block, at = doc.lastBlock(), total
-            for g in range(n - 1, b - 1, -1):
-                at -= len(old[g])
-                outside.append((block, src[at][0]))
-                block = block.previous()
-            for block, k in outside:
+        try:
+            if b > a:
+                cursor.setPosition(first)
+                cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+                cursor.removeSelectedText()
+            insert_lines(cursor, pairs, self.pictures, remember=True, color=self.color, levels=levels)
+            block = doc.findBlockByNumber(a)
+            for _ in pairs:  # solo los párrafos como al cargar recuerdan su línea (Volver al original, cambios)
                 f = block.blockFormat()
-                if f.property(SOURCE) != k:
-                    f.clearProperty(SOURCE) if k is None else f.setProperty(SOURCE, k)
+                if f.property(ORIGINAL) is not None and f.property(ORIGINAL) not in loaded:
+                    f.clearProperty(ORIGINAL)
+                    f.clearProperty(CANON)
                     cursor.setPosition(block.position())
                     cursor.setBlockFormat(f)
-        cursor.endEditBlock()
+                block = block.next()
+            if src is not None:  # los de fuera del tramo, del bloque de sources
+                outside, at = [], 0
+                for g in range(a):
+                    outside.append((doc.findBlockByNumber(g), src[at][0]))
+                    at += len(old[g])
+                block, at = doc.lastBlock(), total
+                for g in range(n - 1, b - 1, -1):
+                    at -= len(old[g])
+                    outside.append((block, src[at][0]))
+                    block = block.previous()
+                for block, k in outside:
+                    f = block.blockFormat()
+                    if f.property(SOURCE) != k:
+                        f.clearProperty(SOURCE) if k is None else f.setProperty(SOURCE, k)
+                        cursor.setPosition(block.position())
+                        cursor.setBlockFormat(f)
+        finally:
+            cursor.endEditBlock()
         return True
 
     @staticmethod
@@ -273,9 +280,10 @@ class EditingMixin:
         reemplazarla no avanzaría."""
         if not regex:
             return self.document().find(term, cursor, self._flags(backward, whole, case))
+        # \w y \b con tildes, como re de Python («Ver todos», la hoja web): sin esto «canción» eran dos palabras
+        unicode = QRegularExpression.PatternOption.UseUnicodePropertiesOption
         expr = QRegularExpression(rf"(?<!\w)(?:{term})(?!\w)" if whole else term,
-                                  QRegularExpression.PatternOption(0) if case
-                                  else QRegularExpression.PatternOption.CaseInsensitiveOption)
+                                  unicode if case else unicode | QRegularExpression.PatternOption.CaseInsensitiveOption)
         found = self.document().find(expr, cursor, self._flags(backward))
         while not found.isNull() and not found.hasSelection():  # vacía: la siguiente («a*» en «baaa» halla «aaa»)
             step = QTextCursor(found)
@@ -294,6 +302,10 @@ class EditingMixin:
             block = cursor.document().findBlock(cursor.selectionStart())
             text, start = block.text(), cursor.selectionStart() - block.position()
             end = cursor.selectionEnd() - block.position()
+            if block.length() != len(text) + 1:
+                utf16 = text.encode("utf-16-le")
+                start = len(utf16[:2 * start].decode("utf-16-le"))
+                end = start + len(selected)
             pattern = re.compile(term, 0 if case else re.I)
             m = pattern.match(text, start)
             if not (m and m.end() == end):  # «a|ab» en «ab»: match se queda en «a»

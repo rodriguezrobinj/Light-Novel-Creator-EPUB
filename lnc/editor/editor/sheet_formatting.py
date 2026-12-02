@@ -1,12 +1,12 @@
 """Formato de letras y párrafos de la hoja."""
 
-import html
 import re
 
 from PySide6.QtGui import QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication
 
 from lnc.motor import convert
+from lnc.qt.qtk import u16
 
 from .document import (
     _insert_marked,
@@ -21,6 +21,7 @@ from .document import (
 )
 from .formats import (
     BOOK_LOOK,
+    BREAK_TAG,
     CENTERED,
     FRAMED,
     HEADING,
@@ -58,26 +59,34 @@ class FormattingMixin:
         letra, quitar la negrita de un capítulo entero tardaba 0,2 s."""
         doc, start, end = self.document(), cursor.selectionStart(), cursor.selectionEnd()
         block = doc.findBlock(start)
+        piece = QTextCursor(doc)
         while block.isValid() and block.position() < end:
             it = block.begin()
             while not it.atEnd():
                 fragment = it.fragment()
                 it += 1
-                at = fragment.position()
-                text = fragment.text()[max(start - at, 0):max(min(end - at, fragment.length()), 0)]
-                if text.strip(" ￼"):
-                    yield fragment.charFormat()
+                a, b = max(start, fragment.position()), min(end, fragment.position() + fragment.length())
+                f = fragment.charFormat()
+                if a < b and not f.isImageFormat():
+                    piece.setPosition(a)
+                    piece.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
+                    if piece.selectedText().strip(" ￼\u2060\u2028"):
+                        yield f
             block = block.next()
 
     def _toggle(self, has, make):
         cursor = self.textCursor()
         if cursor.hasSelection():
-            on = not all(has(f) for f in self._selected_chars(cursor))
-            f = QTextCharFormat()
-            make(f, on)
-            cursor.beginEditBlock()
-            cursor.mergeCharFormat(f)
-            cursor.endEditBlock()
+            selected = list(self._selected_chars(cursor))
+            if not selected:
+                return
+            on = not all(has(f) for f in selected)
+
+            def change(f, _block):
+                make(f, on)
+                return f
+
+            self._each_piece(change)
         else:  # sin selección, como Word: lo que se escriba a continuación
             f = QTextCharFormat()
             make(f, not has(self.currentCharFormat()))
@@ -119,7 +128,7 @@ class FormattingMixin:
         Un deshacer."""
         cursor = self.textCursor()
         if not cursor.hasSelection():
-            self.setCurrentCharFormat(change(QTextCharFormat(self.currentCharFormat())))
+            self.setCurrentCharFormat(change(QTextCharFormat(self.currentCharFormat()), cursor.block()))
             return
         start, end = cursor.selectionStart(), cursor.selectionEnd()
         piece = QTextCursor(self.document())
@@ -133,7 +142,7 @@ class FormattingMixin:
                 a, b = max(start, fragment.position()), min(end, fragment.position() + fragment.length())
                 if a < b and not fragment.charFormat().isImageFormat():
                     f = fragment.charFormat()
-                    new_f = change(QTextCharFormat(f))
+                    new_f = change(QTextCharFormat(f), block)
                     # solo los trozos donde el formato cambia realmente para no añadir pasos vacíos
                     if new_f != f:
                         changes.append((a, b, new_f))
@@ -163,7 +172,7 @@ class FormattingMixin:
 
     def grow_font(self, step):
         """Letra un paso más grande (1) o más pequeña (-1), como Ctrl+Mayús+> y < de Word: sale como font-size."""
-        def change(f):
+        def change(f, _block):
             now = f.property(QTextFormat.Property.FontSizeAdjustment) or 0
             new = max(-2, min(4, int(now) + step))
             f.setProperty(QTextFormat.Property.FontSizeAdjustment, new)
@@ -172,7 +181,7 @@ class FormattingMixin:
 
     def set_color(self, color):
         """Color del texto (QColor) o el de siempre (None): sale como color en un <span style>."""
-        def change(f):
+        def change(f, _block):
             if color is None:
                 f.clearForeground()
             else:
@@ -182,7 +191,7 @@ class FormattingMixin:
 
     def set_family(self, family):
         """Tipo de letra (nombre) o la del libro (None): sale como font-family en un <span style>."""
-        def change(f):
+        def change(f, _block):
             if family:
                 f.setFontFamilies([family])
             else:
@@ -193,32 +202,35 @@ class FormattingMixin:
     def clear_format(self):
         """«Borrar formato» de Word: sin cursiva, negrita, subrayado, tamaño ni color; los enlaces y lo que no se
         dibuja (furigana, notas del libro) se quedan."""
-        para = block_look(self.textCursor().block())[0]
-
-        def change(f):
+        def change(f, block):
             keep = tuple(t for t in _stack_of(f) if _name(t) not in ("i", "em", "b", "strong", "u", "ins", "s", "del",
                                                                      "strike", "sup", "sub", "sc", "small", "big"))
-            new = look_format(visual(keep, para))
+            new = look_format(visual(keep, block_look(block)[0]))
             if f.isAnchor():
                 link_format(f.anchorHref(), new)
             if keep:
                 new.setProperty(STACK, STACK_SEP.join(keep))
-            if f.property(VOID):
-                new.setProperty(VOID, f.property(VOID))
+            for prop in (VOID, BREAK_TAG):
+                if f.property(prop):
+                    new.setProperty(prop, f.property(prop))
             return new
         self._each_piece(change)
 
     def insert_line_break(self):
         """Salto de línea dentro del párrafo (Mayús+Intro): en el libro, <br/>."""
-        self.textCursor().insertText(LINE_BREAK)
+        cursor = self.textCursor()
+        f = cursor.charFormat()
+        f.clearProperty(BREAK_TAG)
+        cursor.insertText(LINE_BREAK, f)
 
     def insert_ruby(self, base, reading):
         """Furigana: base con su lectura encima (<ruby>), en el cursor."""
         cursor = self.textCursor()
         cursor.beginEditBlock()
         cursor.removeSelectedText()
-        _insert_marked(cursor, f"<ruby>{html.escape(base, quote=False)}<rp>(</rp><rt>{html.escape(reading, quote=False)}"
-                               f"</rt><rp>)</rp></ruby>", self.color, block_look(cursor.block())[0])
+        base, reading = (convert.LITERAL_LT.sub("&lt;", value) for value in (base, reading))
+        _insert_marked(cursor, f"<ruby>{base}<rp>(</rp><rt>{reading}</rt><rp>)</rp></ruby>", self.color,
+                       block_look(cursor.block())[0])
         cursor.endEditBlock()
 
     # Estilo de párrafo con su etiqueta: Título 3, Cita, justificado, sin sangría
@@ -314,8 +326,9 @@ class FormattingMixin:
             g = look_format(visual(tags, new_para[0]))
             if tags:
                 g.setProperty(STACK, STACK_SEP.join(tags))
-            if f.property(VOID):
-                g.setProperty(VOID, f.property(VOID))
+            for prop in (VOID, BREAK_TAG):
+                if f.property(prop):
+                    g.setProperty(prop, f.property(prop))
             cursor.setPosition(fragment.position())
             cursor.setPosition(fragment.position() + fragment.length(), QTextCursor.MoveMode.KeepAnchor)
             cursor.setCharFormat(g)
@@ -620,14 +633,26 @@ class FormattingMixin:
                 QApplication.beep()
                 return
             block, pos = cursor.block(), cursor.position()
+            link = next((tag for tag in reversed(_stack_of(cursor.charFormat())) if _name(tag) == "a"), None)
+            start = end = None
             it = block.begin()
             while not it.atEnd():
                 fragment = it.fragment()
-                if fragment.contains(pos) or fragment.position() + fragment.length() == pos:
-                    cursor.setPosition(fragment.position())
-                    cursor.setPosition(fragment.position() + fragment.length(), QTextCursor.MoveMode.KeepAnchor)
-                    break
                 it += 1
+                f = fragment.charFormat()
+                tag = next((tag for tag in reversed(_stack_of(f)) if _name(tag) == "a"), None)
+                at, stop = fragment.position(), fragment.position() + fragment.length()
+                if f.anchorHref() == here and tag == link:
+                    start = at if start is None else start
+                    end = stop
+                elif start is not None:
+                    if start <= pos <= end:
+                        break
+                    start = end = None
+            if start is None or not start <= pos <= end:
+                return
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         if href:
             target_format = link_format(href)
             # si todos los caracteres de la selección ya tienen exactamente ese enlace, no-op
@@ -681,8 +706,9 @@ class FormattingMixin:
         block = self.document().findBlock(position)
         text, offset = block.text(), position - block.position()
         for m in convert.NOTE_MARK.finditer(text):
-            if m.start() <= offset <= m.end():
-                return block.position() + m.start(), block.position() + m.end(), m[1]
+            start, end = u16(text, m.start()), u16(text, m.end())
+            if start <= offset <= end:
+                return block.position() + start, block.position() + end, m[1]
         return None
 
     def set_note(self, text, where=None):

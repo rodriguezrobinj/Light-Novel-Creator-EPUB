@@ -1,6 +1,7 @@
 """Formatos de la hoja y aspecto de las etiquetas del libro."""
 
 import html
+import math
 import re
 
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextFormat, QTextListFormat
@@ -29,6 +30,7 @@ VOID = _USER + 12    # letra invisible (VOID_CHAR): una etiqueta vacía del libr
 OPENING = _USER + 13  # párrafo: su etiqueta de apertura (convert.Block.opening), con el estilo puesto en la cinta
 USER_STYLE = _USER + 14  # letra: tamaño, color o letra puestos en la cinta, en CSS: vuelven como <span style>
 TABLE_ROW = _USER + 17  # fila de tabla («Nivel | 5»): "table" o "table-head" (cabecera)
+BREAK_TAG = _USER + 18  # carácter de salto: etiqueta original con sus atributos
 FRAME_KIND = _USER + 16  # párrafo en recuadro: su tipo (convert.BOX_KINDS), "" el de siempre
 BOOK_LOOK = _USER + 15  # párrafo con el aspecto del libro (su etiqueta y su CSS): sin el título azul de la hoja
 LINK_COLOR = "#2a62c8"  # enlaces en la hoja, como en Word; TextEditor pone el azul del tema
@@ -103,6 +105,21 @@ def _style(text):
     return out
 
 
+def css_number(value, units, strict=False):
+    """Ignora valores desconocidos; señala los números mal formados al validar el código."""
+    m = re.fullmatch(r"([0-9.]+)\s*" + units, value)
+    if m:
+        try:
+            number = float(m[1])
+        except ValueError:
+            number = math.inf
+        if math.isfinite(number):
+            return number, m[2]
+        if strict:
+            raise ValueError(f"Valor CSS numérico no válido: «{value}».")
+    return 0, None
+
+
 def _css(v, decls):
     """Aplica declaraciones de CSS al aspecto v (las que la hoja sabe dibujar)."""
     for key, value in decls.items():
@@ -114,18 +131,18 @@ def _css(v, decls):
         elif key == "font-weight":
             v["bold"] = value in ("bold", "bolder") or (value.isdigit() and int(value) >= 600)
         elif key == "font-size":
-            m = re.fullmatch(r"([\d.]+)\s*(em|rem|%)", value)
-            if m:
-                v["size"] = v.get("size", 1.0) * float(m[1]) / (100 if m[2] == "%" else 1)
+            size, unit = css_number(value, "(em|rem|%)")
+            if unit:
+                v["size"] = v.get("size", 1.0) * size / (100 if unit == "%" else 1)
             elif value in ("smaller", "small", "x-small"):
                 v["size"] = v.get("size", 1.0) * 0.83
             elif value in ("larger", "large", "x-large"):
                 v["size"] = v.get("size", 1.0) * 1.2
-        elif key == "font-variant" and "small-caps" in value:
-            v["smallcaps"] = True
+        elif key == "font-variant":
+            v["smallcaps"] = "small-caps" in value
         elif key in ("text-decoration", "text-decoration-line"):
             v["underline"], v["strike"] = "underline" in value, "line-through" in value
-        elif key == "vertical-align" and value in ("super", "sub"):
+        elif key == "vertical-align" and value in ("super", "sub", "baseline"):
             v["valign"] = value
         elif key == "color" and re.fullmatch(r"#[0-9a-f]{3,8}|[a-z]+|rgb\([^)]*\)", value):
             v["color"] = value
@@ -200,7 +217,7 @@ def look_format(v):
 
 
 def parse_inline(text):
-    """Línea del editor sin su prefijo -> [(tipo, valor, pila)]: ("text", texto), ("br", None), ("void", etiqueta
+    """Línea del editor sin su prefijo -> [(tipo, valor, pila)]: ("text", texto), ("br", etiqueta), ("void", etiqueta
     vacía tal cual: <a id="x"></a>, <span …/>) o ("icon", <img> de un icono); pila: las etiquetas abiertas, de fuera
     adentro, tal cual. Un cierre sin su apertura queda como texto."""
     items, stack, opened, pos = [], [], [], 0
@@ -228,7 +245,7 @@ def parse_inline(text):
                 items.append(("void", stack[at] + raw, tuple(stack[:at])))
             del stack[at:], opened[at:]
         elif m[4] or name in VOID_TAGS:
-            items.append(("br", None, tuple(stack)) if name == "br" else ("void", raw, tuple(stack)))
+            items.append(("br" if name == "br" else "void", raw, tuple(stack)))
         else:
             stack.append(raw)
             opened.append(len(items))
@@ -239,14 +256,21 @@ def parse_inline(text):
 def _serialize(seq):
     """[(tipo, valor, etiquetas)] -> HTML con las etiquetas bien anidadas: entre trozo y trozo se cierra lo justo y
     se abre lo que falta (las comunes por fuera siguen abiertas)."""
-    out, opened = [], []
+    out, opened, link_ids = [], [], set()
     for kind, value, tags in seq:
         same = 0
         while same < min(len(opened), len(tags)) and opened[same] == tags[same]:
             same += 1
-        out += [f"</{_name(t)}>" for t in reversed(opened[same:])] + list(tags[same:])
+        out.extend(f"</{_name(t)}>" for t in reversed(opened[same:]))
+        for tag in tags[same:]:
+            ident = _attr(tag, "id") if _name(tag) == "a" else ""
+            if ident in link_ids:
+                tag = re.sub(r'\sid\s*=\s*"[^"]*"', "", tag)
+            elif ident:
+                link_ids.add(ident)
+            out.append(tag)
         opened = list(tags)
-        out.append("<br/>" if kind == "br" else convert.LITERAL_LT.sub("&lt;", value) if kind == "text" else value)
+        out.append(convert.LITERAL_LT.sub("&lt;", value) if kind == "text" else value)
     out += [f"</{_name(t)}>" for t in reversed(opened)]
     return "".join(out)
 
@@ -271,8 +295,20 @@ def _still(raw, f):
 
 def _wanted(f, stack, para):
     """Etiquetas de una letra al volcar: las suyas que siguen y las que pide lo puesto con la cinta."""
-    kept = [t for t in stack if _still(t, f)]
-    v = visual(kept, para)
+    original = visual(stack, para)
+    kept, original_format = [], None
+    for tag in stack:
+        if _still(tag, f):
+            kept.append(tag)
+        elif _name(tag) == "a" and f.isAnchor() and f.anchorHref():
+            href = html.escape(f.anchorHref())
+            kept.append(re.sub(r'(\shref\s*=\s*)"[^"]*"', lambda m: f'{m[1]}"{href}"', tag))
+        else:
+            if original_format is None:
+                original_format = look_format(original)
+            if not _still(tag, original_format):
+                kept.append(tag)
+    v = original if tuple(kept) == stack else visual(kept, para)
     va = f.verticalAlignment()
     add = []
     if f.isAnchor() and f.anchorHref() and f.anchorHref() != v.get("href"):
@@ -291,8 +327,22 @@ def _wanted(f, stack, para):
         add.append("<sup>")
     if va == QTextCharFormat.VerticalAlignment.AlignSubScript and v.get("valign") != "sub":
         add.append("<sub>")
-    if f.property(USER_STYLE):
-        add.append(f'<span style="{f.property(USER_STYLE)}">')
+    overrides = []
+    if v.get("bold") and f.fontWeight() < QFont.Weight.DemiBold:
+        overrides.append("font-weight: normal")
+    if v.get("italic") and not f.fontItalic():
+        overrides.append("font-style: normal")
+    if v.get("smallcaps") and f.fontCapitalization() != QFont.Capitalization.SmallCaps:
+        overrides.append("font-variant: normal")
+    if (v.get("underline") and not f.fontUnderline()) or (v.get("strike") and not f.fontStrikeOut()):
+        marks = [name for name, on in (("underline", f.fontUnderline()), ("line-through", f.fontStrikeOut())) if on]
+        overrides.append("text-decoration: " + (" ".join(marks) or "none"))
+    if v.get("valign") in ("super", "sub") and va == QTextCharFormat.VerticalAlignment.AlignNormal:
+        overrides.append("vertical-align: baseline")
+    if user_style := f.property(USER_STYLE):
+        overrides.append(user_style)
+    if overrides:
+        add.append(f'<span style="{html.escape("; ".join(overrides))}">')
     return tuple(kept + add)
 
 
@@ -336,7 +386,7 @@ def _with_style(opening, key, value):
         decls[key] = value
     style = "; ".join(f"{k}: {v}" for k, v in decls.items())
     attrs = re.sub(r'\sstyle\s*=\s*"[^"]*"', "", attrs)
-    return f'<{tag}{attrs} style="{style}">' if style else f"<{tag}{attrs}>"
+    return f'<{tag}{attrs} style="{html.escape(style)}">' if style else f"<{tag}{attrs}>"
 
 
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}

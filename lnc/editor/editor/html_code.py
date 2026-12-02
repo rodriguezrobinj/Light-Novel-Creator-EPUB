@@ -1,10 +1,11 @@
 """Conversión, presentación y validación del código HTML."""
 
 import re
+from collections import deque
 
 from lnc.motor import convert
 
-from .document import align_of
+from .document import align_of, validate_line
 from .formats import VOID_TAGS
 
 
@@ -50,7 +51,7 @@ def to_code(text):
             out.append(bare)
             continue
         prefix, rest = convert.split_prefix(line)
-        inner = convert._inline(rest.strip())
+        inner = convert._inline(rest if prefix.startswith(("<pre>", "<pre ")) else rest.strip())
         if convert.OPENING.match(prefix):
             opening = prefix
         elif prefix == "# ":
@@ -67,49 +68,78 @@ def from_code(code, known=()):
     línea de código que es la de una de ellas vuelve a ser esa tal cual. <p class="center"> es tanto el párrafo
     centrado de la app («<center>») como el elemento de un EPUB: al tocar otra línea del código, el del EPUB salía
     cambiado (y perdía su elemento)."""
-    same, kept = {}, set()  # kept: etiquetas de apertura del libro (EPUB): una línea tocada con una sigue con ella
-    for old in known:
-        same.setdefault(to_code(old), old)
-        if m := convert.OPENING.match(old):
-            kept.add(m[0])
+    incoming = [(n, line) for n, raw in enumerate(code.split("\n"), 1)
+                if (line := convert.double_quoted(raw).strip())]
+    known = list(known)
+    kept = {m[0] for old in known if (m := convert.OPENING.match(old))}
+    originals = _match_originals([line for _, line in incoming], known)
     lines = []
-    code = convert.double_quoted(code)  # <span class='nota'> escrito a mano: también es una etiqueta
-    for n, raw in enumerate(code.splitlines(), 1):
-        line = raw.strip()
-        if not line:
-            continue
-        if line in same:
-            lines.append(same[line])
-            continue
-        token = CODE_TOKEN.fullmatch(line)
-        if token:
-            lines.append(token[1])
-            continue
-        if thing := CODE_OBJECT.fullmatch(line):
-            lines.append(f"[Ilustración {thing[1]}]" if thing[1] else f"[Imagen {thing[2]}]" if thing[2]
-                         else f"[Separador {thing[3]}]" if thing[3] else f"[Separador {thing[4]}]")
-            continue
-        if convert.RULE_LINE.fullmatch(line):  # «<hr>» solo en su línea: la raya de HTML, tal cual
-            lines.append(re.sub(r"\s*/?>$", "/>", line))  # con su barra, como en XHTML, y sus atributos
-            continue
-        if half := HALF_TAG.search(line):  # «<hr» sin «>» aún: no se pone en la hoja como texto
-            raise ValueError(f"Línea {n}: a «{half[0][:20]}» le falta el «>» que la cierra")
-        m = CODE_LINE.fullmatch(line)
-        if not m:
-            if line.startswith("<") and convert.OPENING.match(line):
-                raise ValueError(f"Línea {n}: el párrafo no se cierra en la misma línea: {line[:60]}")
-            m = CODE_LINE.fullmatch(f"<p>{line}</p>")  # texto suelto: un párrafo
-        tag, attrs, inner = m[1], m[2] or "", m[3]
-        if not convert._balanced(inner):
-            raise ValueError(f"Línea {n}: una etiqueta no se cierra o se cierra fuera de orden: {line[:60]}")
-        text = convert.line_unescape(convert.NOTE.sub(r"[Nota: \1]", inner).replace(convert.SC_OPEN, "<sc>")
-                                     .replace(convert.SC_CLOSE, "</sc>"))
-        opening = f"<{tag}{attrs}>"
-        prefix = (opening if opening in kept else "" if opening == "<p>" else "# " if opening == "<h1>" else
-                  convert.ALIGN_PREFIX.get(next((a for a, o in CODE_CLASSES.items() if o == opening), ""), "") or opening)
-        text = text.strip()
-        lines.append(prefix + (convert.HASH + text[1:] if not prefix and text.startswith("# ") else text))
+    for i, (n, line) in enumerate(incoming):
+        if i in originals:
+            lines.append(originals[i])
+        else:
+            try:
+                lines.append(_read_line(line, kept))
+            except ValueError as e:
+                raise ValueError(f"Línea {n}: {e}") from None
     return "\n\n".join(lines)
+
+
+def _match_originals(incoming, known):
+    """Asocia primero las líneas intactas en su sitio; luego las movidas y las copias."""
+    previous = [(code, line) for line in known if (code := to_code(line))]
+    matched = {}
+    start, old_end, end = 0, len(previous), len(incoming)
+    while start < min(old_end, end) and previous[start][0] == incoming[start]:
+        matched[start] = previous[start][1]
+        start += 1
+    while old_end > start and end > start and previous[old_end - 1][0] == incoming[end - 1]:
+        old_end -= 1
+        end -= 1
+        matched[end] = previous[old_end][1]
+    unused, copies = {}, dict(previous)
+    for i in range(start, old_end):
+        code, line = previous[i]
+        if old_end == end and code == incoming[i]:
+            matched[i] = line
+        else:
+            unused.setdefault(code, deque()).append(line)
+    for i in range(start, end):
+        if i not in matched and (code := incoming[i]) in copies:
+            remaining = unused.get(code)
+            matched[i] = remaining.popleft() if remaining else copies[code]
+    return matched
+
+
+def _read_line(line, kept=()):
+    """Convierte y comprueba una línea nueva antes de entregarla a la hoja."""
+    if token := CODE_TOKEN.fullmatch(line):
+        return token[1]
+    if thing := CODE_OBJECT.fullmatch(line):
+        return (f"[Ilustración {thing[1]}]" if thing[1] else f"[Imagen {thing[2]}]" if thing[2]
+                else f"[Separador {thing[3]}]" if thing[3] else f"[Separador {thing[4]}]")
+    if convert.RULE_LINE.fullmatch(line):
+        return re.sub(r"\s*/?>$", "/>", line)
+    if half := HALF_TAG.search(line):
+        raise ValueError(f"a «{half[0][:20]}» le falta el «>» que la cierra")
+    m = CODE_LINE.fullmatch(line)
+    if not m:
+        if convert.OPENING.match(line):
+            raise ValueError(f"el párrafo no se cierra en la misma línea: {line[:60]}")
+        m = CODE_LINE.fullmatch(f"<p>{line}</p>")
+    tag, attrs, inner = m[1], m[2] or "", m[3]
+    if not convert._balanced(inner):
+        raise ValueError(f"una etiqueta no se cierra o se cierra fuera de orden: {line[:60]}")
+    text = convert.line_unescape(convert.NOTE.sub(r"[Nota: \1]", inner).replace(convert.SC_OPEN, "<sc>")
+                                 .replace(convert.SC_CLOSE, "</sc>"))
+    opening = f"<{tag}{attrs}>"
+    prefix = (opening if opening in kept else "" if opening == "<p>" else "# " if opening == "<h1>" else
+              convert.ALIGN_PREFIX.get(next((a for a, o in CODE_CLASSES.items() if o == opening), ""), "") or opening)
+    if tag != "pre":
+        text = text.strip()
+    result = prefix + (convert.HASH + text[1:] if not prefix and text.startswith("# ") else text)
+    validate_line(result)
+    return result
 
 
 # «Código HTML» como un editor de código: sangría por nivel y, dentro de una línea, cada etiqueta que solo lleva
@@ -295,24 +325,18 @@ def validate_html(lines, h=0, f=None, shell=False, known=()):
         if msg:
             m = re.match(r"Línea (\d+)", msg)
             errors.append((int(m[1]) if m else 1, msg))
+    known = list(known)
     same = {to_code(old) for old in known}
+    kept = {m[0] for old in known if (m := convert.OPENING.match(old))}
     for idx, raw in enumerate(lines[h:f]):
         n = h + idx + 1
         line = convert.double_quoted(raw).strip()
-        if not line or line in same or CODE_TOKEN.fullmatch(line) or CODE_OBJECT.fullmatch(line) \
-                or convert.RULE_LINE.fullmatch(line):
+        if not line or line in same:
             continue
-        if half := HALF_TAG.search(line):
-            errors.append((n, f"Línea {n}: a «{half[0][:20]}» le falta el «>» que la cierra"))
-            continue
-        m = CODE_LINE.fullmatch(line)
-        if not m:
-            if line.startswith("<") and convert.OPENING.match(line):
-                errors.append((n, f"Línea {n}: el párrafo no se cierra en la misma línea: {line[:60]}"))
-                continue
-            m = CODE_LINE.fullmatch(f"<p>{line}</p>")
-        if not convert._balanced(m[3]):
-            errors.append((n, f"Línea {n}: una etiqueta no se cierra o se cierra fuera de orden: {line[:60]}"))
+        try:
+            _read_line(line, kept)
+        except ValueError as e:
+            errors.append((n, f"Línea {n}: {e}"))
     return errors
 
 
