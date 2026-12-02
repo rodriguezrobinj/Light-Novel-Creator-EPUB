@@ -24,7 +24,9 @@ KEYWORDS = re.compile(
     r"(cap[ií]tulo|pr[oó]logo|ep[ií]logo|interludio|historia paralela|palabras de cierre"
     r"|extra|parte|chapter|prologue|epilogue|afterword|interlude)\b", re.I)
 TOC_TITLE = re.compile(r"(contenidos?|[ií]ndice|tabla de contenidos?|contents|table of contents):?", re.I)
-DOT_LEADER = re.compile(r"[.\-_·…]{4,}\s*(?:p[áa]g\.?\s*)?(\d+)\s*\|?$", re.I)  # "..... 12", "---- Pág. 54"
+# "..... 12", "---- Pág. 54", "..... - 20 -" (Mitsuha 7 y 11, Bell T), ". . . . 219" (el «Contenido» de write_pdf, Maryoku 1 A5)
+DOT_LEADER = re.compile(r"(?:[.\-_·…]{4,}|…{2,}|(?:\. ){3,}\.?)\s*(?:p[áa]g\.?\s*)?(?:[-–—]\s*)?(\d+)\s*[-–—|]?$",
+                        re.I)
 
 # Fuente Symbol sin tabla Unicode: PyMuPDF da el código de la fuente (Mitsuha 6 [Bell T]: 0xAA es ♠, sale «ª»)
 SYMBOL_FONT = str.maketrans({"\xa7": "♣", "\xa8": "♦", "\xa9": "♥", "\xaa": "♠", "\xb7": "•", "\xe0": "◊",

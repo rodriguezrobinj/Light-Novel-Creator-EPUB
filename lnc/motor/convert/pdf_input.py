@@ -18,6 +18,7 @@ from .model import Block, Book, BookError, Row, _series_volume
 from .pdf_layout import (
     BAND,
     CHAPTER_LABEL,
+    DOT_LEADER,
     HEADING_DECOR,
     KEYWORDS,
     LABEL_DECOR,
@@ -50,6 +51,11 @@ from .pdf_layout import (
 )
 from .pdf_ocr import _image_lines, _image_title, _renumber
 from .sections import BARE_PART, END_PUNCT, LINKS, TOC_SKIPPED, _credits, is_subpart, link_sections
+
+
+# Preliminares con texto que no son capítulos aunque lleven prosa debajo
+FRONT_MATTER = re.compile(r"\W*(personajes|characters|sinopsis|synopsis|cr[ée]ditos|credits|staff|glosario|glossary"
+                          r"|dramatis personae)\b", re.I)
 
 
 @registro.timed
@@ -119,19 +125,56 @@ def analyze(pdf_path, progress=None):
         for _, title, p in doc.get_toc():
             if 1 <= p <= n and _key(title):
                 bookmarks[p - 1].add(_key(title))
+        # Strongest Exorcist 2-6 («Acto 1»), Kage 5: títulos del índice impreso en letra de texto, sin negrita
+        toc_pages, toc_keys, toc_sub, in_toc = set(), [], set(), False
+        for i, (page, rows) in enumerate(zip(doc, pages)):
+            if not rows:
+                continue
+            in_toc = _is_toc(rows) or (in_toc and _links_only(page, rows))
+            if in_toc:
+                toc_pages.add(i)
+                toc_keys += [k for title, _ in _toc_entries(rows) if (k := _key(title))]
+                # Entrada sangrada: un subtítulo colgado de su capítulo («Lado de la bruja» en el «Contenido» que
+                # escribe write_pdf, Maryoku 1 A5). Es título, pero no capítulo
+                # el margen de las entradas, no el de un enlace o el título de la página (Easygoing 1)
+                left = min((r.x0 for r in rows if DOT_LEADER.search(r.text)), default=float("inf"))
+                toc_sub |= {k for r in rows if r.x0 > left + body * 0.8
+                            for title, _ in _toc_entries([r]) if (k := _key(title))}
+        toc_exact = set(toc_keys)
+        toc_long = [k for k in dict.fromkeys(toc_keys) if len(k) >= 10]
+
+        def in_contents(r):
+            key = _key(r.text)
+            # un enlace del índice («PATREON.COM/…», Mitsuha 11) es publicidad, no un título
+            # empieza como un título (mayúscula o cifra): «inicio» a media frase es prosa
+            initial = r.text.lstrip(LABEL_DECOR + HEADING_DECOR)[:1]
+            # una clave corta con «!», «?» o comillas al final es un grito del diálogo («¡VAN!», Easygoing 1 A5)
+            shout = len(key) < 10 and r.text.rstrip()[-1:] in "!?»\"”’)…"
+            return (bool(key) and len(r.text) <= 90 and not r.text.endswith((".", ",", ";")) and not LINKS.search(r.text)
+                    and (initial.isupper() or initial.isdigit()) and not shout) and (
+                key in toc_exact or (len(key) >= 10 and any(
+                    len(key) <= len(tk) + 20 and (key.startswith(tk) or tk.startswith(key)) for tk in toc_long)))
+
         for i, rows in enumerate(pages):
             normal = [r for r in rows if abs(r.size - body) < 0.5]
             left, right = min((r.x0 for r in normal), default=0), max((r.x1 for r in normal), default=0)
+            # Tres o más líneas del índice en una página son otra lista de capítulos (Eminence 7, pág. 7: la del
+            # original en inglés), no el principio de uno
+            hits = set() if i in toc_pages else {id(r) for r in rows if in_contents(r)}
+            if len(hits) >= 3:
+                hits = set()
             for r in rows:
                 key = _key(r.text)
                 # The World's Strongest Witch: «Obtained Title: …» va en negrita algo más grande, pero con la sangría
                 # del párrafo y sin centrar: es texto destacado. Los subtítulos van al margen o centrados
                 emphasis = (normal and r.size < body * 1.3 and not KEYWORDS.match(r.text) and r.x0 > left + body * 0.8
                             and abs((r.x0 + r.x1) / 2 - (left + right) / 2) > (right - left) * 0.05)
+                toc_hit = id(r) in hits
                 r.heading = (_is_heading(r, body) and not emphasis or any(
                     key == mark or (r.bold and len(key) >= 4 and key in mark) for mark in bookmarks[i])
+                    or toc_hit
                     or (r.bold and bool(BARE_PART.fullmatch(r.text.strip()))))  # apartado «2» (is_subpart)
-                r.starts = len(key) >= 4 and any(mark.startswith(key) for mark in bookmarks[i])
+                r.starts = (len(key) >= 4 and any(mark.startswith(key) for mark in bookmarks[i])) or toc_hit
 
         uses = collections.Counter(img[0] for page in doc for img in page.get_images())  # xref -> páginas
         # Primera página con un capítulo: lo anterior son preliminares (portadilla, créditos, logos)
@@ -400,6 +443,22 @@ def analyze(pdf_path, progress=None):
                        and KEYWORDS.match(html.unescape(b.html))}
             candidates = [k for k, b in enumerate(blocks) if id(b) in chosen]
         else:
+            # Maryoku 6 (pág. 190): «Historia corta adicional» y «Juego de rol de mesa» separados en vertical
+            # en la misma página salían como dos capítulos; una etiqueta sola se une al título siguiente de su página.
+            j = 0
+            while j + 1 < len(blocks):
+                a, b = blocks[j], blocks[j + 1]
+                label = _plain(a).strip(LABEL_DECOR).rstrip(":").strip() if a.kind == "heading" else ""
+                name = _plain(b).strip() if b.kind == "heading" else ""
+                # un subtítulo menor bajo «Prólogo» («El lado de Selene») va aparte: el nombre no es más pequeño
+                if (label and name and a.page == b.page and CHAPTER_LABEL.fullmatch(label)
+                        and not is_subpart(name) and not KEYWORDS.match(name.strip(LABEL_DECOR))
+                        and heading_size.get(id(b), 0) >= heading_size.get(id(a), 0) - 0.5):
+                    a.html = html.escape(f"{label}: {name}")
+                    a.rect = _rect([a, b]) if a.rect and b.rect else a.rect
+                    del blocks[j + 1]
+                else:
+                    j += 1
             # La portadilla ("The Eminence in Shadow", "- Volumen 5 -") va antes del primer capítulo con
             # palabra clave: no cuenta como capítulo (en la ventana queda como subtítulo).
             heads = [k for k, b in enumerate(blocks) if b.kind == "heading"]
@@ -418,9 +477,16 @@ def analyze(pdf_path, progress=None):
             if labeled and min(labeled):
                 candidates = [k for k in candidates if KEYWORDS.match(text(k))
                               or heading_size.get(id(blocks[k]), min(labeled)) > min(labeled) * 0.75]
+            # Megami no Yuusha 6: capítulos sin palabra clave antes de un «Capítulo 0» de avance al final;
+            # un título anterior con bastante prosa debajo es un capítulo, no portadilla. Las fichas de personajes
+            # o la sinopsis también llevan texto: esas siguen fuera
+            if first is not None:
+                prose = [k for k, nxt in zip(heads, heads[1:]) if k < first and not FRONT_MATTER.match(text(k))
+                         and sum(_letters(_plain(b)) for b in blocks[k + 1:nxt] if b.kind == "p") >= 1500]
+                candidates = sorted(set(candidates) | set(prose))
         # Un título que el índice impreso nombra es un capítulo, aunque no lleve palabra clave ("Un caballero
-        # al lado de Ischea"); los subtítulos ("El lado de…") no salen en el índice.
-        keys = [_key(title) for title, _ in contents]
+        # al lado de Ischea"); los subtítulos ("El lado de…") no salen en el índice o salen sangrados (toc_sub).
+        keys = [k for title, _ in contents if (k := _key(title)) not in toc_sub]
         candidates = sorted(set(candidates) | {k for k, b in enumerate(blocks) if b.kind == "heading" and any(
             _toc_match(_key(html.unescape(b.html)), key) for key in keys)})
         # "Parte 1", "Parte 2"… sin nombre y con la numeración que vuelve a empezar en cada capítulo

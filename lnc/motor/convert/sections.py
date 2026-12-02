@@ -22,6 +22,7 @@ def link_sections(book):
     todos sus títulos, no solo el último. Un EPUB de entrada sale como es: nada que proponer."""
     if book.origin:
         return []
+    from .pdf_layout import KEYWORDS, LABEL_DECOR
     heads = [k for k, b in enumerate(book.blocks) if b.kind == "heading"]
     first = book.blocks[book.candidates[0]].page if book.candidates else 0
     linked = {b.page for b in book.blocks if b.page < first and b.kind in ("p", "heading") and LINKS.search(b.html)}
@@ -31,6 +32,12 @@ def link_sections(book):
         end = next((j for j in heads if j > k and (j in book.candidates or not chapter)), len(book.blocks))
         text = " ".join(TAGS.sub("", b.html) for b in book.blocks[k:end] if b.kind in ("p", "heading"))
         if len(text) < 2000 and LINKS.search(text) and k not in found:
+            # Mitsuha 1: «Epílogo 1» (prosa del autor con una URL a una revista) no es publicidad del grupo
+            title = html.unescape(TAGS.sub("", book.blocks[k].html)).strip(LABEL_DECOR)
+            paras = [TAGS.sub("", b.html) for b in book.blocks[k + 1:end] if b.kind == "p"]
+            if (KEYWORDS.match(title) and len(paras) >= 3
+                    and sum(bool(LINKS.search(p)) for p in paras) * 3 < len(paras)):
+                continue
             found.append(k)
     # Un título sin nada debajo justo antes de la publicidad («¡Gracias por Leer!», Mitsuha 6) va con ella
     for at in range(len(heads) - 2, -1, -1):
@@ -46,12 +53,13 @@ def link_sections(book):
 
 
 
-SUBPART = re.compile(r"(parte|part|secci[oó]n|section)\s+[\w.]+", re.I)
+# Re Zero («Parte 1»), Strongest Exorcist («Acto 1»; el índice del 3 dice una vez «Arco 1»): apartados por capítulo
+SUBPART = re.compile(r"(parte|part|secci[oó]n|section|acto|act|arco|arc)\s+[\w.]+", re.I)
 BARE_PART = re.compile(r"\d{1,2}")  # Re Zero 4 y 5: «2» solo, en negrita, marca el apartado como «Parte 2»
 
 
 def is_subpart(title):
-    """¿Apartado sin nombre de un capítulo? «Parte 2», «Sección 3» o el número solo de Re Zero 4."""
+    """¿Apartado sin nombre de un capítulo? «Parte 2», «Acto 1», «Sección 3» o el número solo de Re Zero 4."""
     title = title.strip()
     return bool(SUBPART.fullmatch(title) or BARE_PART.fullmatch(title))
 CREDIT = re.compile(r"(autor|author|escrito por|historia|traducci[oó]n|traductor(?:es)?|translation|ilustraci[oó]n(?:es)?"
