@@ -74,9 +74,26 @@ class SidePanelMixin:
         """Pestaña del panel: «Original» (la página de origen), «EPUB» (el capítulo como saldrá) u «Hoja web» (el
         capítulo con el aspecto del libro, editable)."""
         web, sheet_web = index == 1 and self.side_web is not None, index == WEB_TAB and self.web is not None
+        flushing = self.web is not None and self.web_on and not sheet_web
         if self.web is not None:
-            if self.web_on and not sheet_web:  # lo escrito en la web pasa a la hoja antes de dejar de verla
-                self.flush_web(self.web_done)
+            if flushing:  # lo escrito en la web pasa a la hoja antes de dibujar la pestaña nueva
+                if self.leaving is None:
+                    self.leaving = []
+
+                def after_leave():
+                    self.web_done()
+                    waiting, self.leaving = self.leaving or [], None
+                    for name, args in waiting:
+                        self.do(name, *args)
+                    if self.closed:
+                        return
+                    if self.web_shown():
+                        self.draw_web()
+                    elif not self.web_tab():
+                        self.drawn = None
+                        self.draw_source()
+                        self.update_status()
+                self.flush_web(after_leave)
             self.web_box.setVisible(sheet_web)
             self.app.settings["editor_web"] = sheet_web  # la próxima vez, el editor abre con la misma pestaña
             self.app.save_settings()
@@ -91,6 +108,8 @@ class SidePanelMixin:
         if sheet_web:
             self.page_label.setText("")
             self.refresh_web()
+        elif flushing:
+            return
         elif web:
             self.draw_web()
         else:

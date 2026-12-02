@@ -171,6 +171,11 @@ class CommandsMixin:
             self.sheet.refresh_picture(k, pictures[k])
         self.drawn = None
         self.draw_source()
+        if self.web is not None:
+            # la marca [Ilustración k] no cambia en all_lines: invalida para que la hoja web cargue la imagen nueva
+            self.web_rev = None
+            if self.web_tab() and not self.web_on:
+                self.refresh_web()
         return True
 
     def do(self, name, *args):
@@ -198,9 +203,7 @@ class CommandsMixin:
             "clear_format": lambda: call("cmd", "removeFormat"), "insert_line_break": lambda: call("cmd", "insertLineBreak"),
             "undo": lambda: self.web_undo(False), "redo": lambda: self.web_undo(True),
             "insert_symbol": lambda text: call("cmd", "insertText", text),
-            "wrap": lambda a, b: self.web.page().runJavaScript(
-                f"document.execCommand('insertText', false, {json.dumps(a)} + window.getSelection().toString() + "
-                f"{json.dumps(b)})"),
+            "wrap": lambda a, b: call("wrap", a, b),
             "insert_note": lambda: call("cmd", "insertText", "[Nota: ]"),
             "set_color": lambda color: call("css", "foreColor", QColor(color).name() if color is not None else "inherit"),
             "set_family": lambda family: call("css", "fontName", family or "inherit"),

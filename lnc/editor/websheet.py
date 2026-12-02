@@ -6,9 +6,11 @@ sin repetir su id, pegar solo deja cursiva, negrita y enlaces, y clean() quita l
 style vacíos, &nbsp; sueltos, bloques dentro de un párrafo) antes de volver a líneas (editor.from_code)."""
 import html
 import json
+import os
 import posixpath
 import re
 import zipfile
+from urllib.parse import quote
 
 from lnc.motor import convert
 from lnc.editor import editor
@@ -51,6 +53,8 @@ window.lncDiff = function (a, b, key) {  // [['add', posición en b, largo] | ['
          key(x[x.length - 1 - tail]) === key(y[y.length - 1 - tail])) tail++;
   x = x.slice(head, x.length - tail); y = y.slice(head, y.length - tail);
   var n = x.length, m = y.length, L = [];
+  // tope a la tabla LCS: un párrafo enorme disparaba OOM en Chromium
+  if (n * m > 2000000) return m ? [['add', pos, y.join('').length]] : [];
   for (i = 0; i <= n; i++) L.push(new Int32Array(m + 1));
   for (i = n - 1; i >= 0; i--) for (j = m - 1; j >= 0; j--)
     L[i][j] = key(x[i]) === key(y[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
@@ -215,10 +219,35 @@ SHEET_JS = DIFF_JS + r"""
     }
     if (!obj || obj.nodeType !== 1 || !obj.classList.contains('lnc-obj') || obj.parentNode !== sheet) return;
     e.preventDefault();
-    lnc.wanted = 'objeto ' + (back ? 'atrás ' : 'delante ') + index(obj);
+    lnc.wanted = 'objeto ' + (back ? 'atrás ' : 'delante ') + keptIndex(obj);
   }
   sheet.addEventListener('keydown', function (e) { var was = picked; picked = null; objectKey(e, was); }, true);
   function index(b) { return Array.prototype.indexOf.call(sheet.children, b); }
+  // Hijos que realmente se vuelcan a la hoja de Qt (salta párrafos vacíos <p><br/></p> para no desfasar índices)
+  function kept(b) {
+    if (!b || b.nodeType !== 1) return false;
+    if (b.getAttribute('data-token') || b.tagName.toLowerCase() === 'hr') return true;
+    // Como clean(): un salto de relleno se omite, pero un salto o span con atributos ocupa una línea.
+    var h = lnc.inner(b).replace(/\sxmlns(?::\w+)?="[^"]*"/g, '').replace(/\sstyle=""/g, '')
+      .replace(/<\/?font\b[^>]*>|<\/?(?:p|div|h[1-6]|li|blockquote)\b[^>]*>/gi, '');
+    var spans = [];
+    h = h.replace(/<(\/?)span(\b[^>]*)>/gi, function (tag, closing, attrs) {
+      if (closing) return spans.pop() ? '' : tag;
+      var plain = !attrs.replace(/\/$/, '').trim();
+      if (!attrs.endsWith('/')) spans.push(plain);
+      return plain ? '' : tag;
+    });
+    return !!h.replace(/&nbsp;|\u00a0/g, ' ').replace(/<br\s*\/?>\s*$/, '').trim();
+  }
+  function keptChildren() { return Array.prototype.filter.call(sheet.children, kept); }
+  function keptIndex(b) {
+    var n = 0;
+    for (var i = 0; i < sheet.children.length; i++) {
+      if (sheet.children[i] === b) return n;
+      if (kept(sheet.children[i])) n++;
+    }
+    return n;
+  }
   function offset(b, node, at) {  // posición de (node, at) en el texto de b
     var r = document.createRange(); r.setStart(b, 0); r.setEnd(node, at); return r.toString().length;
   }
@@ -231,6 +260,9 @@ SHEET_JS = DIFF_JS + r"""
     return last ? [last, last.data.length] : [b, 0];
   }
   function caret(b, a, z, c) {  // elige de a en b a z en c (o en b; o pone el cursor) y lo trae a la vista
+    if (b && b.classList && b.classList.contains('lnc-obj') && (!c || c === b)) {
+      picked = b; lnc.hereAt = index(b); lnc.placeHere(true); return;
+    }
     picked = null;
     var p = spot(b, a, z !== undefined && (c || z !== a)), q = spot(c || b, z === undefined ? a : z), r = document.createRange();
     r.setStart(p[0], p[1]); r.setEnd(q[0], q[1]);
@@ -245,12 +277,10 @@ SHEET_JS = DIFF_JS + r"""
       if ((t && objs[i].contains(t)) || (s.rangeCount && s.getRangeAt(0).intersectsNode(objs[i]))) { e.preventDefault(); return; }
   });
   // Intro: Chromium copia el párrafo con su id; el nuevo no puede llevarlo
-  var repaint = null;
   sheet.addEventListener('input', function () {
     lnc.dirty = true;  // palabras nuevas que revisar
-    clearTimeout(repaint);
-    repaint = setTimeout(function () { lnc.paint && lnc.paint(); }, 300);  // marcas al día, sin repintar en cada tecla
-    var seen = {};
+    console.log('lnc-paint');  // Qt repinta marcas tras 300 ms (setTimeout no corre con JavascriptEnabled=False)
+    var seen = Object.create(null);
     Array.prototype.forEach.call(sheet.querySelectorAll('[id]'), function (el) {
       if (seen[el.id]) el.removeAttribute('id'); else seen[el.id] = true;
     });
@@ -278,6 +308,7 @@ SHEET_JS = DIFF_JS + r"""
     if (node && node.isConnected && (sel.anchorNode !== node || sel.anchorOffset !== at)) sel.collapse(node, at);
   }
   var INLINE = /^(a|abbr|b|br|cite|code|em|font|i|img|kbd|mark|q|rp|rt|ruby|s|samp|small|span|strike|strong|sub|sup|u|var)$/i;
+  var TOKEN_RE = /^\[(Ilustración \d+|Separador (?:\d+|[0-9a-f]{16}\.\w+)|Imagen [0-9a-f]{16}\.\w+)\]$/;
   function escaped(text) { return text.replace(/[<&>]/g, function (m) { return {'<':'&lt;','&':'&amp;','>':'&gt;'}[m]; }); }
   sheet.addEventListener('paste', function (e) {
     e.preventDefault();
@@ -285,16 +316,20 @@ SHEET_JS = DIFF_JS + r"""
     function cur() { return paras[paras.length - 1]; }
     function cut() { if (!Array.isArray(cur()) || cur().length) paras.push([]); }
     if (htmlText) {
-      var box = document.createElement('div');
-      box.innerHTML = htmlText.replace(/<!--[\s\S]*?-->/g, '');
+      // Parser HTML aparte: la hoja es XHTML y box.innerHTML lanzaba SyntaxError con HTML5 del portapapeles
+      var box = new DOMParser().parseFromString(htmlText.replace(/<!--[\s\S]*?-->/g, ''), 'text/html').body;
       (function walk(n) {
         Array.prototype.forEach.call(n.childNodes, function (c) {
-          if (c.nodeType === 3) { cur().push(escaped(c.data)); return; }
+          if (c.nodeType === 3) { cur().push(escaped(c.data.replace(/\r?\n/g, ' '))); return; }
           if (c.nodeType !== 1) return;
           var tag = c.tagName.toLowerCase(), keep = {i: 'i', em: 'i', b: 'b', strong: 'b'}[tag];
-          if (c.getAttribute('data-token')) { cut(); paras.push({token: c.getAttribute('data-token')}); objects++; return; }
+          var tok = c.classList && c.classList.contains('lnc-obj') ? (c.getAttribute('data-token') || '').trim() : '';
+          if (tok && TOKEN_RE.test(tok)) { cut(); paras.push({token: tok}); objects++; return; }
           var bold = /bold|[6-9]00/.test(c.style ? c.style.fontWeight : ''), italic = c.style && c.style.fontStyle === 'italic';
-          if (tag === 'a' && /^https?:/.test(c.getAttribute('href') || '')) { cur().push('<a href="' + c.getAttribute('href').replace(/"/g, '&quot;') + '">'); walk(c); cur().push('</a>'); return; }
+          if (tag === 'a' && /^https?:/.test(c.getAttribute('href') || '')) {
+            cur().push('<a href="' + escaped(c.getAttribute('href')).replace(/"/g, '&quot;') + '">');
+            walk(c); cur().push('</a>'); return;
+          }
           if (tag === 'br') { cur().push('<br/>'); return; }
           if (keep || bold || italic) { var t = keep || (bold ? 'b' : 'i'); cur().push('<' + t + '>'); walk(c); cur().push('</' + t + '>'); return; }
           var block = /^(p|div|h[1-6]|li|blockquote|figure)$/.test(tag);
@@ -376,10 +411,14 @@ SHEET_JS = DIFF_JS + r"""
       } catch (e) { return false; }
       lnc.count = sheet.children.length;
       lnc.rehome();
-      lnc.placeHere(false);
-      return true;
+      lnc.paint();
+      return lnc.dump();
     },
-    rehome: function () { lnc.home = new WeakMap(); Array.prototype.forEach.call(sheet.children, function (b, i) { lnc.home.set(b, i); }); },
+    rehome: function () {
+      lnc.home = new WeakMap();
+      var n = 0;
+      Array.prototype.forEach.call(sheet.children, function (b) { if (kept(b)) lnc.home.set(b, n++); });
+    },
     homeOf: function (b) { while (b && !lnc.home.has(b)) b = b.previousElementSibling; return b ? lnc.home.get(b) : 0; },
     goHome: function (n) {  // el cursor al principio del párrafo que estaba en el sitio n
       var t = Array.prototype.find.call(sheet.children, function (b) { return lnc.home.has(b) && lnc.home.get(b) >= n; });
@@ -401,8 +440,13 @@ SHEET_JS = DIFF_JS + r"""
                  at = [index(b), a, c === b ? offset(b, r.endContainer, r.endOffset) : a];
                  if (c && c !== b) to = [index(c), offset(c, r.endContainer, r.endOffset)]; }  // varios párrafos
       }
-      return JSON.stringify({texts: Array.prototype.map.call(sheet.children, function (b) {
-        return b.classList.contains('lnc-obj') ? '' : b.textContent; }), at: at, to: to});
+      // lines: índice efectivo en la hoja de Qt de cada hijo (saltando párrafos vacíos que dump descarta)
+      var lines = [], n = 0;
+      var texts = Array.prototype.map.call(sheet.children, function (b) {
+        if (kept(b)) { lines.push(n++); } else { lines.push(n); }
+        return b.classList.contains('lnc-obj') ? '' : b.textContent;
+      });
+      return JSON.stringify({texts: texts, at: at, to: to, lines: lines});
     },
     outline: function () {  // el panel de navegación: títulos, párrafos cambiados y avisos pintados, [número, texto]
       var out = {titles: [], changed: [], issues: []};
@@ -421,6 +465,7 @@ SHEET_JS = DIFF_JS + r"""
       if (b && c) caret(b, a, z, c); return !!b;
     },
     replaceSel: function (text) { sheet.focus(); document.execCommand('insertText', false, text); },
+    wrap: function (a, b) { sheet.focus(); document.execCommand('insertText', false, a + window.getSelection().toString() + b); },
     // Leer en voz alta: el párrafo i (o el del cursor, con -1) o el siguiente con texto, de fondo y con el cursor
     readAt: function (i, color) {
       if (i < 0) { var h = here(); i = h ? index(h) : 0; }
@@ -457,13 +502,20 @@ SHEET_JS = DIFF_JS + r"""
     // Marcas (ortografía, avisos, cambios): resaltados de CSS, que no tocan el HTML del libro
     marks: {spell: new Set(), issues: [], changed: new Set(), show: false, colors: {}},
     setMarks: function (data) {
-      var m = lnc.marks, d = JSON.parse(data);
-      m.spell = new Set(d.spell); m.issues = d.issues; m.show = d.show; m.colors = d.colors;
-      m.changed = new Set(d.changed.map(function (i) { return sheet.children[i]; }));
-      m.gone = d.gone || []; m.formats = d.formats || [];
+      var m = lnc.marks, d = JSON.parse(data), live = keptChildren();
+      m.spell = new Set(d.spell); m.show = d.show; m.colors = d.colors;
+      // referencias de nodo DOM (no índices): insertar párrafos con Intro no desplaza avisos ni borrados
+      m.issues = (d.issues || []).map(function (it) {
+        return {id: it.id, el: live[it.i] || null, text: it.text, at: it.at, level: it.level};
+      });
+      m.changed = new Set(d.changed.map(function (i) { return live[i]; }).filter(Boolean));
+      m.gone = (d.gone || []).map(function (g) {
+        return [live[g[0]] || null, g[1], live[g[2]] || null, g[3], g[4] || '', g[5] || ''];
+      });
+      m.formats = (d.formats || []).map(function (f) { return [live[f[0]] || null, f[1], f[2]]; });
       // el texto de antes de cada párrafo, por su sitio al cargar (null: nuevo), para pintar lo puesto y lo quitado
       m.before = new Map();
-      (d.before || []).forEach(function (t, i) { if (sheet.children[i]) m.before.set(sheet.children[i], lncText(t)); });
+      (d.before || []).forEach(function (t, i) { if (live[i]) m.before.set(live[i], lncText(t)); });
       var css = document.getElementById('lnc-marks') || document.head.appendChild(document.createElement('style'));
       css.id = 'lnc-marks';
       css.textContent = d.del_css + '::highlight(lnc-spell){text-decoration: underline wavy ' + d.colors.spell + ';}' +
@@ -477,11 +529,14 @@ SHEET_JS = DIFF_JS + r"""
       lnc.paint();
     },
     setChanges: function (changed, before, gone, formats) {  // solo «Mostrar cambios» (en vivo): como setMarks
-      var m = lnc.marks;
-      m.gone = gone || []; m.formats = formats || [];
-      m.changed = new Set(changed.map(function (i) { return sheet.children[i]; }));
+      var m = lnc.marks, live = keptChildren();
+      m.gone = (gone || []).map(function (g) {
+        return [live[g[0]] || null, g[1], live[g[2]] || null, g[3], g[4] || '', g[5] || ''];
+      });
+      m.formats = (formats || []).map(function (f) { return [live[f[0]] || null, f[1], f[2]]; });
+      m.changed = new Set(changed.map(function (i) { return live[i]; }).filter(Boolean));
       m.before = new Map();
-      before.forEach(function (t, i) { if (sheet.children[i]) m.before.set(sheet.children[i], lncText(t)); });
+      before.forEach(function (t, i) { if (live[i]) m.before.set(live[i], lncText(t)); });
       lnc.paint();
     },
     setSpell: function (words) { lnc.marks.spell = new Set(JSON.parse(words)); lnc.paint(); },
@@ -510,9 +565,9 @@ SHEET_JS = DIFF_JS + r"""
       Array.prototype.forEach.call(sheet.querySelectorAll(own.map(function (a) { return '[' + a + ']'; }).join(',')),
         function (b) { own.forEach(function (a) { b.removeAttribute(a); }); });
       var pictures = '';  // lo quitado con ilustraciones: su content (con las imágenes) en una regla por párrafo
-      // [n.º del de debajo, quitado encima, n.º del de arriba, debajo (, content de encima, de debajo)]
+      // [nodo de debajo, quitado encima, nodo de arriba, debajo (, content de encima, de debajo)]
       if (m.show) (m.gone || []).forEach(function (g, k) {
-        var up = sheet.children[g[0]], down = sheet.children[g[2]];
+        var up = g[0] && g[0].isConnected ? g[0] : null, down = g[2] && g[2].isConnected ? g[2] : null;
         if (g[1] && up) up.setAttribute('data-lnc-above', g[1]);
         if (g[3] && down) down.setAttribute('data-lnc-below', g[3]);
         // con los dos atributos: gana a [data-lnc-above]::before sin depender del orden de los <style>. La imagen ya
@@ -527,7 +582,7 @@ SHEET_JS = DIFF_JS + r"""
           pictures += '[data-lnc-below][data-lnc-gb="' + k + '"]::after{content:' + g[5] + ';' + look + 'margin-top:4px;}';
         }
       });
-      if (m.show) m.changed.forEach(function (b) { if (b && b.classList.contains('lnc-obj')) b.setAttribute('data-lnc-added', ''); });
+      if (m.show) m.changed.forEach(function (b) { if (b && b.isConnected && b.classList.contains('lnc-obj')) b.setAttribute('data-lnc-added', ''); });
       var rules = document.getElementById('lnc-gone') || document.head.appendChild(document.createElement('style'));
       rules.id = 'lnc-gone';
       rules.textContent = pictures;
@@ -542,8 +597,8 @@ SHEET_JS = DIFF_JS + r"""
         groups.forEach(function (g) {
           if (g.els.some(lnc.edited)) lncPaintGroup(g.els, g.before).forEach(function (r) { change.add(r); });
         });
-        (m.formats || []).forEach(function (f) {  // [n.º de párrafo, desde, cuántas letras]: otro formato, mismo texto
-          var b = sheet.children[f[0]];
+        (m.formats || []).forEach(function (f) {  // [nodo de párrafo, desde, cuántas letras]: otro formato, mismo texto
+          var b = f[0] && f[0].isConnected ? f[0] : null;
           if (!b) return;
           var w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT), n, from = 0, a = null, z = null;
           while ((n = w.nextNode())) {
@@ -568,7 +623,7 @@ SHEET_JS = DIFF_JS + r"""
         }
       });
       m.issues.forEach(function (it) {
-        var b = sheet.children[it.i];
+        var b = it.el && it.el.isConnected ? it.el : null;
         if (!b || lnc.edited(b)) return;
         var r = lnc.ranges(b, it.text, it.at);
         if (!r) return;
@@ -582,9 +637,19 @@ SHEET_JS = DIFF_JS + r"""
       if (lnc.reading && lnc.reading.isConnected) {
         var read = document.createRange(); read.selectNodeContents(lnc.reading); CSS.highlights.set('lnc-reading', new Highlight(read));
       }
+      // Los bloques ::before/::after de «Mostrar cambios» desplazan el texto: recolocar la banda del cursor
+      lnc.placeHere(false);
     },
     at: function (x, y) {  // lo que hay en el punto del clic derecho: palabra y avisos
-      var r = document.caretRangeFromPoint(x, y), out = {word: '', issues: []};
+      var out = {word: '', issues: []};
+      // Sobre una ilustración o separador (contenteditable=false), caretRangeFromPoint suele caer en #lnc-sheet
+      var hit = document.elementFromPoint(x, y), obj = hit && hit.closest && hit.closest('.lnc-obj');
+      if (obj && obj.parentNode === sheet) {
+        picked = obj; lnc.hereAt = index(obj); lnc.placeHere(false);
+        out.home = lnc.homeOf(obj); out.edited = lnc.edited(obj); out.token = obj.getAttribute('data-token') || '';
+        return JSON.stringify(out);
+      }
+      var r = document.caretRangeFromPoint(x, y);
       if (!r) return JSON.stringify(out);
       var n = r.startContainer, o = r.startOffset;
       if (n.nodeType === 3) {
@@ -594,7 +659,9 @@ SHEET_JS = DIFF_JS + r"""
         out.word = t.slice(a, z);
         lnc.wordRange = document.createRange(); lnc.wordRange.setStart(n, a); lnc.wordRange.setEnd(n, z);
       }
-      (lnc.found || []).forEach(function (f) { if (f.range.isPointInRange(n, o)) out.issues.push(f.id); });
+      (lnc.found || []).forEach(function (f) {
+        try { if (f.range.isPointInRange(n, o)) out.issues.push(f.id); } catch (e) {}
+      });
       // el párrafo (su sitio en la hoja de Qt), si cambió y su marca (ilustración); como Word, el clic fuera de lo
       // elegido pone ahí el cursor: lo que se haga desde el menú es sobre ese punto
       var b = block(n), s = getSelection();
@@ -676,7 +743,7 @@ SHEET_JS = DIFF_JS + r"""
   try { new ResizeObserver(function () { lnc.placeHere(false); }).observe(sheet); } catch (e) {}
   if (document.fonts) document.fonts.ready.then(function () { lnc.placeHere(false); });
   addEventListener('load', function () { lnc.placeHere(false); });
-  return true;
+  return window.lnc.dump();
 })()
 """
 
@@ -689,7 +756,7 @@ def _element(line, objects, base):
     if token:
         mark = html.escape(bare)
         if objects.get(bare, (None,))[0]:  # ilustración: su imagen
-            src = posixpath.relpath(objects[bare][0], posixpath.dirname(base) or ".")
+            src = quote(posixpath.relpath(objects[bare][0], posixpath.dirname(base) or "."), safe="/")
             return (f'<figure class="lnc-obj" contenteditable="false" data-token="{mark}">'
                     f'<img src="{html.escape(src)}" alt=""/></figure>')
         text = objects.get(bare, (None, b""))[1].decode("utf-8", "replace") if bare in objects else "* * *"
@@ -697,11 +764,11 @@ def _element(line, objects, base):
     return editor.to_code(line)
 
 
-def page(lines, objects, head="", body_attrs="", path="hoja.xhtml"):
+def page(lines, objects, head="", body_attrs="", path="hoja.xhtml", css=""):
     """XHTML de la hoja con las líneas; head: el <head> del archivo original (su CSS y sus fuentes) o el de la app."""
     body = "\n".join(_element(line, objects, path) for line in lines if line.strip())
     head = head or '<head><meta charset="utf-8"/><title>Hoja</title></head>'
-    head = head.replace("</head>", f"<style>{SHEET_CSS}</style></head>", 1)
+    head = _head_css(head, SHEET_CSS + css)
     return ('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" '
             'xmlns:epub="http://www.idpf.org/2007/ops">\n' + head +
             f'\n<body{body_attrs}>\n<div id="lnc-sheet" contenteditable="true" spellcheck="false">\n{body}\n</div>\n'
@@ -710,12 +777,93 @@ def page(lines, objects, head="", body_attrs="", path="hoja.xhtml"):
 
 INLINE_JUNK = (
     (re.compile(r'\sxmlns(?::\w+)?="[^"]*"'), ""),  # Chromium lo repite en cada elemento al serializar XHTML
-    (re.compile(r"<(/?)strike\b"), r"<\1s"),
-    (re.compile(r"<font\b[^>]*>|</font>"), ""),
+    (re.compile(r"<(/?)strike\b", re.I), r"<\1s"),
+    (re.compile(r"<font\b[^>]*>|</font>", re.I), ""),
     (re.compile(r'\sstyle=""'), ""),
-    (re.compile(r"<span>(.*?)</span>", re.S), r"\1"),
-    (re.compile(r"<(p|div|h[1-6]|li|blockquote)\b[^>]*>|</(p|div|h[1-6]|li|blockquote)>"), ""),
+    (re.compile(r"<(p|div|h[1-6]|li|blockquote)\b[^>]*>|</(p|div|h[1-6]|li|blockquote)>", re.I), ""),
 )
+_SPAN_TAG = re.compile(r"<(/?)span(\b[^>]*)>", re.I)
+_HEAD_PART = re.compile(r"""<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|"""
+                        r"""<(/?)([a-z][\w:.-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>""", re.S | re.I)
+_HTTP_EQUIV = re.compile(r""""[^"]*"|'[^']*'|\s(http-equiv)(?=[\s=/>])""", re.I)
+_EVENT_ATTR = re.compile(r'\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', re.I)
+_ZIP_CACHE = (None, None)  # ((ruta, mtime_ns, tamaño), {nombre: bytes}): evita releer el zip entero por capítulo
+
+
+def _unwrap_plain_spans(text):
+    """Quita solo <span> sin atributos respetando el anidamiento, sin cruzar etiquetas con <span ...> interiores."""
+    out, stack, pos = [], [], 0
+    for m in _SPAN_TAG.finditer(text):
+        out.append(text[pos:m.start()])
+        pos = m.end()
+        if not m[1]:
+            attrs = m[2].rstrip()
+            plain = not attrs.removesuffix("/").strip()
+            if not attrs.endswith("/"):  # un span vacío autocerrado no consume el cierre de su padre
+                stack.append(plain)
+            if not plain:
+                out.append(m[0])
+        elif stack:
+            if not stack.pop():
+                out.append(m[0])
+        else:
+            out.append(m[0])
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _sheet_head(text):
+    """Recorta los elementos activos sin reescribir el CSS, los comentarios ni el CDATA."""
+    out, at, raw, void = [], None, "", ""
+    for part in _HEAD_PART.finditer(text):
+        closing, tag = part.groups()
+        if tag is None:
+            continue
+        tag = tag.lower()
+        if at is None:
+            if not closing and tag == "head":
+                at = part.start()
+            elif not closing and tag == "body":
+                break
+        elif raw:
+            if closing and tag == raw:
+                if raw == "script":
+                    at = part.end()
+                raw = ""
+        elif closing and tag == "head":
+            return "".join(out) + text[at:part.end()]
+        elif closing and tag == void:
+            out.append(text[at:part.start()])
+            at, void = part.end(), ""
+        elif not closing:
+            empty = part[0].endswith("/>")
+            void = ""
+            if tag == "script" or tag == "base" or (
+                tag == "meta" and any(m[1] for m in _HTTP_EQUIV.finditer(part[0]))
+            ):
+                out.append(text[at:part.start()])
+                at = part.end()
+                if tag != "script" and not empty:
+                    void = tag  # XHTML también admite un cierre explícito para estas etiquetas.
+            if tag in ("style", "script") and not empty:
+                raw = tag
+    return ""
+
+
+def _head_css(head, css):
+    # Solo el cierre real, aunque el mismo texto aparezca dentro de un estilo.
+    return re.sub(r"</head\s*>\s*\Z", lambda m: f"<style>{css}</style>{m[0]}", head, flags=re.I)
+
+
+def _zip_files(origin):
+    """Archivos del EPUB original cacheados por (ruta, mtime_ns, tamaño) para un único EPUB."""
+    global _ZIP_CACHE
+    st = os.stat(origin)
+    key = (str(origin), st.st_mtime_ns, st.st_size)
+    if _ZIP_CACHE[0] != key:
+        with zipfile.ZipFile(origin) as z:
+            _ZIP_CACHE = (key, {name: z.read(name) for name in z.namelist() if not name.endswith("/")})
+    return dict(_ZIP_CACHE[1])
 
 
 def style_attr(value):
@@ -732,9 +880,11 @@ def style_attr(value):
 
 def clean(inner):
     """HTML de un párrafo tal como lo deja Chromium -> como lo escribiría la app."""
+    inner = re.sub(r"\s*\r?\n\s*", " ", inner)  # un salto literal dentro de un párrafo rompía editor.from_code
     inner = re.sub(r'\sstyle="([^"]*)"', lambda m: f' style="{style_attr(html.unescape(m[1]))}"', inner)
     for pattern, new in INLINE_JUNK:
         inner = pattern.sub(new, inner)
+    inner = _unwrap_plain_spans(inner)
     inner = inner.replace("&nbsp;", " ").replace("\xa0", " ")
     inner = re.sub(r"<br\s*/?>\s*$", "", inner)  # el <br> que Chromium deja al final de un párrafo vacío
     return re.sub(r"<br\s*/?\s*>", "<br/>", inner)
@@ -773,6 +923,9 @@ def lines_of(dumped, known=()):
         values = {k: (style_attr(v) if k == "style" else v) for k, v in item["attrs"].items()
                   if k not in ("contenteditable", "spellcheck", "data-token") and not k.startswith("data-lnc")}
         attrs = "".join(f' {k}="{html.escape(v)}"' for k, v in values.items() if k != "style" or v)
+        if item["tag"] == "hr":  # <hr/> no tiene innerHTML: sin esto se borraba al editar la hoja web
+            code.append(f"<hr{attrs}/>")
+            continue
         inner = clean(item["html"]).strip()
         if inner:
             code.append(f"<{item['tag']}{attrs}>{inner}</{item['tag']}>")
@@ -796,15 +949,12 @@ def sources(book, start, end, lines, pictures, horizontal=False):
     first = text_file(book.blocks[start:end]) if origin else None
     head, body_attrs = "", ""
     if origin and first:
-        with zipfile.ZipFile(origin) as z:
-            files = {name: z.read(name) for name in z.namelist() if not name.endswith("/")}
+        files = _zip_files(origin)
         text = files.get(first, b"").decode("utf-8", "replace")
-        m = re.search(r"<head\b.*?</head>", text, re.S)
-        head = m[0] if m else ""
         # lo que el editor escribe con clases propias (versalitas, recuadro): al EPUB van con él (faithful)
-        head = head.replace("</head>", f"<style>{convert.MARKUP_CSS}</style></head>", 1)
-        b = re.search(r"<body\b([^>]*)>", text)
-        body_attrs = b[1] if b else ""
+        head = _head_css(_sheet_head(text), convert.MARKUP_CSS)
+        b = re.search(r"<body\b([^>]*)>", text, re.I)
+        body_attrs = _EVENT_ATTR.sub("", b[1]) if b else ""
         path = first
     else:
         files["lnc/estilo.css"] = (convert.BASE_CSS + convert.STYLES["Clásico"]).encode()
@@ -815,7 +965,7 @@ def sources(book, start, end, lines, pictures, horizontal=False):
     for line in lines:
         bare = line.strip()
         token = convert.TOKEN.fullmatch(bare)
-        if token and token[1] == "Ilustración" and 0 <= int(token[2]) < len(book.blocks):
+        if token and token[1] == "Ilustración" and 0 <= int(token[2]) < len(book.blocks) and book.blocks[int(token[2])].image:
             data = book.blocks[int(token[2])].image
             name = posixpath.join(folder, f"lnc-obj/{token[2]}.{'png' if data[:4] == b'\x89PNG' else 'jpg'}")
             files[name], objects[bare] = data, (name, data)

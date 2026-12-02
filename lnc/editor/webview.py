@@ -11,30 +11,58 @@ import posixpath
 import re
 import time
 import zipfile
+from urllib.parse import quote, unquote, urlsplit
 
 try:
     from PySide6.QtCore import QBuffer, QByteArray, Qt, QTimer, QUrl, Signal
     from PySide6.QtGui import QPixmap
-    from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestJob,
+    from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings,
+                                         QWebEngineUrlRequestInterceptor, QWebEngineUrlRequestJob,
                                          QWebEngineUrlScheme, QWebEngineUrlSchemeHandler)
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtWidgets import QLabel, QScrollBar
     AVAILABLE, ERROR = True, ""
+    # Mundo aislado para el JS de la app: inaccesible para scripts del EPUB y operativo con JS de página apagado
+    WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
 except ImportError as e:  # sin PySide6-WebEngine (o sin una de sus DLL): la vista previa sigue con MuPDF
-    AVAILABLE, ERROR = False, str(e)
+    AVAILABLE, ERROR, WORLD = False, str(e), 0
 
 SCHEME = b"epub"
-# Solo lo del propio EPUB: ni scripts del libro, ni red, ni archivos del equipo
-CSP_META = (b'<meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'; '
-            b"connect-src 'none'; form-action 'none'; frame-src 'none'; img-src epub: data: blob:; "
+# Solo lo del propio EPUB: ni scripts del libro, ni red, ni archivos del equipo, ni <base> externo
+CSP_META = (b'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; '
+            b"object-src 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'; "
+            b"style-src epub: 'unsafe-inline'; img-src epub: data: blob:; "
             b'media-src epub: data:; font-src epub: data:"/>')
-HEAD = re.compile(rb"<head\b[^>]*>", re.I)
+# Salta comentarios XML y atributos con «>» entre comillas para no inyectar la CSP dentro de un comentario o atributo
+_COMMENT_OR_HEAD = re.compile(rb'<!--[\s\S]*?-->|<head(?:\s+(?:[^>"\']|"[^"]*"|\'[^\']*\')*)?>', re.I)
+_COMMENT_OR_HTML = re.compile(rb'<!--[\s\S]*?-->|<html(?:\s+(?:[^>"\']|"[^"]*"|\'[^\']*\')*)?>', re.I)
 MEDIA = {".xhtml": "application/xhtml+xml", ".html": "text/html", ".htm": "text/html", ".css": "text/css",
          ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".svg": "image/svg+xml",
          ".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2"}
 _prepared = False
 RECOVER_S = 5  # segundos tras morir el proceso de Chromium antes de cargar otra página en la hoja web
 LOG = logging.getLogger("chromium")  # registro.log: lo que falla dentro de Chromium
+
+
+def _clean_zip_path(raw):
+    """Normaliza una ruta del zip y descarta «..», absolutas o nulas."""
+    if not raw or "\x00" in raw:
+        return None
+    norm = posixpath.normpath(raw.replace("\\", "/").lstrip("/"))
+    if norm in ("", ".") or norm == ".." or norm.startswith("../") or norm.startswith("/"):
+        return None
+    return norm
+
+
+def _inject_csp(data):
+    """Inserta CSP_META tras <head> real (ignorando comentarios y atributos con «>») o crea <head> si falta."""
+    for m in _COMMENT_OR_HEAD.finditer(data):
+        if not m[0].startswith(b"<!--"):
+            return data[:m.end()] + CSP_META + data[m.end():]
+    for m in _COMMENT_OR_HTML.finditer(data):
+        if not m[0].startswith(b"<!--"):
+            return data[:m.end()] + b"<head>" + CSP_META + b"</head>" + data[m.end():]
+    return CSP_META + data
 
 
 def prepare():
@@ -45,8 +73,8 @@ def prepare():
     from PySide6.QtCore import QCoreApplication
     scheme = QWebEngineUrlScheme(SCHEME)
     scheme.setSyntax(QWebEngineUrlScheme.Syntax.Path)
-    scheme.setFlags(QWebEngineUrlScheme.Flag.SecureScheme | QWebEngineUrlScheme.Flag.LocalScheme
-                    | QWebEngineUrlScheme.Flag.LocalAccessAllowed)
+    # Sin LocalAccessAllowed: un EPUB no debe poder cargar file:// del equipo
+    scheme.setFlags(QWebEngineUrlScheme.Flag.SecureScheme | QWebEngineUrlScheme.Flag.LocalScheme)
     QWebEngineUrlScheme.registerScheme(scheme)
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     _prepared = True
@@ -208,9 +236,9 @@ TAG_JS = """
 (function (items) {
   if (!document.body) return false;  // a medio cargar
   var sel = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption, div, td';
-  var leaves = Array.prototype.filter.call(document.body.querySelectorAll(sel), function (e) { return !e.querySelector(sel); });
-  var letters = leaves.map(function (e) { return e.textContent.toLowerCase().replace(/[^\\p{L}]+/gu, ''); });
-  var bare = leaves.map(function (e) { return !!e.textContent.trim() && !e.querySelector('img, svg'); });
+  var all = Array.prototype.slice.call(document.body.querySelectorAll(sel));
+  var letters = all.map(function (e) { return e.textContent.toLowerCase().replace(/[^\\p{L}]+/gu, ''); });
+  var bare = all.map(function (e) { return !!e.textContent.trim() && !e.querySelector('img, svg'); });
   document.querySelectorAll('[data-lnc-b]').forEach(function (e) { e.removeAttribute('data-lnc-b'); });
   items.forEach(function (it) {
     if (it[3] >= 0) {  // sellado (convert._stamp): el de su línea
@@ -218,10 +246,13 @@ TAG_JS = """
       if (own && !own.hasAttribute('data-lnc-b')) own.setAttribute('data-lnc-b', it[0]);
       return;
     }
-    var t = it[1], seen = -1, last = null;
-    for (var i = 0; i < leaves.length && seen < it[2]; i++)
-      if (t ? letters[i].indexOf(t) >= 0 : !letters[i] && bare[i]) { seen++; last = leaves[i]; }
-    if (last && !last.hasAttribute('data-lnc-b')) last.setAttribute('data-lnc-b', it[0]);
+    // mismo criterio que FIND_JS: el elemento más interno que contiene el texto (evita fallos con <div> anidados)
+    var t = it[1], found = [];
+    for (var i = 0; i < all.length; i++)
+      if (t ? letters[i].indexOf(t) >= 0 : !letters[i] && bare[i]) found.push(all[i]);
+    found = found.filter(function (e) { return !found.some(function (o) { return o !== e && e.contains(o); }); });
+    var pick = found[Math.min(it[2], found.length - 1)] || null;
+    if (pick && !pick.hasAttribute('data-lnc-b')) pick.setAttribute('data-lnc-b', it[0]);
   });
   return true;
 })(%s)
@@ -253,50 +284,77 @@ if AVAILABLE:
 
         def load(self, data):
             import io
+            files = {}
             with zipfile.ZipFile(io.BytesIO(data)) as z:
-                self.files = {name: z.read(name) for name in z.namelist() if not name.endswith("/")}
+                for name in z.namelist():
+                    if name.endswith("/"):
+                        continue
+                    clean = _clean_zip_path(name)
+                    if clean:
+                        files[clean] = z.read(name)
+            self.files = files
 
         def requestStarted(self, job):
-            from urllib.parse import unquote
-            path = unquote(job.requestUrl().path()).lstrip("/")
-            data = self.files.get(path)
+            path = _clean_zip_path(unquote(job.requestUrl().path()))
+            data = self.files.get(path) if path else None
             if data is None:
                 job.fail(QWebEngineUrlRequestJob.Error.UrlNotFound)
                 return
             ext = posixpath.splitext(path)[1].lower()
             if ext in (".xhtml", ".html", ".htm"):
-                # Un libro es de terceros: sus <script> y onerror= corrían junto a window.lnc (podían cambiar lo que
-                # se guarda) y podían pedir file:// o la red. Lo de la app va por runJavaScript, que la CSP no frena.
-                # En <meta>: la cabecera, con PySide, llegaba troceada letra a letra
-                data = HEAD.sub(lambda m: m[0] + CSP_META, data, count=1)
+                # Defensa en profundidad junto a JavascriptEnabled=False y ApplicationWorld
+                data = _inject_csp(data)
             buffer = QBuffer(job)
             buffer.setData(QByteArray(data))
             media = MEDIA.get(ext) or mimetypes.guess_type(path)[0] or "application/octet-stream"
             job.reply(media.encode(), buffer)
 
+    class _Interceptor(QWebEngineUrlRequestInterceptor):
+        """Bloquea subrecursos fuera de epub:, data:, blob: y about: (ni red externa ni file://)."""
+
+        def interceptRequest(self, info):
+            if info.requestUrl().scheme().lower() not in ("epub", "data", "blob", "about"):
+                info.block(True)
+
     class _Page(QWebEnginePage):
-        """Página que recoge los avisos de desplazamiento de SCROLL_JS."""
+        """Página que recoge los avisos de desplazamiento de SCROLL_JS y restringe la navegación a epub://."""
         scrolled = Signal(int, int, int)  # arriba, alto del documento y de la vista, en px de CSS
         clicked = Signal(str)  # texto del párrafo pulsado (CLICK_JS)
         note = Signal(str)  # href de la llamada a nota pulsada (NOTE_JS)
         picked = Signal(int)  # número de la ilustración pulsada (CLICK_JS)
         lined = Signal(int)  # línea (data-lnc) del elemento pulsado, en una vista sellada (CLICK_JS)
+        paint_due = Signal()  # la hoja web pide repintar marcas (con JavascriptEnabled=False, setTimeout no corre)
+
+        def acceptNavigationRequest(self, url, nav_type, is_main_frame):
+            scheme = url.scheme().lower()
+            if scheme == SCHEME.decode():
+                return True
+            # setHtml usa data:/about:blank con NavigationTypeTyped; cualquier otra navegación (http, file, meta refresh) se frena
+            return is_main_frame and scheme in ("about", "data") and nav_type == QWebEnginePage.NavigationType.NavigationTypeTyped
+
+        def createWindow(self, win_type):
+            return None  # target="_blank" o clic central no abren ventanas nuevas
 
         def javaScriptConsoleMessage(self, level, message, line, source):
-            if message.startswith("lnc-line "):
-                self.lined.emit(int(message.split()[1]))
-            elif message.startswith("lnc-pick "):
-                self.picked.emit(int(message.split()[1]))
-            elif message.startswith("lnc-note "):
-                self.note.emit(message[len("lnc-note "):])
-            elif message.startswith("lnc-click "):
-                self.clicked.emit(message[len("lnc-click "):])
-            elif message.startswith("lnc-scroll "):
-                top, height, view = (int(x) for x in message.split()[1:4])
-                self.scrolled.emit(top, height, view)
-            elif (level == QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel
-                  and not message.startswith("Refused to")):  # lo que la CSP frena del libro: buscado, no un fallo
-                LOG.warning("JavaScript: %s (%s:%s)", message, source, line)
+            try:
+                if message == "lnc-paint":
+                    self.paint_due.emit()
+                elif message.startswith("lnc-line "):
+                    self.lined.emit(int(message.split()[1]))
+                elif message.startswith("lnc-pick "):
+                    self.picked.emit(int(message.split()[1]))
+                elif message.startswith("lnc-note "):
+                    self.note.emit(message[len("lnc-note "):])
+                elif message.startswith("lnc-click "):
+                    self.clicked.emit(message[len("lnc-click "):])
+                elif message.startswith("lnc-scroll "):
+                    top, height, view = (int(x) for x in message.split()[1:4])
+                    self.scrolled.emit(top, height, view)
+                elif (level == QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel
+                      and not message.startswith("Refused to")):  # lo que la CSP frena del libro: buscado, no un fallo
+                    LOG.warning("JavaScript: %s (%s:%s)", message, source, line)
+            except (ValueError, IndexError):
+                pass  # un data-lnc o aviso mal formado en el libro no debe lanzar excepción en el puente Qt
 
     class EpubView(QWebEngineView):
         """Un archivo del EPUB como en un lector de size=(ancho, alto) en px de CSS, encogido o agrandado a lo que
@@ -310,6 +368,8 @@ if AVAILABLE:
             super().__init__(parent)
             self.profile_ = QWebEngineProfile()  # propio y sin disco: nada del libro se queda en la caché
             self.profile_.setHttpCacheType(QWebEngineProfile.HttpCacheType.MemoryHttpCache)
+            self.interceptor = _Interceptor(self.profile_)
+            self.profile_.setUrlRequestInterceptor(self.interceptor)
             self.zip = _Zip(self.profile_)
             self.profile_.installUrlSchemeHandler(SCHEME, self.zip)
             self.setPage(_Page(self.profile_, self))
@@ -317,11 +377,12 @@ if AVAILABLE:
             # («Release of profile requested but WebEnginePage still not deleted»)
             self.profile_.setParent(self.page())
             settings = self.page().settings()
-            settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+            # JS del contenido desactivado: ningún script del libro corre; los nuestros van por runJavaScript en WORLD
+            settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, False)
             settings.setAttribute(QWebEngineSettings.WebAttribute.ShowScrollBars, False)  # la de Qt, fuera
             self.bar = QScrollBar(Qt.Orientation.Vertical)
             self.bar.setRange(0, 0)
-            self.bar.valueChanged.connect(lambda v: self.page().runJavaScript(f"window.scrollTo(0, {v})"))
+            self.bar.valueChanged.connect(lambda v: self.page().runJavaScript(f"window.scrollTo(0, {v})", WORLD))
             self.page().scrolled.connect(self._scrolled)
             self.page().note.connect(self._note)
             self.scale = 1.0  # el zoom de quien la mira (− y +), sobre el del tamaño del lector
@@ -329,6 +390,7 @@ if AVAILABLE:
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # solo se mira: el teclado sigue en la lista
             self.page().setBackgroundColor(Qt.GlobalColor.white)
             self.size_, self.dark, self.page_, self.pages, self.target = (300, 400), False, 0, 0, None
+            self._want_end = False  # al cargar por el final (page < 0), reajustar si imágenes/fuentes crecen el alto
             self.loads = 0  # páginas ya cargadas y medidas: quien pasa de capítulo sabe cuándo ha llegado el nuevo
             # Lo que se ve de antes tapa la página mientras carga la nueva: sin el blanco de una web que recarga
             self.cover = QLabel(self)
@@ -352,6 +414,10 @@ if AVAILABLE:
             """Deja a la vista lo que se ve ahora hasta unveil(): se llama antes de cargar otra página."""
             # con su proceso muerto no hay qué enseñar: grab() cerraba la aplicación (access violation)
             if self.isVisible() and self.url().scheme() == SCHEME.decode() and not getattr(self, "dead", False):
+                # limpia texto y padding dejados por show_note cuando Chromium había muerto
+                self.cover.setText("")
+                self.cover.setStyleSheet("")
+                self.cover.setAutoFillBackground(False)
                 self.cover.setPixmap(self.grab())
                 self.cover.setGeometry(self.rect())
                 self.cover.show()
@@ -359,18 +425,22 @@ if AVAILABLE:
 
         def unveil(self):
             """Quita lo tapado por hold() cuando Chromium ya dibujó la página nueva."""
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(60, self.cover.hide)
+            QTimer.singleShot(60, self.cover, self.cover.hide)
 
         def show_file(self, data, path, size, dark=False, page=0, find=None, override=None):
             """Muestra path del EPUB data (bytes) como en un lector de size; page: la página (-1: la última);
             find: un texto que buscar, y se va a su página. override: {ruta: bytes} que sustituyen a los del zip."""
             self.hold()
             self.zip.load(data)
-            self.zip.files.update(override or {})
+            for name, raw in (override or {}).items():
+                clean = _clean_zip_path(name)
+                if clean:
+                    self.zip.files[clean] = raw
             self.size_, self.dark, self.page_, self.target = tuple(size), dark, page, find
+            self._want_end = page < 0
             self.fit()
-            self.setUrl(QUrl("epub:///" + path))
+            clean_path = _clean_zip_path(path) or path.lstrip("/")
+            self.setUrl(QUrl("epub:///" + quote(clean_path, safe="/")))
 
         def fit(self):
             """El zoom: el ancho del lector al de la vista, por el de quien la mira."""
@@ -390,34 +460,39 @@ if AVAILABLE:
             self.bar.blockSignals(False)
             self.pages = max(1, -(-height // max(1, view)))
             self.page_ = min(self.pages - 1, round(top / max(1, view)))
+            if self._want_end and height > view and top < height - view:
+                self._want_end = False
+                self.page().runJavaScript("document.scrollingElement.scrollTop = document.scrollingElement.scrollHeight;", WORLD)
             self.moved.emit()
 
         def _note(self, href):
             """La nota de la llamada href, sacada del EPUB que se muestra, en su recuadro."""
-            from urllib.parse import unquote, urlsplit
-            here = unquote(self.url().path()).lstrip("/")
+            here = _clean_zip_path(unquote(self.url().path())) or ""
             target = urlsplit(href)
-            path = posixpath.normpath(posixpath.join(posixpath.dirname(here), unquote(target.path))) if target.path else here
-            data = self.zip.files.get(path, b"").decode("utf-8", "replace")
+            if target.scheme and target.scheme.lower() != SCHEME.decode():
+                return
+            raw = unquote(target.path)
+            path = _clean_zip_path(raw if raw.startswith("/") else posixpath.join(posixpath.dirname(here), raw)) if raw else here
+            data = self.zip.files.get(path, b"").decode("utf-8", "replace") if path else ""
             inner = note_html(data, unquote(target.fragment))
             if inner:
-                self.page().runJavaScript(f"window.lncShowNote({json.dumps(inner)}, {json.dumps(self.dark)})", 0)
+                self.page().runJavaScript(f"window.lncShowNote({json.dumps(inner)}, {json.dumps(self.dark)})", WORLD)
 
         def tag(self, items):
             """Cada párrafo de la vista con su n.º en la hoja (TAG_JS): items [[n.º, letras, n.º]] como mark."""
-            self.page().runJavaScript(TAG_JS % json.dumps(items), 0)
+            self.page().runJavaScript(TAG_JS % json.dumps(items), WORLD)
 
         def patch(self, n, html, missing=None):
             """El párrafo n.º n de la hoja (TAG_JS) con html, al momento, sin rehacer la página. missing(): no está."""
-            self.page().runJavaScript(PATCH_JS % (int(n), json.dumps(html)), 0,
-                                      lambda ok: ok is False and missing and missing())
+            self.page().runJavaScript(PATCH_JS % (int(n), json.dumps(html)), WORLD,
+                                      _alive(self, lambda ok: ok is False and missing and missing()))
 
         def mark(self, text, color, nth=0, image=-1, line=-1):
             """Recuadra el párrafo n.º nth cuyas letras (minúsculas, sin lo demás) contienen text ("": el n.º nth sin
             letras) y lo trae a la vista; con image, la ilustración n.º image. text None quita el recuadro. En una
             vista sellada (convert._stamp) solo cuenta line, la línea del capítulo: -1 quita el recuadro."""
             self.page().runJavaScript(MARK_JS % (json.dumps(text), json.dumps(color), int(nth), int(image),
-                                                 int(line)), 0)
+                                                 int(line)), WORLD)
 
         def _loaded(self, ok):
             if not ok:
@@ -429,14 +504,14 @@ if AVAILABLE:
             pad_x, pad_y = round(self.size_[0] * 0.06), round(self.size_[1] * 0.04)
             css = SCROLLED % {"pad_x": pad_x, "pad_y": pad_y, "pad_y2": pad_y * 2}
             css += DARK if self.dark else ""
-            self.page().runJavaScript(SCROLL_JS, 0)
-            self.page().runJavaScript(CLICK_JS, 0)
-            self.page().runJavaScript(NOTE_JS, 0)
+            self.page().runJavaScript(SCROLL_JS, WORLD)
+            self.page().runJavaScript(CLICK_JS, WORLD)
+            self.page().runJavaScript(NOTE_JS, WORLD)
             script = ("(function(){var s=document.createElement('style');s.textContent=%s;"
                       "(document.head||document.documentElement).appendChild(s);"
                       "return Math.max(1,Math.ceil(document.documentElement.scrollHeight/window.innerHeight));})()"
                       % json.dumps(css))
-            self.page().runJavaScript(script, 0, _alive(self, self._paged))
+            self.page().runJavaScript(script, WORLD, _alive(self, self._paged))
 
         def _paged(self, pages):
             self.loads += 1
@@ -450,7 +525,7 @@ if AVAILABLE:
 
         def go(self, n):
             self.page_ = max(0, min(n, self.pages - 1))
-            self.page().runJavaScript(f"document.scrollingElement.scrollTop = {self.page_} * window.innerHeight;", 0,
+            self.page().runJavaScript(f"document.scrollingElement.scrollTop = {self.page_} * window.innerHeight;", WORLD,
                                       _alive(self, lambda _: self.unveil()))
 
         def step(self, delta):
@@ -464,11 +539,11 @@ if AVAILABLE:
                       "r.setStart(n,i);r.setEnd(n,i+Math.min(t.length,n.data.length-i));var b=r.getBoundingClientRect();"
                       "return Math.floor((b.top+document.scrollingElement.scrollTop)/window.innerHeight);}}return 0;})"
                       "(%s)" % json.dumps(text))
-            self.page().runJavaScript(script, 0, _alive(self, lambda n: done(int(n or 0))))
+            self.page().runJavaScript(script, WORLD, _alive(self, lambda n: done(int(n or 0))))
 
-        def evaluate(self, script, done):
+        def evaluate(self, script, done, world=None):
             """JavaScript en la página; done(resultado). Para las pruebas: estilos calculados, páginas."""
-            self.page().runJavaScript(script, 0, done)
+            self.page().runJavaScript(script, WORLD if world is None else world, done)
 
 
 if AVAILABLE:
@@ -476,6 +551,7 @@ if AVAILABLE:
         """Hoja editable de Chromium (websheet): el capítulo con el CSS del libro, sin paginar. ready() avisa al cargar;
         las órdenes de la cinta y el volcado van por JavaScript (window.lnc de websheet.SHEET_JS)."""
         ready = Signal()
+        failed = Signal()  # la carga falló (loadFinished(False)): el editor suelta web_busy y no se queda congelado
         menu_at = Signal(object)  # QPoint del clic derecho
         died = Signal()  # el proceso de Chromium murió (memoria, GPU): lo pendiente ya contestó None
 
@@ -484,20 +560,32 @@ if AVAILABLE:
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # aquí sí se escribe
             self.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)  # copiar, pegar
             self.loaded, self.closing = False, False  # closing: el editor se cerró (TextEditor.on_destroy)
+            self.initial_dump = None  # volcado inicial devuelto al terminar SHEET_JS, antes de cualquier tecla
             # respuestas de Chromium por llegar: si su proceso muere no llegan nunca, y Aceptar y Cancelar esperaban
             # para siempre (el editor no se podía cerrar)
             self.waiting, self.asked, self.dead = {}, 0, False
+            # Con JavascriptEnabled=False, setTimeout no corre en Chromium: el repintado diferido lo lleva Qt
+            self._paint_timer = QTimer(self)
+            self._paint_timer.setSingleShot(True)
+            self._paint_timer.timeout.connect(lambda: self.loaded and not self.closing and self.call("paint"))
+            self.page().paint_due.connect(lambda: self._paint_timer.start(300))
             self.page().renderProcessTerminated.connect(self._died)
 
         def load_sheet(self, files, path, text):
             """Muestra text (la página de websheet.page) como el archivo path, con files (ruta -> bytes) a mano."""
             from lnc.editor import websheet  # noqa: F401  (solo para que el .exe lo incluya junto a esta vista)
             self.hold()
-            self.zip.files = dict(files)
-            self.zip.files[path] = text.encode("utf-8")
-            self.loaded, self.dead = False, False  # cargar otra vez arranca otro proceso
+            clean_files = {}
+            for name, raw in files.items():
+                clean = _clean_zip_path(name)
+                if clean:
+                    clean_files[clean] = raw
+            clean_path = _clean_zip_path(path) or "lnc/hoja.xhtml"
+            clean_files[clean_path] = text.encode("utf-8")
+            self.zip.files = clean_files
+            self.loaded, self.dead, self.initial_dump = False, False, None  # cargar otra vez arranca otro proceso
             self.setZoomFactor(self.scale)
-            self.setUrl(QUrl("epub:///" + path))
+            self.setUrl(QUrl("epub:///" + quote(clean_path, safe="/")))
 
         def fit(self):
             self.setZoomFactor(self.scale)  # sin la escala del lector: se lee a su tamaño, por el zoom del panel
@@ -509,7 +597,7 @@ if AVAILABLE:
             self.page().runJavaScript(
                 "(function(c){var s=document.getElementById('lnc-dark');if(!s){s=document.createElement('style');"
                 "s.id='lnc-dark';document.documentElement.appendChild(s);}s.textContent=c;return true;})(%s)"
-                % json.dumps(css), 0)
+                % json.dumps(css), WORLD)
 
         def show_note(self, text):
             """Un aviso en lugar del capítulo (lo que no se edita aquí)."""
@@ -527,6 +615,7 @@ if AVAILABLE:
                 self.cover.show()
                 self.cover.raise_()
                 return
+            self.cover.hide()  # si hold() tapaba una carga anterior, el aviso no queda debajo
             colors = theme.colors(self.dark)
             self.setHtml(f"<html style='background:{colors['sheet']}'><body style='background:{colors['sheet']};margin:0'>"
                          f"<p style='font:14px \"Segoe UI\",sans-serif;color:{colors['muted']};margin:24px'>"
@@ -535,16 +624,20 @@ if AVAILABLE:
         def _loaded(self, ok):
             from lnc.editor import websheet
             if ok:
-                self.page().runJavaScript(SCROLL_JS, 0)
-                self.page().runJavaScript(websheet.SHEET_JS, 0, _alive(self, lambda _: self._ready()))
+                self.page().runJavaScript(SCROLL_JS, WORLD)
+                self.page().runJavaScript(websheet.SHEET_JS, WORLD, _alive(self, self._ready))
             else:
                 self.loads += 1
+                self.cover.hide()
+                if not self.closing:
+                    self.failed.emit()
 
-        def _ready(self):
+        def _ready(self, dumped=None):
             # al borrarse la página Chromium contesta igual a SHEET_JS: el editor ya cerrado no tiene a quién pintar
             if self.closing:
                 return
             self.loads += 1
+            self.initial_dump = dumped if isinstance(dumped, str) else None
             if self.dark:
                 self.set_dark(True)
             self.loaded = True
@@ -572,7 +665,7 @@ if AVAILABLE:
                 late = self.waiting.pop(key, None) if shiboken6.isValid(self) else None
                 if late and not self.closing:
                     late(result)
-            self.page().runJavaScript(script, 0, answer)
+            self.page().runJavaScript(script, WORLD, answer)
 
         def recovering(self):
             """¿Murió su proceso hace poco? Cargar otra página en los primeros segundos cerraba la aplicación entera

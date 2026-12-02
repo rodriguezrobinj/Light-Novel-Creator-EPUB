@@ -104,9 +104,20 @@ class WebMixin:
                 return
             ops.append([i1, i2, [websheet._element(line, self.web_objects, self.web_page) for line in fresh]])
         self.web_lines, self.web_rev = new, self.doc_rev()
+        gen, section = getattr(self, "web_gen", 0), self.current
 
-        def done(ok):
-            if not ok:
+        def done(dumped):
+            if (self.closed or self.web_section != section or self.current != section
+                    or gen != getattr(self, "web_gen", 0) or self.web_lines is not new):
+                return
+            if dumped:
+                # Compara dos volcados de Chromium, incluso si el foco ya entró en la hoja web.
+                base = self.web_text(dumped, known=new)
+                if base is not None:
+                    self.web_base = base
+            if self.web_on or not self.web_tab():
+                return
+            if not dumped:
                 self.load_web(active=False)
                 return
             if any(i2 - i1 != len(htmls) for i1, i2, htmls in ops):  # párrafos de más o de menos: avisos en su sitio
@@ -136,10 +147,12 @@ class WebMixin:
     def load_web(self, active=True):
         """Pone en la hoja web el capítulo de la hoja (con lo que lleve escrito). active: se escribe en ella."""
         from lnc.editor import websheet
+        start, end = self.current
+        if start < 0:
+            return
         if self.web.recovering():  # recién muerto Chromium: cargar ya cerraba la aplicación
             self.later("webload", 1000, lambda: self.load_web(active))
             return
-        start, end = self.current
         lines = [line for line in editor.dump(self.sheet.document()).split("\n\n") if line.strip()]
         pictures = {}
         for line in lines:  # imágenes puestas en esta sesión: su archivo en la carpeta del programa
@@ -150,9 +163,9 @@ class WebMixin:
                                                             self.app.horizontal_var.get())
         if "webview" in self.pending:  # una carga para ver, pendiente: esta la sustituye
             qtk.cancel(self.pending.pop("webview"))
-        text = websheet.page(lines, objects, head, body, path)
-        if self.app.book.vertical and self.app.horizontal_var.get():  # como saldrá: de izquierda a derecha
-            text = text.replace("</head>", f"<style>{faithful.HORIZONTAL_CSS}</style></head>", 1)
+        css = faithful.HORIZONTAL_CSS if self.app.book.vertical and self.app.horizontal_var.get() else ""
+        text = websheet.page(lines, objects, head, body, path, css)
+        self.web_gen = getattr(self, "web_gen", 0) + 1
         self.web.load_sheet(files, path, text)
         self.web_lines, self.web_objects, self.web_page = lines, objects, path
         self.web_on, self.web_dirty, self.web_home = active, False, None
@@ -164,12 +177,15 @@ class WebMixin:
 
     def web_ready(self):
         """La hoja web cargó: sus marcas, el cursor en el párrafo del de la hoja y lo que esperaba (buscar)."""
-        self.web.call("dump", done=lambda d: setattr(self, "web_base", self.web_text(d)))  # sin tocar: la base
+        # volcado inicial devuelto síncronamente por SHEET_JS antes de cualquier tecla (evita carrera con web_base)
+        self.web_base = self.web_text(self.web.initial_dump) if self.web.initial_dump else "\n\n".join(self.web_lines or [])
         self.web.call("here", self.web_index(self.sheet.textCursor().block()), not self.web_on, self.here_color())
         if self.web_on and self.leaving is None:  # tras un clic en la hoja de Qt, el cursor se queda allí
             self.web.setFocus()
         self.web_marks()
-        self.web.call("goHome", self.web_index(self.sheet.textCursor().block()))
+        # goHome mueve el foco y el scroll en Chromium: solo cuando la hoja web está activa y sin otra selección pendiente
+        if self.web_on and self.leaving is None and not self.web_then:
+            self.web.call("goHome", self.web_index(self.sheet.textCursor().block()))
         if not self.web_on:  # lo escrito en la hoja mientras cargaba
             self.later("webview", 0, self.sync_web_live)
         then, self.web_then = self.web_then, None
@@ -177,6 +193,11 @@ class WebMixin:
             then()
         else:
             self.web_settled()
+
+    def web_failed(self):
+        """La carga de la hoja web falló: suelta la cola pendiente para que el editor no quede bloqueado."""
+        self.web_then = None
+        self.web_settled()
 
     def web_settled(self):
         """La hoja web volvió de on_sheet con su selección: lo pulsado mientras tanto, ahora."""
@@ -244,7 +265,9 @@ class WebMixin:
             if not isinstance(item, dict):
                 continue
             if item.get("token"):
-                lines.append(str(item["token"]))
+                tok = str(item["token"]).strip()
+                if convert.TOKEN.fullmatch(tok) or convert.PICTURE.fullmatch(tok):
+                    lines.append(tok)
                 continue
             inner = str(item.get("html", ""))
             try:
@@ -259,15 +282,18 @@ class WebMixin:
         mime.setData(editor.MIME, "\n\n".join(lines).encode("utf-8"))
         self.on_sheet(lambda: self.sheet.insertFromMimeData(mime))
 
-    def web_text(self, dumped):
+    def web_text(self, dumped, known=None):
         """lnc.dump() como texto de la hoja (websheet.lines_of), o None si no se pudo."""
         from lnc.editor import websheet
         if not dumped:
             return None
+        if known is None:
+            known = [x for lines in self.sheet.all_lines() for x in lines]
         try:
-            return websheet.lines_of(dumped, [x for lines in self.sheet.all_lines() for x in lines])
+            return websheet.lines_of(dumped, known)
         except ValueError as e:  # no debería pasar: Chromium siempre cierra sus etiquetas
             sidefiles.log_error(f"Hoja web: {e}")
+            self.tell("No se pudo leer el cambio de la hoja web; revisa la hoja de la izquierda")
             return None
 
     def web_changes(self):
@@ -285,7 +311,7 @@ class WebMixin:
             above, below, joined = deleted.get(block.blockNumber(), ((), (), ()))
             if above or below:  # quitados enteros: encima o debajo de este, como en la hoja
                 gone.append([n, " ¶ ".join(map(editor.removed_text, above)),
-                             n + len(lines) - 1, " ¶ ".join(map(editor.removed_text, below))])
+                             max(0, n + len(lines) - 1), " ¶ ".join(map(editor.removed_text, below))])
                 # con ilustraciones o separadores: su imagen, en el CSS (attr() solo da texto)
                 doc = self.sheet.document()
                 pictures = [websheet.gone_css(editor.removed_pieces(side), removed, self.side_dark,
@@ -349,14 +375,20 @@ class WebMixin:
         from PySide6.QtWebEngineCore import QWebEnginePage
 
         def show(data):
+            if self.closed or not self.web_tab():
+                return
             info = json.loads(data or "{}")
             word = info.get("word", "")
             menu = QMenu(self.web)
             self.context, self.context_word, self.context_cursor, self.context_wait = menu, word, None, None
-            if word and word in self.unknown - self.ignored_words:
-                suggestions = self.suggestions.get(word)
+            active_unknown = self.unknown - self.ignored_words
+            unknown_low = {w.lower(): w for w in active_unknown}
+            matched = word if word in active_unknown else unknown_low.get(word.lower())
+            if matched:
+                self.context_word = matched
+                suggestions = self.suggestions.get(matched)
                 if suggestions is None:
-                    self.request_suggestions(first=word)
+                    self.request_suggestions(first=matched)
                 for suggestion in suggestions or ():
                     action = menu.addAction(suggestion, lambda s=suggestion: self.web.call("replaceWord", s))
                     font = action.font()
@@ -366,8 +398,8 @@ class WebMixin:
                     wait = menu.addAction("Buscando sugerencias…" if suggestions is None else "Sin sugerencias")
                     wait.setEnabled(False)
                     self.context_wait = wait if suggestions is None else None
-                menu.addAction("Ignorar", lambda: self.ignore_word(word))
-                menu.addAction("Añadir al diccionario de la serie", lambda: self.add_word(word))
+                menu.addAction("Ignorar", lambda w=matched: self.ignore_word(w))
+                menu.addAction("Añadir al diccionario de la serie", lambda w=matched: self.add_word(w))
                 menu.addSeparator()
             colors = theme.level_colors(self.app.dark)  # de texto: el naranja del subrayado se leía a 3:1
             for ident in info.get("issues", []):
@@ -425,7 +457,7 @@ class WebMixin:
                            lambda: (self.edit_comment(block), self.web_marks()))
         if info.get("edited") or self.sheet.can_restore(block, self.loaded()):
             menu.addAction("Volver al original", lambda: self.on_sheet(self.restore_current))
-        if word and word.isalpha() and word not in self.unknown - self.ignored_words and self.app.spanish():
+        if word and word.isalpha() and word.lower() not in {w.lower() for w in self.unknown - self.ignored_words} and self.app.spanish():
             found = editor.synonyms(word)
             if found:
                 sub = menu.addMenu("Sinónimos")
@@ -460,9 +492,11 @@ class WebMixin:
         def got(data):
             info = json.loads(data or "{}")
             texts, (i, s, e), to = info.get("texts", []), info.get("at") or (-1, 0, 0), info.get("to")
+            line_map = info.get("lines")  # índice efectivo en la hoja de Qt (salta párrafos vacíos)
 
             def at(n, pos):  # posición en la hoja de Qt de pos del párrafo n de la web
-                block = self.web_block(n)
+                qt_n = line_map[n] if line_map and 0 <= n < len(line_map) else n
+                block = self.web_block(qt_n)
                 table = websheet.positions(texts[n] if n < len(texts) else "", block.text())
                 return block.position() + table[min(pos, len(table) - 1)]
 
@@ -503,10 +537,23 @@ class WebMixin:
 
     def flush_web(self, then):
         """Lo escrito en la hoja web pasa a la hoja de Qt (si cambió) y luego then()."""
-        self.web.call("dump", done=lambda dumped: (self.take_web(dumped), then()))
+        # sin página cargada o de otro capítulo: no se vuelca (evita pisar el capítulo nuevo con el DOM viejo)
+        if not self.web.loaded or self.web_section != self.current or self.web_base is None:
+            then()
+            return
+        gen, section = getattr(self, "web_gen", 0), self.current
+
+        def got(dumped):
+            if (gen == getattr(self, "web_gen", 0) and section == self.current
+                    and self.web_section == self.current):
+                self.take_web(dumped)
+            then()
+        self.web.call("dump", done=got)
 
     def take_web(self, dumped):
         """lnc.dump() de la hoja web, a la hoja de Qt si se escribió en la web desde que cargó."""
+        if self.web_section != self.current:
+            return
         text = self.web_text(dumped)
         changed = self.web_base is None or text != self.web_base
         if text is not None and changed and self.sheet.set_text(text):
@@ -518,6 +565,7 @@ class WebMixin:
 
     def web_done(self):
         """La hoja web deja de ser donde se escribe; sigue a la vista si su pestaña lo está."""
+        self.web_gen = getattr(self, "web_gen", 0) + 1
         self.web_on, self.web_dirty, self.web_busy, self.web_queue = False, False, False, []
         self.web_poll.stop()
         self.fit_ribbon_to_view()
