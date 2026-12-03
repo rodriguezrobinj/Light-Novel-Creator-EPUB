@@ -81,11 +81,14 @@ class TextEditor(
         # ventana de Windows entera (0,19 s de los ~1,5 que tardaba en abrirse)
         win.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        # Esc y la X de la ventana preguntan antes de descartar cambios; con brocha o lectura activa, Esc solo sale de ellas
+        # Esc desarma primero la brocha; la X de la ventana (win.closing) siempre cierra el editor
         # En modo concentración, Esc vuelve a la vista normal antes que nada
-        win.on_reject = lambda: (self.disarm_painter() if self.painter_mode is not None else self.stop_reading()
-                                 if self.reading is not None else self.toggle_focus()
-                                 if self.focused else self.cancel())
+        win.on_reject = lambda: (
+            self.disarm_painter() if self.painter_mode is not None and not win.closing
+            else self.stop_reading() if self.reading is not None
+            else self.toggle_focus() if self.focused
+            else self.cancel()
+        )
         self.focused, self.before_focus = False, []
         QShortcut(QKeySequence("F11"), win, self.toggle_focus)  # también con el foco fuera de la hoja
         QShortcut(QKeySequence("Ctrl+Shift+P"), win, self.open_palette)
@@ -595,6 +598,8 @@ class TextEditor(
         if self.closed or new is None or not shiboken6.isValid(self.web) or not shiboken6.isValid(self.sheet):
             return
         if new is self.web or self.web.isAncestorOf(new):
+            if self.painter_mode is not None:
+                self.disarm_painter()
             self.activate_web()
         elif self.web_on and any(new is w or w.isAncestorOf(new) for w in (self.sheet, self.code)):
             if self.leaving is not None:  # ya se está volcando al salir: no lanzar un segundo flush_web

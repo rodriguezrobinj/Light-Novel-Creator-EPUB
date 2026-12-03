@@ -68,6 +68,7 @@ from .formats import (
 from .objects import PictureMixin, _insert_object
 from .sheet_editing import EditingMixin
 from .sheet_formatting import FormattingMixin
+from .sheet_painter import PainterMixin
 
 
 REPAINT_BATCH = 40  # párrafos subrayados por tanda (Look._repaint)
@@ -256,7 +257,7 @@ class Look(QSyntaxHighlighter):
             block.userData().deleted = self.deleted.get(block.blockNumber()) if self.changes else None
 
 
-class Sheet(DocumentMixin, PictureMixin, FormattingMixin, EditingMixin, QTextEdit):
+class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingMixin, QTextEdit):
     """La hoja: un QTextEdit con atajos de Word en español, pegar solo texto de fuera y objetos únicos."""
     command = Signal(str)  # atajos que resuelve la ventana: "link" (Ctrl+Alt+K), "find" (Ctrl+F), "replace" (Ctrl+H)
     released = Signal()    # al soltar el botón izquierdo del ratón en la hoja (brocha de copiar formato)
