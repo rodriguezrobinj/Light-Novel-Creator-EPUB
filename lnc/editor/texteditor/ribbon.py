@@ -462,6 +462,7 @@ class RibbonMixin:
             self.sheet.look.set_tags(self.sheet.tags)
         self.sheet.viewport().update()
         self.code.set_colors(theme.code_colors(dark))
+        self.recolor_css_panel(dark)
         if self.show_changes_action.isChecked():  # lo puesto y lo quitado, con los colores del tema
             self.set_show_changes(True)
         for n in range(self.files.topLevelItemCount()):
@@ -676,8 +677,8 @@ class RibbonMixin:
             self.tabs_row.insertWidget(2, self.chapter_btn)
             self.tabs_row.insertWidget(3, self.review_btn)
         if self.focused:
-            self.before_focus = [w for w in (self.ribbon_bar, self.side, self.nav_box, self.files, self.view_tabs,
-                                             self.find_frame,
+            self.before_focus = [w for w in (self.ribbon_bar, self.side, self.nav_box, self.files, self.css_panel,
+                                             self.view_tabs, self.find_frame,
                                              self.link_frame, self.split_frame, self.issue_frame, self.resume_frame)
                                  if not w.isHidden()]
             for widget in self.before_focus:

@@ -170,7 +170,7 @@ class SidePanelMixin:
             wanted = {faithful._resolve(here, m[1]) for m in re.finditer(r'href="([^"#:]+)#', text)} - {here}
             notes = [b for b in book.blocks if here and b.src and b.src[0] in wanted]
             part = convert.Book(book.title, "", book.cover, draft.blocks[start:stop] + notes, [], origin=book.origin,
-                                vertical=book.vertical)
+                                vertical=book.vertical, css_overrides=dict(book.css_overrides or {}))
             first = part.blocks[0] if part.blocks else None
             chapters = [(0, self.app.tree.set(str(start), "title") if self.app.tree.exists(str(start))
                          else convert._plain(first))] if first is not None and first.kind == "heading" else []

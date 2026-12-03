@@ -1140,7 +1140,7 @@ def test_css_editor_highlight_validation_format_and_epub_override():
     try:
         ed.toggle_files()
         ed.show_file("OEBPS/Styles/style.css")
-        viewer = ed.file_view
+        viewer = ed.css_panel
         assert isinstance(viewer.parts["code"], editor.CssEdit)
         assert "CSS válido" in viewer.parts["status"].text()
         viewer.parts["code"].setPlainText(viewer.parts["code"].toPlainText() + "\n.mi-clase-nueva { color: red; }\n")
@@ -1185,7 +1185,7 @@ def test_css_editor_keeps_own_css_of_a_pdf_book_in_a_new_editor():
             try:
                 ed.toggle_files()
                 ed.show_file("OEBPS/style.css")
-                parts = ed.file_view.parts
+                parts = ed.css_panel.parts
                 if edit is True:
                     parts["code"].setPlainText(parts["code"].toPlainText() + "\n.mia { color: red; }\n")
                 elif edit == "reset":
@@ -1215,13 +1215,13 @@ def test_css_editor_own_css_of_a_pdf_book_goes_after_the_app_css():
     try:
         ed.toggle_files()
         ed.show_file("OEBPS/style.css")
-        parts = ed.file_view.parts
+        parts = ed.css_panel.parts
         start = parts["code"].toPlainText(), parts["reference"].isReadOnly(), parts["reference"].toPlainText()
         parts["code"].setPlainText("p { text-indent: 3em; }\n")
         parts["save"].click()
         root.update()
         ed.show_file("OEBPS/style.css")  # de nuevo: lo propio, sin repetir el de la app
-        again = ed.file_view.parts["code"].toPlainText(), ed.file_view.parts["reference"].toPlainText()
+        again = ed.css_panel.parts["code"].toPlainText(), ed.css_panel.parts["reference"].toPlainText()
     finally:
         ed.win.done(0)
     sheets = {}
