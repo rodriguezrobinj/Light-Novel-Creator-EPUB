@@ -212,10 +212,20 @@ class CommandsMixin:
             "set_family": lambda family: call("css", "fontName", family or "inherit"),
             "grow_font": lambda step: call("size", "1.2" if step > 0 else "0.83"),
         }
-        # Lo demás en la hoja de Qt: versalitas, recuadro, lista, unir, separador, mayúsculas, y estilo, alineación y
-        # sangría del párrafo (en Chromium cambian su atributo a mano, fuera de su deshacer: Ctrl+Z no los quitaba)
+        # Alineación nativa en Chromium (entra en su deshacer); en listas (<li>) sigue por on_sheet porque Qt saca de la lista
+        if self.web_state.get("tag") != "li":
+            actions.update({
+                "toggle_center": lambda: self.web_align("center", True),
+                "toggle_right": lambda: self.web_align("right", True),
+                "set_align": lambda how: self.web_align(how or "left", False),
+                "toggle_justify": lambda: self.web_align("justify", True),
+            })
+        # Lo demás en la hoja de Qt: versalitas, recuadro, lista, unir, separador, mayúsculas, estilo y sangría
         if name not in actions:
             self.on_sheet(lambda: getattr(self.sheet, name)(*args))
+            return None
+        if self.web_busy:  # un on_sheet previo está recargando la web: se encola para aplicarla con su selección
+            self.web_queue.append((name, args))
             return None
         actions[name](*args)
         self.web.setFocus()

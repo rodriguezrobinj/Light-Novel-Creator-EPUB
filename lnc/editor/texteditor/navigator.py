@@ -562,8 +562,12 @@ class NavigatorMixin:
 
     def show_file(self, path):
         """Un archivo del EPUB de solo lectura: el código con colores, la imagen con sus medidas o una muestra de la
-        letra. Una ilustración del libro, además, se cambia, se describe o se exporta desde aquí. Una sola ventana:
-        el mismo archivo trae al frente la abierta, otro la sustituye (varios dobles clics abrían varias)."""
+        letra. Los .css se editan en el panel acoplado (open_css_panel); una ilustración del libro, además, se cambia,
+        se describe o se exporta desde aquí. Una sola ventana: el mismo archivo trae al frente la abierta, otro la
+        sustituye (varios dobles clics abrían varias)."""
+        if path.lower().endswith(".css"):
+            self.open_css_panel(path)
+            return
         old = self.file_view
         if old is not None and shiboken6.isValid(old) and old.isVisible():
             if old.property("path") == path:
@@ -616,109 +620,6 @@ class NavigatorMixin:
             column.addWidget(sample, 1)
             column.addWidget(_label(f"{families[0] if families else 'Letra que no se puede mostrar'} · {size}",
                                     "muted"))
-        elif low.endswith(".css"):
-            overrides, whole = self.app.book.css_overrides, data.decode("utf-8", "replace")
-            # Un PDF: la app rehace su hoja con Estilo, Letra y Perfil; lo propio va detrás (write_epub) y gana
-            # sobre ella sin congelarla. Un EPUB de entrada: su hoja es suya, se sustituye entera
-            layered = not self.app.book.origin
-            code = editor.CssEdit(theme.code_colors(self.app.dark))
-            reference = None
-            if layered:
-                original_css, current_css = "", overrides.get(path, "")  # «Restablecer»: sin CSS propio
-                reference = editor.CssEdit(theme.code_colors(self.app.dark))
-                reference.setPlainText(whole[:len(whole) - len(current_css)] if current_css
-                                       and whole.endswith(current_css) else whole)
-                reference.setReadOnly(True)
-                halves = QSplitter(Qt.Orientation.Vertical)
-                for caption, widget in (("CSS de la app: cambia con Estilo, Letra y Perfil (solo lectura)", reference),
-                                        ("Tu CSS: va detrás del de la app y gana sobre él", code)):
-                    half = QWidget()
-                    half_column = QVBoxLayout(half)
-                    half_column.setContentsMargins(0, 0, 0, 0)
-                    half_column.addWidget(_label(caption, "muted"))
-                    half_column.addWidget(widget, 1)
-                    halves.addWidget(half)
-                column.addWidget(halves, 1)
-            else:
-                original_css = whole
-                current_css = overrides.get(path, original_css)
-                column.addWidget(code, 1)
-            code.setPlainText(current_css)
-            css_errors = []
-            status_btn = _button(f"{theme.ICONS['ok']} CSS válido",
-                                 lambda: css_errors and code.goto_line(css_errors[0][0]), "ok")
-            status_btn.setFlat(True)
-
-            def check_css():
-                css_errors[:] = editor.validate_css(code.toPlainText())
-                code.set_errors(css_errors)
-                if css_errors:
-                    n = len(css_errors)
-                    first = css_errors[0][1]
-                    label = first if n == 1 else f"{convert.counted(n, 'aviso')} — {first}"
-                    status_btn.setText(f"{theme.ICONS['warn']} {label}")
-                    status_btn.setObjectName("warn")
-                else:
-                    status_btn.setText(f"{theme.ICONS['ok']} CSS válido")
-                    status_btn.setObjectName("ok")
-                status_btn.style().unpolish(status_btn)
-                status_btn.style().polish(status_btn)
-
-            def do_format():
-                formatted = editor.format_css(code.toPlainText())
-                if formatted != code.toPlainText():
-                    cursor = code.textCursor()
-                    cursor.select(QTextCursor.SelectionType.Document)
-                    cursor.insertText(formatted)
-                check_css()
-
-            def do_reset():
-                if code.toPlainText() != original_css:
-                    cursor = code.textCursor()
-                    cursor.select(QTextCursor.SelectionType.Document)
-                    cursor.insertText(original_css)
-                check_css()
-
-            def do_save():
-                text = code.toPlainText()
-                errs = editor.validate_css(text)
-                if errs:
-                    msg = "\n".join(m for _, m in errs[:5])
-                    if not messagebox.askyesno("CSS con avisos", f"Se encontraron avisos en {path}:\n\n{msg}\n\n"
-                                               "¿Guardar este CSS de todos modos?", parent=win):
-                        code.goto_line(errs[0][0])
-                        return
-                if text == original_css:
-                    overrides.pop(path, None)
-                else:
-                    overrides[path] = text
-                self.files_written = False
-                self.code.classes = self.book_classes()
-                self.app.save_review()
-                if self.web_shown():
-                    self.draw_web()
-                self.app.update_preview()
-                win.close()
-
-            val_timer = QTimer(win)
-            val_timer.setSingleShot(True)
-            val_timer.timeout.connect(check_css)
-            code.textChanged.connect(lambda: val_timer.start(180))
-            fmt_btn = _button("Formatear", do_format)
-            reset_btn = _button("Restablecer", do_reset)
-            reset_btn.setToolTip("Vacía tu CSS: queda solo el de la app" if layered else "Vuelve al CSS original del libro")
-            save_btn = _button("Guardar", do_save, "primary")
-            cancel_btn = _button("Cancelar", win.close)
-            column.addLayout(_row(status_btn, 1, fmt_btn, reset_btn))
-            column.addWidget(_label(f"{path} · {size}", "muted"))
-            column.addLayout(_row(1, save_btn, cancel_btn))
-            check_css()
-            win.resize(900, 650)
-            win.parts = {"code": code, "status": status_btn, "format": fmt_btn, "reset": reset_btn,
-                         "save": save_btn, "cancel": cancel_btn, "check": check_css, "reference": reference}
-            win.show()
-            self.file_view = win
-            return
         else:
             text = data.decode("utf-8", "replace")
             code = editor.CodeEdit(theme.code_colors(self.app.dark))

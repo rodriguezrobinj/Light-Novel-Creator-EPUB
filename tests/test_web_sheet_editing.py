@@ -811,8 +811,12 @@ def test_websheet_empty_paragraph_mapping_picture_reload_and_visual_sync():
                        "e=>e.textContent.startsWith('Tercero'));var r=document.createRange();r.selectNodeContents(p);"
                        "var g=getSelection();g.removeAllRanges();g.addRange(r);return 1})()")
             ed.do("toggle_center")
+            centered_tercero = wait_for(
+                lambda: any(x.startswith("<center>") and "Tercero" in x for x in editor_dump(ed).split("\n\n")), 10)
+            ed.do("toggle_small_caps")  # on_sheet sobre el mismo párrafo: el vacío inicial no lo desplaza
             assert wait_for(lambda: not ed.web_busy and ed.web.loaded, 10)
-            centered_tercero = any(x.startswith("<center>") and "Tercero" in x for x in editor_dump(ed).split("\n\n"))
+            centered_tercero = centered_tercero and any(
+                x.startswith("<center>") and "<sc>" in x and "Tercero" in x for x in editor_dump(ed).split("\n\n"))
 
             # 2) Clic derecho sobre <figure class="lnc-obj"> devuelve su token
             fig_xy = json.loads(js(ed.web, "(function(){var f=document.querySelector('#lnc-sheet figure.lnc-obj');"
@@ -904,7 +908,7 @@ def test_websheet_command_keeps_index_after_break_with_id():
             assert wait_for(lambda: ed.web_on and ed.web.loaded)
             assert js(ed.web, "lnc.select(2, 0, 10)")
             ed.do("toggle_center")
-            assert wait_for(lambda: ed.web.loaded and not ed.web_busy)
+            assert wait_for(lambda: "<center>Siguiente." in editor_dump(ed), 10)
             title, anchor, paragraph = editor_dump(ed).split("\n\n")
             assert title == "# Capítulo" and anchor in ('<br id="marca"/>', '<br id="marca" />'), (title, anchor)
             assert paragraph == "<center>Siguiente.", paragraph
@@ -954,3 +958,132 @@ def test_websheet_draft_ignores_late_dump_after_chapter_change():
             ed.win.done(0)
         finally:
             window.close()
+
+
+def test_websheet_native_alignment_undo_and_dump_match_qt():
+    """Alineación nativa en la hoja web (toggle_center, toggle_right, set_align, toggle_justify): usa execCommand sin
+    pasar por on_sheet ni web_to_sheet, se deshace con Ctrl+Z en Chromium y el volcado produce exactamente la misma
+    línea que la hoja Qt, sin style="text-align:…" sueltos en párrafos normales."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from lnc.editor import websheet
+
+    # Normalización directa de lines_of (sin style sueltos en párrafos simples o en marco)
+    dumped_align = json.dumps([
+        {"tag": "p", "attrs": {"style": "text-align: center;"}, "html": "Centrado", "token": ""},
+        {"tag": "p", "attrs": {"style": "text-align: right;"}, "html": "Derecha", "token": ""},
+        {"tag": "p", "attrs": {"class": "center", "style": "text-align: left;"}, "html": "Vuelve", "token": ""},
+        {"tag": "p", "attrs": {"class": "marco", "style": "text-align: center;"}, "html": "Caja", "token": ""},
+        {"tag": "p", "attrs": {"style": "text-align: justify;"}, "html": "Justo", "token": ""},
+    ])
+    assert websheet.lines_of(dumped_align) == (
+        "<center>Centrado\n\n<derecha>Derecha\n\nVuelve\n\n<marco centro>Caja\n\n"
+        '<p style="text-align: justify">Justo'
+    ), websheet.lines_of(dumped_align)
+
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil alineacion nativa.epub")
+        root, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k = next(c for c in window.book.candidates if window.book.blocks[c].title.startswith("Capítulo 1"))
+
+            # Referencia exacta de la hoja Qt sobre «Segundo párrafo»
+            qt_ed = window.edit_text()
+            qt_ed.open_section(*window.section_bounds(k))
+
+            def qt_line_after(action, *args):
+                c = qt_ed.sheet.document().find("Segundo párrafo")
+                qt_ed.sheet.setTextCursor(c)
+                getattr(qt_ed.sheet, action)(*args)
+                line = next(x for x in editor_dump(qt_ed).split("\n\n") if "Segundo párrafo" in x)
+                qt_ed.sheet.undo()
+                return line
+
+            qt_center = qt_line_after("toggle_center")
+            qt_right = qt_line_after("toggle_right")
+            qt_justify = qt_line_after("toggle_justify")
+            qt_ed.win.done(0)
+
+            ed = web_editor(window, k)
+            on_sheet_calls, web_to_sheet_calls = [], []
+            orig_on_sheet, orig_web_to_sheet = ed.on_sheet, ed.web_to_sheet
+            ed.on_sheet = lambda fn: (on_sheet_calls.append(fn), orig_on_sheet(fn))
+            ed.web_to_sheet = lambda then: (web_to_sheet_calls.append(then), orig_web_to_sheet(then))
+            try:
+                def pick(prefix):
+                    assert js(ed.web, "(function(t){var s=document.getElementById('lnc-sheet');"
+                                      "var p=Array.prototype.find.call(s.children,function(b){return b.textContent.startsWith(t)});"
+                                      "if(!p)return false;var r=document.createRange();r.setStart(p.firstChild,0);r.collapse(true);"
+                                      "var g=getSelection();g.removeAllRanges();g.addRange(r);s.focus();return true;})(%s)" % json.dumps(prefix))
+
+                def line_of(prefix):
+                    return next(x for x in editor_dump(ed).split("\n\n") if prefix in x)
+
+                # 1) toggle_center nativo + Ctrl+Z en la web
+                pick("Segundo párrafo")
+                ed.do("toggle_center")
+                assert wait_for(lambda: line_of("Segundo párrafo") == qt_center, 5), (line_of("Segundo párrafo"), qt_center)
+                ed.web.setFocus()
+                QTest.keyClick(ed.web.focusProxy() or ed.web, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                assert wait_for(lambda: line_of("Segundo párrafo") == "Segundo párrafo & más.", 5), line_of("Segundo párrafo")
+
+                # 2) toggle_right nativo + set_align(None) sin style suelto
+                pick("Segundo párrafo")
+                ed.do("toggle_right")
+                assert wait_for(lambda: line_of("Segundo párrafo") == qt_right, 5), (line_of("Segundo párrafo"), qt_right)
+                ed.do("set_align", None)
+                assert wait_for(lambda: line_of("Segundo párrafo") == "Segundo párrafo & más.", 5), line_of("Segundo párrafo")
+
+                # 3) toggle_justify nativo + Ctrl+Z
+                pick("Segundo párrafo")
+                ed.do("toggle_justify")
+                assert wait_for(lambda: line_of("Segundo párrafo") == qt_justify, 5), (line_of("Segundo párrafo"), qt_justify)
+                ed.web.setFocus()
+                QTest.keyClick(ed.web.focusProxy() or ed.web, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                assert wait_for(lambda: line_of("Segundo párrafo") == "Segundo párrafo & más.", 5), line_of("Segundo párrafo")
+
+                assert on_sheet_calls == [] and web_to_sheet_calls == [], (on_sheet_calls, web_to_sheet_calls)
+            finally:
+                ed.on_sheet, ed.web_to_sheet = orig_on_sheet, orig_web_to_sheet
+                ed.win.done(0)
+        finally:
+            window.close()
+
+
+def test_css_panel_live_preview_updates_websheet_and_cancel_restores():
+    """Panel acoplado de CSS con Chromium: un cambio válido se refleja en vivo en la Hoja web tras el temporizador
+    y Cancelar devuelve el estilo original."""
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil css vivo.epub")
+        root, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k = next(c for c in window.book.candidates if window.book.blocks[c].title.startswith("Capítulo 1"))
+            ed = web_editor(window, k)
+            ed.toggle_files()
+            ed.show_file("OEBPS/Styles/style.css")
+            parts = ed.css_panel.parts
+            orig_color = js(ed.web, "getComputedStyle(document.querySelector('#lnc-sheet p')).color")
+            parts["code"].setPlainText(parts["code"].toPlainText() + "\np { color: rgb(220, 20, 60); }\n")
+            loads_before = ed.web.loads
+            assert parts["preview"]()
+            assert wait_for(lambda: ed.web.loads > loads_before and ed.web.loaded, 10)
+            live_color = js(ed.web, "getComputedStyle(document.querySelector('#lnc-sheet p')).color")
+            # Comprueba también que la pestaña «EPUB» recibe el CSS provisional y se actualiza en vivo
+            ed.side_tabs.setCurrentIndex(1)
+            assert wait_for(lambda: ed.side_web.loads >= 1, 10)
+            epub_live_color = js(ed.side_web, "getComputedStyle(document.querySelector('p')).color")
+            ed.side_tabs.setCurrentIndex(2)
+            assert wait_for(lambda: ed.web.loaded, 10)
+            loads_before = ed.web.loads
+            parts["cancel"].click()
+            assert wait_for(lambda: ed.web.loads > loads_before and ed.web.loaded, 10)
+            restored_color = js(ed.web, "getComputedStyle(document.querySelector('#lnc-sheet p')).color")
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert live_color == "rgb(220, 20, 60)" and epub_live_color == "rgb(220, 20, 60)", (orig_color, live_color, epub_live_color)
+    assert restored_color == orig_color, (orig_color, restored_color)

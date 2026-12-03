@@ -27,6 +27,7 @@ MODULES = [
     "test_editor_glossary",
     "test_editor_format_painter",
     "test_editor_code",
+    "test_editor_css_panel",
     "test_editor_history",
     "test_editor_spelling_and_marks",
     "test_qt_controls_and_theme",
