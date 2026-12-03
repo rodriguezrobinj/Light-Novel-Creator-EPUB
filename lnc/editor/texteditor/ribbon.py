@@ -222,8 +222,30 @@ class RibbonMixin:
         undo_col.addStretch(1)
         self.find_btn = tool("Buscar", "Buscar y reemplazar en todos los capítulos (Ctrl+F, Ctrl+H)",
                              lambda: self.show_find_bar(False), icon="search")
-        # Un único grupo «Edición» reúne Deshacer/Rehacer y Buscar sin repetir el nombre del botón Deshacer
-        self.edit_group = group("Edición", [undo_col, self.find_btn])
+        self.format_painter_btn = tool(
+            "Copiar\nformato",
+            "Copiar formato del cursor y aplicarlo a otro texto; doble clic lo deja fijo hasta Esc "
+            "(Ctrl+Mayús+C, Ctrl+Mayús+V)",
+            self.click_format_painter, True, icon="style")
+        self._painter_dbl = False
+
+        def painter_event(event):
+            kind = event.type()
+            if kind == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+                self._painter_dbl = True
+                self.drop_ribbon()
+                self.double_click_format_painter()
+                self.focus_page()
+                self.update_tools()
+                return True
+            if kind == QEvent.Type.MouseButtonRelease and self._painter_dbl:
+                self._painter_dbl = False
+                return True
+            return False
+
+        qtk.watch(self.format_painter_btn, painter_event)
+        # Un único grupo «Edición» reúne Deshacer/Rehacer, Buscar y Copiar formato
+        self.edit_group = group("Edición", [undo_col, self.find_btn, self.format_painter_btn])
         self.bold_btn = tool("N", "Negrita (Ctrl+N)", lambda: self.do("toggle_bold"), True, bold_font)
         self.italic_btn = tool("K", "Cursiva (Ctrl+K)", lambda: self.do("toggle_italic"), True, italic_font)
         self.case_btn = tool("Aa Mayúsculas", "Mayúsculas y minúsculas (Mayús+F3)", lambda: self.do("change_case"), short="Aa",
@@ -328,8 +350,13 @@ class RibbonMixin:
             ("Separador de escena", lambda: self.do("insert_break")), None,
             ("Separadores del libro como icono", self.icon_separators),
             ("Icono propio desde una imagen…", self.own_icon_separator)], icon="scene")
+        self.snippets_btn, self.snippets_menu = menu_tool(
+            "Fragmentos", "Insertar fragmentos guardados de la serie o guardar la selección actual como fragmento",
+            [], icon="files")
+        self.snippets_menu.aboutToShow.connect(self.fill_snippets_menu)
+        self.fill_snippets_menu()
         # «Enlace» con el texto: en «Estructura» (con los capítulos) no se buscaba ahí
-        group("Texto y símbolos", [self.symbols_btn, self.break_btn,
+        group("Texto y símbolos", [self.symbols_btn, self.break_btn, self.snippets_btn,
                                    tool("Nota…", "Nota al pie: se escribe en un cuadro; en el EPUB sale al tocar su llamada. Con "
                                         "el cursor en una nota, la edita", self.note_dialog, icon="note"),
                                    tool("Enlace", "Enlace en el texto elegido: a una página web o a otro capítulo del libro "
@@ -668,6 +695,8 @@ class RibbonMixin:
         """La cinta, solo con lo que vale: con el código a la vista, Vista y Deshacer (el deshacer del código: con la
         pestaña entera apagada se quedaba gris aunque hubiera qué deshacer); si se escribe en la hoja web, toda."""
         on = not self.code.isVisible() or self.web_on
+        if not on and self.painter_mode is not None:
+            self.disarm_painter()
         keep = (self.undo_btn, self.redo_btn, self.edit_group)
         for n in range(self.ribbon_pages.count() - 1):
             page = self.ribbon_pages.widget(n)

@@ -77,14 +77,16 @@ class TextEditor(
         # ventana de Windows entera (0,19 s de los ~1,5 que tardaba en abrirse)
         win.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        # Esc y la X de la ventana preguntan antes de descartar cambios; leyendo en voz alta, Esc solo calla la voz
+        # Esc y la X de la ventana preguntan antes de descartar cambios; con brocha o lectura activa, Esc solo sale de ellas
         # En modo concentración, Esc vuelve a la vista normal antes que nada
-        win.on_reject = lambda: (self.stop_reading() if self.reading is not None else self.toggle_focus()
+        win.on_reject = lambda: (self.disarm_painter() if self.painter_mode is not None else self.stop_reading()
+                                 if self.reading is not None else self.toggle_focus()
                                  if self.focused else self.cancel())
         self.focused, self.before_focus = False, []
         QShortcut(QKeySequence("F11"), win, self.toggle_focus)  # también con el foco fuera de la hoja
         QShortcut(QKeySequence("Ctrl+Shift+P"), win, self.open_palette)
         self.reading, self.speaker = None, None  # párrafo que se lee en voz alta (QTextBlock) y la voz (Speaker)
+        self.painter_format, self.painter_mode = None, None  # formato copiado y modo de brocha ('once' | 'locked')
         self.colors = theme.colors(app.dark)
         editor.objects.IMAGES = _images()
         editor.formats.LINK_COLOR = self.colors["acc"]  # el azul fijo apenas se leía sobre la hoja oscura (3:1)
@@ -202,7 +204,9 @@ class TextEditor(
                                 ("Ctrl+Shift+=", lambda: self.do("toggle_sup")),
                                 ("Ctrl+=", lambda: self.do("toggle_sub")),
                                 ("Ctrl+Shift+>", lambda: self.do("grow_font", 1)),
-                                ("Ctrl+Shift+<", lambda: self.do("grow_font", -1))):
+                                ("Ctrl+Shift+<", lambda: self.do("grow_font", -1)),
+                                ("Ctrl+Shift+C", lambda: self.copy_format_action()),
+                                ("Ctrl+Shift+V", lambda: self.paste_format_action())):
                 QShortcut(QKeySequence(key), self.web, action, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         desk_row.addStretch(1)
         desk_row.addWidget(self.focus_next, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -436,6 +440,7 @@ class TextEditor(
         sheet.textChanged.connect(lambda: self.web_shown() and not self.web_on and self.later("epublive", 30, self.patch_epub))
         sheet.textChanged.connect(lambda: self.web_shown() and self.later("web", 1200, self.draw_web))
         sheet.command.connect(self.on_command)
+        sheet.released.connect(self.on_sheet_release)
         sheet.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         sheet.customContextMenuRequested.connect(self.context_menu)
         # el diccionario es de español; en Opciones → Editor se puede no subrayar
@@ -485,6 +490,7 @@ class TextEditor(
     def on_command(self, name):
         """Atajos de la hoja que abren una barra: Ctrl+Alt+K enlace, Ctrl+F buscar, Ctrl+H reemplazar."""
         actions = {"undo": lambda: self.do("undo"), "redo": lambda: self.do("redo"),
+                   "copy_format": self.copy_format_action, "paste_format": self.paste_format_action,
                    "link": self.show_link_bar, "reviewed": self.toggle_reviewed, "next_change": self.next_change,
                    "next_issue": self.next_issue, "nav": self.toggle_nav, "focus": self.toggle_focus,
                    # Ctrl+Mayús+F12 con un hueco a la vista: guarda pantalla, memoria y maquetación para hallar la causa
@@ -498,6 +504,7 @@ class TextEditor(
     def hide_bars(self):
         for bar in (self.find_frame, self.link_frame, self.split_frame, self.issue_frame, self.resume_frame):
             bar.hide()
+        self.issue_kinds = None  # sin la barra del aviso, F8 vuelve a todos (show_issue lo repone)
 
     @staticmethod
     def compile_search(term, whole, case, regex):

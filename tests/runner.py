@@ -24,6 +24,7 @@ MODULES = [
     "test_editor_sheet",
     "test_editor_navigation",
     "test_editor_glossary",
+    "test_editor_format_painter",
     "test_editor_code",
     "test_editor_history",
     "test_editor_spelling_and_marks",

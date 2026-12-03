@@ -192,6 +192,7 @@ class App(
         self.words = []                        # diccionario de la serie: palabras que la ortografía da por buenas
         self.glossary = []                     # glosario de la serie: los nombres como deben ir
         self.tr_glossary = []                  # glosario de traducción de la serie: [[original, traducción]]
+        self.snippets = []                     # fragmentos reutilizables de la serie: [{"name": str, "lines": [str]}]
         self.tr_notes = ""                     # personajes y estilo para la IA que traduce, de la serie
         self.comments = []                     # comentarios del revisor: {"text", "page", "note"}; no van al EPUB
         self.editor_at = None                  # bloque del cursor al cerrar el editor: «Lo dejaste en…»
