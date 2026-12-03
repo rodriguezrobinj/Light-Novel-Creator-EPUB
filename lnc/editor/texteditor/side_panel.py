@@ -1,5 +1,6 @@
 """Vistas laterales del PDF y del EPUB."""
 
+import contextlib
 import copy
 import html
 import io
@@ -166,8 +167,18 @@ class SidePanelMixin:
             self.page_label.setText("Sin vista del EPUB")
             return
         width, height = DEVICES[self.app.device_var.get()]
+        with contextlib.suppress(KeyError, zipfile.BadZipFile):
+            self.note_scripts((override or {}).get(path) or zipfile.ZipFile(io.BytesIO(data)).read(path))
         self.side_web.show_file(data, path, (round(width * 16 / 11), round(height * 16 / 11)), self.side_dark,
                                 override=override)
+
+    def note_scripts(self, page):
+        """La vista no ejecuta el JavaScript del libro (seguridad): si el capítulo lo trae, se dice una vez, para que
+        nadie crea que el EPUB lo perdió (lo conserva)."""
+        told = self.__dict__.setdefault("scripts_told", set())
+        if page and re.search(rb"<script\b", page, re.I) and self.current not in told:
+            told.add(self.current)
+            self.tell("Este capítulo trae JavaScript: la vista previa no lo ejecuta, por seguridad; el EPUB lo conserva")
 
     def mark_epub(self):
         """Pestaña EPUB: el párrafo del cursor recuadrado como en el panel del original, y a la vista. Se busca por sus
