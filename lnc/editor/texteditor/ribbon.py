@@ -320,6 +320,7 @@ class RibbonMixin:
             ("— Raya\tCtrl+Alt+-", lambda: self.do("insert_symbol", "—")),
             ("… Puntos suspensivos\tCtrl+Alt+.", lambda: self.do("insert_symbol", "…")),
             ("« » Comillas\tCtrl+Alt+Q", lambda: self.do("wrap", "«", "»")),
+            ("— — Inciso de diálogo\tCtrl+Alt+D", lambda: self.do("wrap", "—", "—")),
             ("¿ ? Pregunta", lambda: self.do("wrap", "¿", "?")), ("¡ ! Exclamación", lambda: self.do("wrap", "¡", "!")), None,
             ("Corregir tipografía del capítulo", lambda: self.on_sheet(self.fix_typography))], icon="symbols")
         self.break_btn, _ = menu_tool("Separador", "Separador de escena tras el párrafo, o los del libro hechos "
@@ -357,7 +358,8 @@ class RibbonMixin:
             ("Volver al original", lambda: self.on_sheet(self.restore_current))],
             icon="changes")
         self.issues_btn, self.issues_menu = menu_tool("Avisos", "Avisos del informe de calidad en este capítulo", [
-            ("Aviso siguiente\tF8", self.next_issue)], icon="warn")
+            ("Aviso siguiente\tF8", self.next_any_issue),
+            ("Diálogos sospechosos (F8 para el siguiente)", self.next_dialog)], icon="warn")
         for menu in (self.changes_menu, self.issues_menu):  # primera línea: el recuento, que no se pulsa
             info = QAction("", menu)
             info.setEnabled(False)

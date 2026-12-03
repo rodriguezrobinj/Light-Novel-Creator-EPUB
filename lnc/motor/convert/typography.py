@@ -472,6 +472,76 @@ def _close(m):
     return m[1] + m[2] + m[3] + ("?" if m[1] == "¿" else "!")
 
 
+DIALOG_LEAD = re.compile(r"(?:\s|<[^>]+>)*[—―─–]")  # la raya que abre el párrafo de diálogo
+# Verbos de habla frecuentes, en pretérito, presente e imperfecto: solo estos se ponen en minúscula tras la raya
+SPEECH_VERBS = set(
+    "dijo dice decía preguntó pregunta preguntaba respondió responde respondía contestó contesta contestaba "
+    "gritó grita gritaba murmuró murmura murmuraba susurró susurra susurraba exclamó exclama exclamaba replicó "
+    "replica replicaba añadió añade añadía continuó continúa continuaba explicó explica explicaba pensó piensa "
+    "pensaba insistió insiste insistía comentó comenta comentaba masculló masculla mascullaba suspiró suspira "
+    "suspiraba rio rió ríe reía rieron reían".split())
+
+
+def _first_dash(line):
+    """La posición de la primera raya de la línea fuera de las etiquetas, o None."""
+    for m in re.finditer(r"<[^>]+>|[—―─–]", line):
+        if not m[0].startswith("<"):
+            return m.start()
+    return None
+
+
+def _dialog_quotes(line):
+    """Comillas inglesas en una cita dentro de un diálogo: “…” o "…" pasan a «…». Solo si el párrafo abre
+    con raya y la pareja se cierra en el mismo párrafo; una comilla suelta puede ser un apóstrofo («Oni"s»)."""
+    if not DIALOG_LEAD.match(line):
+        return line
+    parts = re.split(r"(<[^>]+>)", line)  # las comillas de una etiqueta no son del texto
+    spots, depth = [], 0
+    for k in range(0, len(parts), 2):
+        for i, c in enumerate(parts[k]):
+            if c == "«":
+                depth += 1
+            elif c == "»":
+                depth = max(0, depth - 1)
+            elif c in '"“”':
+                spots.append((k, i, depth))
+    if len(spots) < 2 or len(spots) % 2:
+        return line  # sin pareja completa no se sabe dónde cierra
+    edits = {}
+    for (ko, io, nested), (kc, ic, _) in zip(spots[0::2], spots[1::2]):
+        if nested:
+            continue  # dentro de «…» la cita va con “…” (RAE): no se anida otra angular
+        edits[(ko, io)] = "«"
+        edits[(kc, ic)] = "»"
+        # La comilla suele venir pegada a los dos puntos o a la palabra: se separa como una cita
+        before = parts[ko][io - 1] if io else ""
+        if before and not before.isspace() and before not in "([¿¡«“‘—–―─":
+            edits[(ko, io)] = " «"
+    return "".join(part if k % 2 else "".join(edits.get((k, i), c) for i, c in enumerate(part))
+                   for k, part in enumerate(parts))
+
+
+def _dialog_case(line):
+    """Mayúscula o minúscula tras el inciso: «—Vamos —Dijo Ana.» -> «—Vamos —dijo Ana.» (solo con verbos de
+    habla y sin tocar nombres) y, tras el cierre «—. », la narración sigue en mayúscula. La primera raya
+    abre el diálogo, no un inciso; un punto antes del inciso tampoco se toca."""
+    first = _first_dash(line)
+
+    def lower(m):
+        before = m.string[:m.start()].rstrip()
+        word = m[1]
+        # La primera raya abre el diálogo; si el diálogo acabó en punto, el inciso del narrador no se toca
+        if m.start() == first or before.endswith(".") and not before.endswith("..."):
+            return m[0]
+        return m[0][:-len(word)] + word.lower() if word.lower() in SPEECH_VERBS else m[0]
+
+    def upper(m):
+        return m[0] if m.start() == first else m[0][:-1] + m[1].upper()
+
+    fixed = re.sub(r"(?<!\S)[—―─–]\s*([A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)\b", lower, line)
+    return re.sub(r"[—―─–]\.\s+([a-záéíóúñü])", upper, fixed)  # «—. vámonos»: empieza otra frase
+
+
 TYPOS = (  # (tipo, título, arreglo de la línea, por qué, solución): erratas típicas de las traducciones fan
     ("opening", "Falta el signo de apertura", _opening_marks,
      "En español las preguntas y exclamaciones llevan signo de apertura (¿ ¡) además del de cierre.", "Corregirlo."),
@@ -569,6 +639,12 @@ TYPOS = (  # (tipo, título, arreglo de la línea, por qué, solución): erratas
         (r"([!?…])[—―─–]\s*(?=[A-ZÁÉÍÓÚÑ¿¡])", r"\1 —", DASHES)),
      "En un diálogo, el punto o la coma no van antes del inciso del narrador sino tras su raya de cierre: "
      "«—Sí —respondió—, vamos.»", "Corregirlo."),
+    ("dialog-quotes", "Comillas inglesas en un diálogo", _dialog_quotes,
+     "En español las citas dentro de un diálogo van con comillas angulares «…»; las inglesas “…” o \"…\" son "
+     "un resto del texto original.", "Corregirlo."),
+    ("dialog-case", "Mayúscula o minúscula tras el inciso", _dialog_case,
+     "El inciso del narrador va en minúscula tras su raya y, tras el cierre «—. », la narración sigue en "
+     "mayúscula.", "Corregirlo."),
     ("calque", "Calco del inglés", _subs(
         (r"\b([Ee])n base a\b", lambda m: ("Con" if m[1] == "E" else "con") + " base en", ("base a",)),
         (r"\b((?i:tom(?:a|ó|aba|ará|aría|ado|ar|an|aron|aban)))(?= lugar\b)",

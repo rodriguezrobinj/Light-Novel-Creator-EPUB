@@ -653,6 +653,63 @@ def test_quality_report_leaves_narration_after_aside():
                         "—Ven —dijo él.", "—Ven —dijo él—. Vamos ya."])
 
 
+def test_quality_report_finds_english_quotes_in_dialogue():
+    """Comillas inglesas en una cita dentro de un diálogo. Solo avisan cuando la limpieza tipográfica del EPUB
+    no las arregla sola: la comilla pegada a los dos puntos, a la coma o a la palabra, que la tipografía lee
+    como cierre («—Dijo:»Hola»»). Un párrafo sin raya inicial, una comilla simple o una que no cierra en el
+    mismo párrafo no avisan."""
+    check_typo_cases("dialog-quotes", [
+        ("—Dijo:“Hola” y se fue.", "—Dijo: «Hola» y se fue."),
+        ("—Dijo,\"Hola\" y se fue.", "—Dijo, «Hola» y se fue."),
+        ("—Dijo;“Hola” y se fue.", "—Dijo; «Hola» y se fue."),
+        ("—Pensó:“No puede ser”.", "—Pensó: «No puede ser»."),
+        ("—Exclamó:“¡Hola!”", "—Exclamó: «¡Hola!»"),
+        ("—Dijo:“Hola” y “adiós”.", "—Dijo: «Hola» y «adiós»."),
+        ("—Le dijo a Ana“Hola”.", "—Le dijo a Ana «Hola»."),
+    ], [
+        "—Dijo “Hola” y se fue.",  # la tipografía ya las convierte: no hace falta avisar
+        "—Dijo \"Hola\" y se fue.",
+        "—Dijo: «Hola» y se fue.",
+        "—Dijo «Hola» y se fue.",
+        "—Dijo ‘Hola’ y se fue.",  # comilla simple: no es una cita inglesa
+        "—Dijo “Hola y se fue.",  # no cierra en el párrafo
+        "—«Dijo “Hola” ayer».",  # dentro de «…» la cita va con “…” (RAE)
+        "—Ana dijo: «No puedo más» y se fue.",  # diálogo ya bien puntuado
+        "—«Hola» —dijo Ana—, ¿qué tal?",
+        "“Hola” —dijo.",  # sin raya inicial
+        "Dijo “Hola” y se fue.",
+        "—Oni\"s y dragones.",  # apóstrofo suelto, no una pareja
+    ])
+
+
+def test_quality_report_fixes_case_after_dialogue_aside():
+    """Inciso del narrador: el verbo de habla va en minúscula tras su raya aunque el diálogo acabe en ? ! o …
+    («—Vamos —Dijo Ana.»), y tras el cierre «—. » la narración sigue en mayúscula («—Vale —dijo—. vámonos.»).
+    Un nombre propio («—Vamos —Ana sonrió.»), la primera raya del diálogo y un punto antes del inciso no se tocan;
+    una raya sin cerrar al final del párrafo tampoco se avisa, porque en español no se cierra."""
+    check_typo_cases("dialog-case", [
+        ("—Vamos —Dijo Ana.", "—Vamos —dijo Ana."),
+        ("—¿Vienes? —Preguntó.", "—¿Vienes? —preguntó."),
+        ("—¡Ven! —Gritó ella.", "—¡Ven! —gritó ella."),
+        ("—No lo sé… —Murmuró.", "—No lo sé… —murmuró."),
+        ("—Ya veo —Respondió—, y se fue.", "—Ya veo —respondió—, y se fue."),
+        ("—Vale —dijo—. vámonos.", "—Vale —dijo—. Vámonos."),
+        ("—Claro —Comentó—. espera.", "—Claro —comentó—. Espera."),
+        ("—Es tarde —Añadió—. nos vamos.", "—Es tarde —añadió—. Nos vamos."),
+    ], [
+        "—Vamos —dijo Ana.",
+        "—¿Vienes? —preguntó.",
+        "—Vale —dijo—. Vámonos.",
+        "—Vamos —Ana sonrió.",  # nombre propio: no es un verbo de habla
+        "—Vamos —dijo Ana—. Luego se fue.",
+        "—Vamos. —Dijo Ana.",  # el diálogo terminó en punto: no se toca
+        "—Dijo Ana, y se fue.",  # la primera raya abre el diálogo
+        "—Vamos —sonrió Ana.",  # sonreír no es verbo de habla
+        "—Vamos —dijo Ana sin mirar.",  # inciso al final del párrafo: no se pide raya de cierre
+        "Cerró. —Un momento, por favor —dijo, y se fue.",
+    ])
+
+
 def test_quality_report_moves_dash_after_exclamation():
     """Making Magic traducido por DeepSeek: «—¡Por favor… Creación!— Y aquello…»: tras ! o ? acaba lo que se dice y
     la narración que sigue abre con su raya pegada: «…Creación! —Y aquello…». Con minúscula es un inciso: no."""
