@@ -219,6 +219,8 @@ QPushButton#captionButton:pressed {{ background: {press}; }}
 QPushButton#captionClose:hover, QPushButton#captionClose:pressed {{ background: {close}; color: {close_ink}; }}
 QTextEdit#sheet {{ background: {sheet}; border: 1px solid {sheet_line}; selection-background-color: {acc};
     selection-color: {acc_ink}; }}
+QTextEdit#sourceText {{ background: {card}; border: 1px solid {line}; border-radius: 6px; padding: 8px;
+    selection-background-color: {acc}; selection-color: {acc_ink}; }}
 QFrame#ribbon {{ background: {card}; border-bottom: 1px solid {line}; }}
 QToolButton#tool {{ border: 1px solid transparent; background: transparent; padding: 4px 8px; }}
 QToolButton#tool:hover {{ background: {hover}; border-color: {line}; }}
