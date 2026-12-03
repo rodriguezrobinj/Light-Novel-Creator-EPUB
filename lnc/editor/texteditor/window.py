@@ -108,7 +108,7 @@ class TextEditor(
         for issue in app.quality_report():
             if issue.block is not None and _issue_key(issue) not in app.ignored:
                 self.issues.setdefault(issue.block, []).append(issue)
-        self.shown_issue = None
+        self.shown_issue, self.issue_kinds = None, None  # issue_kinds: los tipos que recorre F8 (None: todos)
         # Ortografía en vivo: palabras ya enviadas al proceso, las que no están, ignoradas y sugerencias
         self.unknown, self.checked, self.ignored_words, self.suggestions = set(app.unknown), set(), set(), {}
         self.sections = self.outline()
@@ -198,6 +198,7 @@ class TextEditor(
                                 ("Ctrl+Alt+-", lambda: self.do("insert_symbol", "—")),
                                 ("Ctrl+Alt+.", lambda: self.do("insert_symbol", "…")),
                                 ("Ctrl+Alt+Q", lambda: self.do("wrap", "«", "»")),
+                                ("Ctrl+Alt+D", lambda: self.do("wrap", "—", "—")),
                                 ("Ctrl+Shift+=", lambda: self.do("toggle_sup")),
                                 ("Ctrl+=", lambda: self.do("toggle_sub")),
                                 ("Ctrl+Shift+>", lambda: self.do("grow_font", 1)),

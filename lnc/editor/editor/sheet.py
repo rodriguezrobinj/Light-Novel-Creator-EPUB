@@ -563,7 +563,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, EditingMixin, QTextEdi
                    Qt.Key.Key_F: lambda: self.command.emit("find"), Qt.Key.Key_H: lambda: self.command.emit("replace")}
         typed = event.text()
         symbols = {Qt.Key.Key_Minus: lambda: self.insert_symbol("—"), Qt.Key.Key_Period: lambda: self.insert_symbol("…"),
-                   Qt.Key.Key_Q: lambda: self.wrap("«", "»")}
+                   Qt.Key.Key_Q: lambda: self.wrap("«", "»"), Qt.Key.Key_D: lambda: self.wrap("—", "—")}
         if (typed and typed.isprintable() and not ctrl) or key in (
                 Qt.Key.Key_Backspace, Qt.Key.Key_Delete, Qt.Key.Key_Return, Qt.Key.Key_Enter) \
                 or event.matches(QKeySequence.StandardKey.Cut) or event.matches(QKeySequence.StandardKey.Paste):
