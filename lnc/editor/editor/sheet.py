@@ -259,6 +259,7 @@ class Look(QSyntaxHighlighter):
 class Sheet(DocumentMixin, PictureMixin, FormattingMixin, EditingMixin, QTextEdit):
     """La hoja: un QTextEdit con atajos de Word en español, pegar solo texto de fuera y objetos únicos."""
     command = Signal(str)  # atajos que resuelve la ventana: "link" (Ctrl+Alt+K), "find" (Ctrl+F), "replace" (Ctrl+H)
+    released = Signal()    # al soltar el botón izquierdo del ratón en la hoja (brocha de copiar formato)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -592,6 +593,10 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, EditingMixin, QTextEdi
             self.toggle_sub()  # Ctrl+= de Word
         elif ctrl and not alt and key in (Qt.Key.Key_Greater, Qt.Key.Key_Less):
             self.grow_font(1 if key == Qt.Key.Key_Greater else -1)  # Ctrl+Mayús+> y < de Word
+        elif ctrl and not alt and mods & Qt.KeyboardModifier.ShiftModifier and key == Qt.Key.Key_C:
+            self.command.emit("copy_format")  # Ctrl+Mayús+C: copiar formato
+        elif ctrl and not alt and mods & Qt.KeyboardModifier.ShiftModifier and key == Qt.Key.Key_V:
+            self.command.emit("paste_format")  # Ctrl+Mayús+V: pegar formato
         elif ctrl and not alt and key == Qt.Key.Key_S:
             self.toggle_underline()  # Ctrl+S de Word en español
         elif ctrl and not alt and key in actions:
@@ -604,6 +609,11 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, EditingMixin, QTextEdi
             self.split_here()
         else:
             super().keyPressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.released.emit()
 
     def cut(self):
         self.keep_objects_apart()

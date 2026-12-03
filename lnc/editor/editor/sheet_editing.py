@@ -393,6 +393,55 @@ class EditingMixin:
         cursor.endEditBlock()
         self.setTextCursor(cursor)
 
+    def selected_lines(self):
+        """Líneas de section_text de los párrafos elegidos (con sus etiquetas); vacía si no hay selección."""
+        cursor = self.textCursor()
+        if not cursor.hasSelection():
+            return []
+        doc = self.document()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        first, last = doc.findBlock(start), doc.findBlock(end)
+        if last != first and end == last.position():
+            last = last.previous()
+        lines, block = [], first
+        while block.isValid():
+            lines.extend(line for line in block_lines(block) if line.strip())
+            if block == last:
+                break
+            block = block.next()
+        return lines
+
+    def insert_snippet(self, lines):
+        """Inserta las líneas de section_text de un fragmento tras el párrafo del cursor, con su formato y en un solo
+        paso de deshacer. True si insertó algo."""
+        clean = [line for line in (lines or ()) if isinstance(line, str) and line.strip()]
+        if not clean:
+            return False
+        cursor = self.textCursor()
+        k = self.current_source(cursor.block())
+        cursor.beginEditBlock()
+        try:
+            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+            f = QTextBlockFormat()
+            f.setBottomMargin(SPACE)
+            f.setObjectIndex(-1)  # fuera de una lista anterior
+            if k is not None:
+                f.setProperty(SOURCE, k)
+            cursor.insertBlock(f, _plain_format())
+            first_block = cursor.block()
+            insert_lines(cursor, [(k, line) for line in clean], self.pictures, color=self.color)
+            last_block = cursor.block()
+        finally:
+            cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        blk = first_block
+        while blk.isValid():
+            self.look.rehighlightBlock(blk)
+            if blk == last_block:
+                break
+            blk = blk.next()
+        return True
+
     def insert_hidden_title(self, text):
         """Título de capítulo que no se ve en el EPUB (sí en el índice), antes del párrafo del cursor: un capítulo de
         solo una ilustración («Contenido») con su nombre. Un deshacer."""

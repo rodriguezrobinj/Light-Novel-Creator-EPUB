@@ -404,7 +404,8 @@ class ReviewMixin:
         state = {name: var.get() for name, var in self.fields().items()}
         state.update(blocks=self.analyzed, edits=self.edits, description=self.description, cover=self.cover_choice,
                      replacements=self.replacements, rows=self.rows(), problems=self.last_problems, words=self.words,
-                     glossary=self.glossary, tr_glossary=self.tr_glossary, ignored=self.ignored, comments=self.comments,
+                     glossary=self.glossary, tr_glossary=self.tr_glossary, snippets=self.snippets,
+                     ignored=self.ignored, comments=self.comments,
                      alts=self.alts, tr_notes=self.tr_notes, editor_at=self.editor_at, work=self.work,
                      editor_history=self.editor_history,
                      css_overrides=dict(getattr(self.book, "css_overrides", None) or {}),
@@ -460,6 +461,15 @@ class ReviewMixin:
         if isinstance(state.get("tr_glossary"), list):
             self.tr_glossary = [[str(a), str(b)] for a, b in (p for p in state["tr_glossary"]
                                                                if isinstance(p, list) and len(p) == 2)]
+        if isinstance(state.get("snippets"), list):
+            self.snippets = [
+                {"name": item["name"].strip(),
+                 "lines": [line for line in item["lines"] if isinstance(line, str) and line.strip()]}
+                for item in state["snippets"]
+                if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
+                and isinstance(item.get("lines"), list)
+                and any(isinstance(line, str) and line.strip() for line in item["lines"])
+            ]
         if isinstance(state.get("tr_notes"), str):
             self.tr_notes = state["tr_notes"]
 

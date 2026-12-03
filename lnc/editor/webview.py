@@ -284,6 +284,7 @@ OVERFLOW_JS = """
   if (!limit) return 0;
   var sx = window.scrollX || 0;
   var skip = {STYLE: 1, SCRIPT: 1, NOSCRIPT: 1, BR: 1, WBR: 1, COL: 1, COLGROUP: 1, SOURCE: 1, TRACK: 1};
+  var TEXT_BOXES = {P: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1, LI: 1, DD: 1, DT: 1, FIGCAPTION: 1};
   var all = document.body.querySelectorAll('*');
   var hits = [];
   for (var i = 0; i < all.length; i++) {
@@ -296,7 +297,9 @@ OVERFLOW_JS = """
     if (!wide && e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1) {
       var cs = getComputedStyle(e);
       var ov = cs.overflowX || cs.overflow || 'visible';
-      if (ov !== 'visible' || tag === 'PRE') wide = true;
+      // Un párrafo con una palabra o URL más ancha que el lector se sale aunque su caja quepa; en una sección
+      // el ancho de dentro es el de sus hijos, que ya se miran
+      if (ov !== 'visible' || tag === 'PRE' || TEXT_BOXES[tag]) wide = true;
     }
     if (wide) hits.push(e);
   }
