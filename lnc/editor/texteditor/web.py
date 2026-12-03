@@ -425,8 +425,8 @@ class WebMixin:
                                lambda i=issue: (self.ignore_issue(i), self.web_marks()))
                 menu.addAction("Aviso siguiente\tF8", self.next_issue)
                 menu.addSeparator()
-            self.web_menu_more(menu, info, word)
             page = self.web.page()
+            self.web_menu_more(menu, info, word, page.selectedText())
             for item in (("Deshacer", QWebEnginePage.WebAction.Undo), ("Rehacer", QWebEnginePage.WebAction.Redo),
                          None, ("Cortar", QWebEnginePage.WebAction.Cut), ("Copiar", QWebEnginePage.WebAction.Copy),
                          ("Pegar", QWebEnginePage.WebAction.Paste), None,
@@ -438,10 +438,10 @@ class WebMixin:
             menu.popup(self.web.mapToGlobal(pos))
         self.web.call("at", pos.x(), pos.y(), done=show)
 
-    def web_menu_more(self, menu, info, word):
+    def web_menu_more(self, menu, info, word, selected=""):
         """Lo demás del clic derecho de la hoja (mark_menu) en la hoja web: cambiar la ilustración, comentario del
-        párrafo, volver al original y sinónimos. Lo que cambia el texto pasa por la hoja de Qt (on_sheet), con el
-        cursor donde se pulsó (lnc.at lo puso)."""
+        párrafo, volver al original, sinónimos y glosario. Lo que cambia el texto pasa por la hoja de Qt (on_sheet),
+        con el cursor donde se pulsó (lnc.at lo puso)."""
         token = convert.TOKEN.fullmatch(info.get("token", ""))
         if token and token[1] == "Ilustración":
             k = int(token[2])
@@ -465,6 +465,10 @@ class WebMixin:
                 for synonym in found:
                     shown = editor.match_case(word, synonym)
                     sub.addAction(shown, lambda s=shown: self.web.call("replaceWord", s))
+        target = self._glossary_target(selected, word)
+        if target:
+            menu.addAction("Añadir al glosario de la serie", lambda t=target: self.add_to_glossary(t))
+            menu.addAction("Ver todas las apariciones en el libro", lambda t=target: self.find_all_in_book(t))
         if menu.actions() and not menu.actions()[-1].isSeparator():
             menu.addSeparator()
 

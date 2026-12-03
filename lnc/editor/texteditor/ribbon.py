@@ -378,7 +378,7 @@ class RibbonMixin:
         group("Voz", [self.read_btn])
 
         page("Vista")
-        self.nav_btn = tool("Navegación", "Panel con los títulos, avisos, comentarios y cambios del capítulo (F9)",
+        self.nav_btn = tool("Navegación", "Panel con la navegación del capítulo y el glosario de la serie (F9)",
                             self.toggle_nav, True, icon="nav")
         self.files_btn = tool("Archivos", "Explorador de archivos del EPUB, como el de Calibre: texto, estilos, imágenes, "
                               "tipos de letra y lo demás", self.toggle_files, True, icon="files")
@@ -441,6 +441,13 @@ class RibbonMixin:
             group_item = self.files.topLevelItem(n)
             for m in range(group_item.childCount()):
                 group_item.child(m).setForeground(1, QColor(self.colors["muted"]))
+        if hasattr(self, "glossary_tree") and shiboken6.isValid(self.glossary_tree):
+            muted = QColor(self.colors["muted"])
+            for n in range(self.glossary_tree.topLevelItemCount()):
+                group_item = self.glossary_tree.topLevelItem(n)
+                for m in range(group_item.childCount()):
+                    group_item.child(m).setForeground(1, muted)
+        self.refresh_marks()
         if self.shown_issue is not None:
             self.issue_title.setStyleSheet(f"color: {theme.level_colors(dark)[self.shown_issue.level]};")
         for button, glyph, size in self.glyphs:
@@ -640,7 +647,7 @@ class RibbonMixin:
             self.tabs_row.insertWidget(2, self.chapter_btn)
             self.tabs_row.insertWidget(3, self.review_btn)
         if self.focused:
-            self.before_focus = [w for w in (self.ribbon_bar, self.side, self.nav, self.files, self.view_tabs,
+            self.before_focus = [w for w in (self.ribbon_bar, self.side, self.nav_box, self.files, self.view_tabs,
                                              self.find_frame,
                                              self.link_frame, self.split_frame, self.issue_frame, self.resume_frame)
                                  if not w.isHidden()]

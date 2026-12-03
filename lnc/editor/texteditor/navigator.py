@@ -5,6 +5,7 @@ import os
 import re
 import tempfile
 import traceback
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -14,11 +15,14 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QTreeWidget,
     QTreeWidgetItem,
     QLabel,
+    QLineEdit,
     QHeaderView,
     QSplitter,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -34,6 +38,11 @@ from lnc.qt.qtk import Dialog, filedialog, messagebox
 from lnc.qt.qtk import button as _button, label as _label, row as _row
 from lnc.ventana.rows import plan as _plan
 from lnc.util.sidefiles import file_size as _file_size
+
+
+def _fold_filter(text):
+    """Minúsculas sin tildes para filtrar el glosario mientras se escribe."""
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)).lower()
 
 
 class NavigatorMixin:
@@ -57,24 +66,288 @@ class NavigatorMixin:
             self.fill_nav()
         self.web.call("outline", done=got)
 
-    # Panel de navegación, como el de Word: lo que hay en el capítulo, a un clic
+    # Panel de navegación, como el de Word: pestañas «Capítulo» (lo del capítulo) y «Glosario» (de la serie)
     def nav_panel(self):
+        self.nav_box = QWidget()
+        self.nav_box.setMinimumWidth(200)
+        column = QVBoxLayout(self.nav_box)
+        column.setContentsMargins(0, 8, 0, 0)
+        column.setSpacing(0)
+
+        self.nav_tabs = QTabBar()
+        self.nav_tabs.addTab("Capítulo")
+        self.nav_tabs.addTab("Glosario")
+        self.nav_tabs.setDrawBase(False)
+        saved_tab = self.app.settings.get("editor_nav_tab", 0)
+        if saved_tab not in (0, 1):
+            saved_tab = 0
+        self.nav_tabs.setCurrentIndex(saved_tab)
+        self.nav_tabs.currentChanged.connect(self.on_nav_tab_changed)
+        column.addWidget(self.nav_tabs, 0, Qt.AlignmentFlag.AlignLeft)
+
         self.nav = QTreeWidget()
         self.nav.setHeaderHidden(True)
         self.nav.setMinimumWidth(200)
         self.nav.itemClicked.connect(self.nav_go)
         self.nav_entries = {}
-        self.nav.setVisible(bool(self.app.settings.get("editor_nav")))
-        self.nav_btn.setChecked(not self.nav.isHidden())
-        return self.nav
+        column.addWidget(self.nav, 1)
+
+        self.glossary_panel = QWidget()
+        g_col = QVBoxLayout(self.glossary_panel)
+        g_col.setContentsMargins(0, theme.SPACE["gap"], 0, 0)
+        g_col.setSpacing(theme.SPACE["gap"])
+
+        self.glossary_filter = QLineEdit()
+        self.glossary_filter.setPlaceholderText("Buscar en el glosario…")
+        self.glossary_filter.setClearButtonEnabled(True)
+        self.glossary_filter.textChanged.connect(self.filter_glossary)
+        g_col.addWidget(self.glossary_filter)
+
+        self.glossary_tree = QTreeWidget()
+        self.glossary_tree.setHeaderHidden(True)
+        self.glossary_tree.setColumnCount(2)  # término y apariciones en el libro
+        self.glossary_tree.header().setStretchLastSection(False)
+        self.glossary_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.glossary_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.glossary_tree.itemClicked.connect(self.glossary_go)
+        self.glossary_tree.itemActivated.connect(self.glossary_go)
+        g_col.addWidget(self.glossary_tree, 1)
+
+        self.glossary_marks_box = QCheckBox("Resaltar en la hoja")
+        self.glossary_marks_box.setToolTip("Resalta en la hoja los términos y personajes del glosario de la serie")
+        self.glossary_marks_box.setChecked(bool(self.app.settings.get("editor_glossary_marks", False)))
+        self.glossary_marks_box.toggled.connect(self.set_glossary_marks)
+        self.glossary_edit_btn = _button("Editar glosario…", self.open_glossary_editor)
+        g_col.addWidget(self.glossary_marks_box)
+        g_col.addLayout(_row(self.glossary_edit_btn, 1))
+        column.addWidget(self.glossary_panel, 1)
+
+        self._glossary_sig = None
+        self._glossary_counts = {}
+        self._glossary_pat_key = None
+        self._glossary_pat = None
+
+        shown = bool(self.app.settings.get("editor_nav"))
+        self.nav_box.setVisible(shown)
+        self.sync_nav_tab(shown)
+        self.nav_btn.setChecked(shown)
+        return self.nav_box
+
+    def sync_nav_tab(self, shown=None):
+        """Muestra solo la pestaña activa cuando el panel está abierto; cerrado, oculta ambas para que
+        nav.isHidden() refleje si el árbol de navegación está visible."""
+        if shown is None:
+            shown = not self.nav_box.isHidden()
+        tab = self.nav_tabs.currentIndex()
+        self.nav.setVisible(shown and tab == 0)
+        self.glossary_panel.setVisible(shown and tab == 1)
+
+    def on_nav_tab_changed(self, index):
+        """Cambia entre «Capítulo» y «Glosario» y recuerda la pestaña elegida."""
+        self.app.settings["editor_nav_tab"] = index
+        self.app.save_settings()
+        shown = not self.nav_box.isHidden()
+        self.sync_nav_tab(shown)
+        if not shown:
+            return
+        if index == 1:
+            self.refresh_glossary()
+        else:
+            self.refill_nav()
 
     def toggle_nav(self):
         """F9: muestra u oculta el panel; se recuerda para la próxima vez."""
-        self.nav.setVisible(self.nav.isHidden())
-        self.nav_btn.setChecked(not self.nav.isHidden())
-        self.app.settings["editor_nav"] = not self.nav.isHidden()
+        show = self.nav_box.isHidden()
+        self.nav_box.setVisible(show)
+        self.sync_nav_tab(show)
+        self.nav_btn.setChecked(show)
+        self.app.settings["editor_nav"] = show
         self.app.save_settings()
-        self.refill_nav()
+        if show:
+            if self.nav_tabs.currentIndex() == 1:
+                self.refresh_glossary()
+            else:
+                self.refill_nav()
+
+    @staticmethod
+    def _glossary_target(selected, word):
+        """Texto válido para las acciones de glosario del clic derecho: selección de una línea ≤ 60 caracteres, o la
+        palabra bajo el cursor si no hay selección."""
+        raw = (selected or "").replace("\r", "")
+        if raw:
+            if "\u2029" in raw or "\u2028" in raw or "\n" in raw:
+                return ""
+            text = raw.strip()
+        else:
+            text = (word or "").strip()
+        if not text or len(text) > 60 or not any(c.isalnum() for c in text):
+            return ""
+        return text
+
+    def glossary_entries(self):
+        """Entradas del glosario de la serie en tres grupos: [(grupo, [(etiqueta, término, tooltip, filtro)])]."""
+        names = []
+        for raw in getattr(self.app, "glossary", ()) or ():
+            term = str(raw).strip()
+            if term:
+                names.append((term, term, term, _fold_filter(term)))
+
+        translations = []
+        for pair in getattr(self.app, "tr_glossary", ()) or ():
+            if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                continue
+            orig, tr = str(pair[0]).strip(), str(pair[1]).strip()
+            term = tr or orig
+            if term:
+                label = f"{orig} → {tr}" if orig and tr else term
+                translations.append((label, term, label, _fold_filter(f"{orig} {tr}")))
+
+        characters = []
+        for line in (getattr(self.app, "tr_notes", "") or "").splitlines():
+            found = re.match(r"\s*([^:]{1,40}?)\s*:\s*(\S.*)", line)
+            if found and len(found[1].split()) <= 4:
+                name, note = found[1].strip(), found[2].strip()
+                characters.append((name, name, f"{name}: {note}", _fold_filter(f"{name} {note}")))
+
+        return [("Nombres", names), ("Traducciones", translations), ("Personajes", characters)]
+
+    def glossary_terms(self):
+        """Términos únicos a resaltar en la hoja: nombres, traducciones y personajes."""
+        terms = []
+        for _, rows in self.glossary_entries():
+            for _, term, _, _ in rows:
+                if term:
+                    terms.append(term)
+        return list(dict.fromkeys(terms))
+
+    def glossary_pattern(self):
+        """Regex compilado para resaltar términos del glosario en la hoja (cacheado mientras no cambie la lista)."""
+        terms = tuple(self.glossary_terms())
+        if terms != self._glossary_pat_key:
+            self._glossary_pat_key = terms
+            if terms:
+                # Más largos primero para que «Subaru-kun» gane sobre «Subaru» al solaparse
+                parts = "|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True))
+                self._glossary_pat = re.compile(rf"(?<!\w)(?:{parts})(?!\w)", re.I)
+            else:
+                self._glossary_pat = None
+        return self._glossary_pat
+
+    def count_glossary_terms(self, terms):
+        """Cuenta las apariciones de cada término en el libro entero (bloques p/heading, por palabra completa)."""
+        unique = list(dict.fromkeys(t for t in terms if t))
+        if not unique:
+            return {}
+        sections = [s for s in getattr(self, "sections", ()) if s[1] >= 0]
+        if sections:
+            full_text = "\n".join(self.searchable(start, end) for _, start, end, _ in sections)
+        else:
+            full_text = "\n".join(convert._plain(b) for b in self.app.book.blocks if b.kind in ("p", "heading"))
+        return {term: len(re.findall(rf"(?<!\w){re.escape(term)}(?!\w)", full_text, re.I)) for term in unique}
+
+    def _glossary_signature(self):
+        return (tuple(getattr(self.app, "glossary", ()) or ()),
+                tuple(tuple(p) for p in (getattr(self.app, "tr_glossary", ()) or ()) if isinstance(p, (list, tuple))),
+                getattr(self.app, "tr_notes", "") or "")
+
+    def refresh_glossary(self, recount=False):
+        """Rellena la pestaña Glosario; solo recalcula cuentas al abrirla o cuando cambia el glosario."""
+        if not hasattr(self, "glossary_tree") or not shiboken6.isValid(self.glossary_tree):
+            return
+        sig = self._glossary_signature()
+        groups = self.glossary_entries()
+        if recount or sig != self._glossary_sig:
+            all_terms = [term for _, rows in groups for _, term, _, _ in rows]
+            self._glossary_counts = self.count_glossary_terms(all_terms)
+            self._glossary_sig = sig
+        tree = self.glossary_tree
+        tree.clear()
+        bold = QFont(tree.font())
+        bold.setWeight(QFont.Weight.DemiBold)
+        muted = QColor(self.colors["muted"])
+        for name, rows in groups:
+            group = QTreeWidgetItem(tree, [f"{name} ({len(rows)})"])
+            group.setFont(0, bold)
+            group.setData(0, Qt.ItemDataRole.UserRole, None)
+            group.setData(0, Qt.ItemDataRole.UserRole + 1, name)
+            for label, term, tip, folded in rows:
+                count = self._glossary_counts.get(term, 0)
+                item = QTreeWidgetItem(group, [label, str(count)])
+                item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                item.setForeground(1, muted)
+                item.setToolTip(0, tip)
+                item.setToolTip(1, f"{convert.counted(count, 'aparición', 'apariciones')} en el libro")
+                item.setData(0, Qt.ItemDataRole.UserRole, term)
+                item.setData(0, Qt.ItemDataRole.UserRole + 1, folded)
+            group.setExpanded(bool(rows))
+        self.filter_glossary()
+
+    def filter_glossary(self, text=None):
+        """Filtra las filas del glosario sin tildes ni mayúsculas, sin recalcular cuentas."""
+        if not hasattr(self, "glossary_tree") or not shiboken6.isValid(self.glossary_tree):
+            return
+        query = _fold_filter(self.glossary_filter.text() if text is None else text).strip()
+        tree = self.glossary_tree
+        for n in range(tree.topLevelItemCount()):
+            group = tree.topLevelItem(n)
+            name = group.data(0, Qt.ItemDataRole.UserRole + 1) or ""
+            visible = 0
+            for m in range(group.childCount()):
+                child = group.child(m)
+                folded = child.data(0, Qt.ItemDataRole.UserRole + 1) or ""
+                match = not query or query in folded
+                child.setHidden(not match)
+                if match:
+                    visible += 1
+            group.setText(0, f"{name} ({visible})")
+            group.setExpanded(bool(visible))
+
+    def glossary_go(self, item):
+        """Clic en una fila del glosario: busca y selecciona la siguiente aparición en el capítulo o en el libro."""
+        term = item.data(0, Qt.ItemDataRole.UserRole)
+        if not term:
+            item.setExpanded(not item.isExpanded())
+            return
+        if self.find_term(re.escape(term), delta=1, whole=True, case=False, regex=True):
+            self.focus_page()
+        else:
+            self.tell(f"«{term}» no aparece en el libro")
+            QApplication.beep()
+
+    def set_glossary_marks(self, on):
+        """Activa o desactiva el resaltado del glosario en la hoja y recuerda la preferencia."""
+        self.app.settings["editor_glossary_marks"] = bool(on)
+        self.app.save_settings()
+        self.refresh_marks()
+
+    def open_glossary_editor(self):
+        """Abre el diálogo del glosario de la serie y refresca el panel y el resaltado al cerrarse."""
+        self.app.edit_glossary(parent=self.win)
+        gw = getattr(self.app, "glossary_window", None)
+        if gw and shiboken6.isValid(gw[0]):
+            dlg = gw[0]
+            if not dlg.property("_lnc_glos_hooked"):
+                dlg.setProperty("_lnc_glos_hooked", True)
+                dlg.finished.connect(lambda *_: (not self.closed and (
+                    self.refresh_glossary(recount=True),
+                    self.refresh_marks(),
+                )))
+
+    def add_to_glossary(self, term):
+        """Añade term al glosario de la serie sin duplicar, actualiza el informe y refresca el panel y la hoja."""
+        term = (term or "").strip()
+        if not term:
+            return
+        if term not in self.app.glossary:
+            self.app.glossary.append(term)
+            self.app.update_quality()
+            self.app.save_review()
+            self.tell(f"«{term}» añadido al glosario de la serie")
+        else:
+            self.tell(f"«{term}» ya estaba en el glosario de la serie")
+        self.refresh_glossary(recount=True)
+        if self.glossary_marks_box.isChecked():
+            self.refresh_marks()
 
     def fill_nav(self):
         """Cuatro grupos con su cuenta; cada entrada, el párrafo recortado. Los vacíos salen sin desplegar."""

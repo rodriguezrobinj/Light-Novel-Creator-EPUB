@@ -73,6 +73,43 @@ class SearchMixin:
         (self.replace_entry if replace and self.find_entry.text() else self.find_entry).setFocus()
         self.find_entry.selectAll()
 
+    def find_term(self, term, delta=1, whole=False, case=False, regex=False):
+        """Busca la siguiente (o anterior) aparición de term en el capítulo y, al acabarse, en los demás, sin tocar
+        los campos de la barra Buscar."""
+        if not term:
+            return False
+        pattern = self.compile_search(term, whole, case, regex)
+        if self.web_on:
+            self.web_find(delta, pattern=pattern)
+            return True
+        if self.sheet.find_next(term, delta < 0, whole, case, regex):
+            self.sheet.ensureCursorVisible()
+            return True
+        order = [s[1:3] for s in self.sections if s[1] >= 0]
+        here = order.index(self.current) if self.current in order else 0
+        for step in range(1, len(order) + 1):
+            start, end = order[(here + step * delta) % len(order)]
+            if pattern.search(self.searchable(start, end)):
+                self.open_section(start, end)
+                self.sheet.moveCursor(QTextCursor.MoveOperation.Start if delta > 0 else QTextCursor.MoveOperation.End)
+                if self.sheet.find_next(term, delta < 0, whole, case, regex):
+                    self.sheet.ensureCursorVisible()
+                    return True
+        return False
+
+    def find_all_in_book(self, term):
+        """Abre la barra Buscar con term y muestra todas sus apariciones en el libro."""
+        term = (term or "").strip()
+        if not term:
+            return
+        self.hide_bars()
+        self.find_frame.show()
+        self.regex_box.setChecked(False)
+        self.case_box.setChecked(False)
+        self.whole_box.setChecked(bool(term[0].isalnum() and term[-1].isalnum()))
+        self.find_entry.setText(term)
+        self.show_all_matches()
+
     def find(self, delta):
         """Siguiente (o anterior) aparición en la hoja; al acabarse, sigue en los capítulos siguientes."""
         term = self.find_entry.text()
@@ -98,11 +135,11 @@ class SearchMixin:
         QApplication.beep()
         return False
 
-    def web_find(self, delta, fresh=False, count=None):
+    def web_find(self, delta, fresh=False, count=None, pattern=None):
         """Buscar en la hoja web: la expresión de Python sobre el texto de cada párrafo (lo mismo que en la hoja) y
         el resultado elegido en Chromium. Sin más en el capítulo, sigue en los siguientes. fresh: desde el principio
         (o el final) del capítulo recién abierto; count: el resultado número count del capítulo («Todos»)."""
-        pattern = self.find_pattern()
+        pattern = pattern or self.find_pattern()
 
         def got(data):
             info = json.loads(data or "{}")
@@ -128,15 +165,15 @@ class SearchMixin:
 
     def web_other_chapter(self, delta, pattern):
         """Abre en la hoja web el siguiente capítulo (o anterior) con resultados y elige el primero (o el último)."""
-        order = [s[1:3] for s in self.sections]
+        order = [s[1:3] for s in self.sections if s[1] >= 0]
         here = order.index(self.current) if self.current in order else 0
         for step in range(1, len(order) + 1):
             start, end = order[(here + step * delta) % len(order)]
             if (start, end) == self.current:  # vuelta entera: desde el principio del de ahora
-                self.web_find(delta, fresh=True)
+                self.web_find(delta, fresh=True, pattern=pattern)
                 return True
             if pattern.search(self.searchable(start, end)):
-                self.web_then = lambda: self.web_find(delta, fresh=True)
+                self.web_then = lambda: self.web_find(delta, fresh=True, pattern=pattern)
                 self.open_section(start, end)
                 return True
         return False
