@@ -1219,3 +1219,34 @@ def test_editor_says_once_when_a_chapter_has_scripts():
     SidePanelMixin.note_scripts(ed, b"<script>x()</script>")
     SidePanelMixin.note_scripts(ed, None)
     assert len(said) == 2 and "JavaScript" in said[0], said
+
+
+def test_old_history_shows_untouched_link_as_unchanged():
+    """El deshacer guardado antes de PR #58 trae los atributos sin escapar («?a=1&b=2»). Al reabrir, sus versiones
+    pasan al formato de ahora («&amp;b=2»): «Mostrar cambios» ya no marca como cambiado el párrafo del enlace, que no
+    se tocó, y sí el que cambió. Un borrador de entonces igual."""
+    from lnc.ventana import app
+    from lnc.editor.texteditor import history
+    from lnc.editor import editor as ed
+    B = convert.Block
+    link = 'Ver <a href="https://e.com/?a=1&amp;b=2">web</a>.'
+    # el libro de ahora: el enlace se quitó en una sesión de antes, que guardó su deshacer
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Ver web."), B("p", 1, "Uno.")], [0])
+    try:
+        editor.win.done(0)
+        now = convert.section_text(window.book, 0, 3)
+        old_first = now.replace("Ver web.", history.same_tags(link))  # como lo guardaba la versión de antes
+        history.history_add(window.editor_history, [old_first, now], 1, old_first)
+        editor = app.TextEditor(window, "0", *window.section_bounds(0))
+        editor.sheet.undo()  # Ctrl+Z hasta el principio: la hoja vuelve a tener el enlace
+        root.update()
+        back = [x for x in ed.dump(editor.sheet.document()).split("\n\n") if x.strip()]
+        baseline = editor.sheet.look.baseline
+        editor.win.done(0)
+    finally:
+        window.close()
+    assert link in back, back
+    # «Mostrar cambios» compara con el principio: el enlace es igual, no un cambio
+    assert [x for x in back if x not in baseline] == [], (back, baseline)
+    assert history.escaped_tags('<a href="?a=1&b=2" title="x &amp; y">a & b</a>') == \
+        '<a href="?a=1&amp;b=2" title="x &amp; y">a & b</a>'  # solo dentro de etiquetas, y sin escapar dos veces

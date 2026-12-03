@@ -26,6 +26,15 @@ def same_tags(line):
     return TAG.sub(lambda m: html.unescape(m[0]), line)
 
 
+BARE_AMP = re.compile(r"&(?!(?:[A-Za-z][A-Za-z0-9]*|#\d+|#[xX][0-9A-Fa-f]+);)")
+
+
+def escaped_tags(text):
+    """Lo guardado antes de PR #58 (historial, borrador: «href="?a=1&b=2"») al formato de ahora («&amp;b=2»), para
+    que «Mostrar cambios» no vea cambiado un párrafo que no se tocó. Lo de ahora queda igual."""
+    return TAG.sub(lambda m: BARE_AMP.sub("&amp;", m[0]), text)
+
+
 def _history_key(text):
     """Clave del texto de un capítulo en editor_history: sin el número de sus marcas («[Separador 7]»), que cambia
     al añadir o quitar párrafos en otro capítulo, y corta, para guardarla en la revisión. Un «* * *» escrito y una
@@ -60,8 +69,9 @@ def history_entry(history, text):
     entry = history.get(_history_key(text))
     try:
         if isinstance(entry, dict):
-            versions, at = [_history_apply(d, text) for d in entry["v"]], int(entry["at"])
-            return (versions, at, _history_apply(entry["first"], text)) if 0 <= at < len(versions) else None
+            versions, at = [escaped_tags(_history_apply(d, text)) for d in entry["v"]], int(entry["at"])
+            return ((versions, at, escaped_tags(_history_apply(entry["first"], text))) if 0 <= at < len(versions)
+                    else None)
         if isinstance(entry, list):  # revisión de antes: [el de antes de aceptar, el del principio], uno por aceptar
             first, versions = _history_apply(entry[1], text), [text]
             while isinstance(entry, list) and len(versions) < HISTORY_STEPS:
@@ -70,7 +80,7 @@ def history_entry(history, text):
                     break
                 versions.insert(0, older)
                 entry = history.get(_history_key(older))
-            return versions, len(versions) - 1, first
+            return [escaped_tags(v) for v in versions], len(versions) - 1, escaped_tags(first)
     except (TypeError, IndexError, KeyError, ValueError):  # revisión editada a mano
         pass
     return None
