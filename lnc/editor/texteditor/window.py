@@ -393,6 +393,8 @@ class TextEditor(
         if self.option("editor_changes"):
             self.show_changes_action.setChecked(True)
         self.open_section(start, end, int(item))
+        if not self.nav_box.isHidden() and self.nav_tabs.currentIndex() == 1:
+            self.refresh_glossary()
         self.recover_draft()
         if self.option("editor_resume"):
             self.offer_resume()
