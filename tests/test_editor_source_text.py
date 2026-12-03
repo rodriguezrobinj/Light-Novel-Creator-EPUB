@@ -246,3 +246,230 @@ def test_source_text_reloads_on_mtime_dark_theme_and_option():
         ed.win.done(0)
     finally:
         window.close()
+
+
+def test_source_text_disambiguates_duplicate_translations():
+    """Dos originales distintos con la misma traducción normalizada se asignan en orden de aparición; si el
+    recuento no permite distinguir cuál corresponde, se muestran ambos separados por « / »."""
+    from lnc.ventana import app
+
+    B = convert.Block
+    done = {
+        translate.key("Hello."): {"text": "Hola.", "source": "Hello.", "hand": False},
+        translate.key("Hi."): {"text": "<i>Hola.</i>", "source": "Hi.", "hand": False},
+    }
+    # Caso 1: ambos párrafos aparecen en el capítulo -> se asignan en orden
+    blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Hola."), B("p", 1, "<i>Hola.</i>")]
+    root, window, first = editor_on(blocks, [0])
+    first.win.done(0)
+    _write_translation(window.pdf, done)
+    window.settings["editor_side"] = "Texto original"
+    ed = app.TextEditor(window, "0", *window.section_bounds(0))
+    try:
+        root.update()
+        doc = ed.source_text_view.document()
+        ordered = [doc.findBlockByNumber(i).text() for i in range(doc.blockCount())]
+        ed.win.done(0)
+    finally:
+        window.close()
+    assert ordered == ["(sin original guardado)", "Hello.", "Hi."], ordered
+
+    # Caso 2: solo aparece una vez en el libro -> ambiguo, muestra ambos con « / »
+    blocks_one = [B("heading", 1, "Capítulo 1"), B("p", 1, "Hola.")]
+    root2, window2, first2 = editor_on(blocks_one, [0])
+    first2.win.done(0)
+    _write_translation(window2.pdf, done)
+    window2.settings["editor_side"] = "Texto original"
+    ed2 = app.TextEditor(window2, "0", *window2.section_bounds(0))
+    try:
+        root2.update()
+        doc2 = ed2.source_text_view.document()
+        ambiguous = [doc2.findBlockByNumber(i).text() for i in range(doc2.blockCount())]
+        ed2.win.done(0)
+    finally:
+        window2.close()
+    assert ambiguous == ["(sin original guardado)", "Hello. / Hi."], ambiguous
+
+
+def test_source_text_loose_key_keeps_link_after_typography_edits():
+    """Cambios de tipografía guardados (puntos suspensivos, comillas, rayas) conservan el vínculo gracias a la
+    clave suelta (solo letras y dígitos en minúscula)."""
+    from lnc.ventana import app
+
+    B = convert.Block
+    blocks = [
+        B("heading", 1, "Capítulo 1"),
+        B("p", 1, "Hola…"),
+        B("p", 1, "—Adiós —dijo él."),
+        B("p", 1, "Otro texto distinto."),
+    ]
+    root, window, first = editor_on(blocks, [0])
+    first.win.done(0)
+    _write_translation(window.pdf, {
+        translate.key("Hello..."): {"text": "Hola...", "source": "Hello...", "hand": False},
+        translate.key('"Goodbye," he said.'): {
+            "text": '"Adiós", dijo él.',
+            "source": '"Goodbye," he said.',
+            "hand": False,
+        },
+    })
+    window.settings["editor_side"] = "Texto original"
+    ed = app.TextEditor(window, "0", *window.section_bounds(0))
+    try:
+        root.update()
+        doc = ed.source_text_view.document()
+        shown = [doc.findBlockByNumber(i).text() for i in range(doc.blockCount())]
+        ed.win.done(0)
+    finally:
+        window.close()
+    assert shown == [
+        "(sin original guardado)",
+        "Hello...",
+        '"Goodbye," he said.',
+        "(sin original guardado)",
+    ], shown
+
+
+def test_source_text_cache_updates_on_edit_and_skips_redundant_walks():
+    """Editar un párrafo en la hoja para que coincida con una traducción guardada actualiza la vista al instante;
+    mover el cursor sin editar reutiliza la caché y evita recorrer el capítulo dos veces."""
+    from lnc.ventana import app
+
+    B = convert.Block
+    blocks = [
+        B("heading", 1, "Capítulo 1"),
+        B("p", 1, "Texto sin original."),
+        B("p", 1, "Dos traducido."),
+    ]
+    root, window, first = editor_on(blocks, [0])
+    first.win.done(0)
+    _write_translation(window.pdf, {
+        translate.key("One."): {"text": "Uno traducido.", "source": "One.", "hand": False},
+        translate.key("Two."): {"text": "Dos traducido.", "source": "Two.", "hand": False},
+    })
+    window.settings["editor_side"] = "Texto original"
+    ed = app.TextEditor(window, "0", *window.section_bounds(0))
+    try:
+        root.update()
+        doc = ed.source_text_view.document()
+        assert [doc.findBlockByNumber(i).text() for i in range(doc.blockCount())] == [
+            "(sin original guardado)", "(sin original guardado)", "Two.",
+        ]
+
+        # Editar el bloque 1 en la hoja para que coincida con la traducción guardada
+        b1 = ed.sheet.document().findBlockByNumber(1)
+        cur = QTextCursor(b1)
+        cur.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+        cur.insertText("Uno traducido.")
+        ed.draw_source_text()
+        assert [doc.findBlockByNumber(i).text() for i in range(doc.blockCount())] == [
+            "(sin original guardado)", "One.", "Two.",
+        ]
+
+        # Mover el cursor sin editar: draw_source + follow_cursor no vuelven a recorrer self.blocks()
+        walks = []
+        orig_blocks = ed.blocks
+        ed.blocks = lambda: (walks.append(1), orig_blocks())[1]
+        try:
+            ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().findBlockByNumber(2)))
+            ed.draw_source()
+            ed.follow_cursor()
+        finally:
+            ed.blocks = orig_blocks
+        assert walks == [], walks
+        assert ed.page_label.text() == "Párrafo 3 de 3", ed.page_label.text()
+        ed.win.done(0)
+    finally:
+        window.close()
+
+
+def test_source_text_skips_hr_and_keeps_text_with_embedded_illustration():
+    """Un <hr/> de un EPUB no cuenta como párrafo ni descuadra la numeración; un bloque que combina ilustración y
+    texto conserva su texto y encuentra su original."""
+    from lnc.ventana import app
+    from tests.helpers import JPEG
+
+    B = convert.Block
+    blocks = [
+        B("heading", 1, "Capítulo 1"),
+        B("p", 1, "Uno traducido."),
+        B("break", 1, "", tag="hr"),
+        B("image", 1, "", image=JPEG),
+        B("p", 1, "Dos traducido."),
+    ]
+    root, window, first = editor_on(blocks, [0])
+    first.win.done(0)
+    _write_translation(window.pdf, {
+        translate.key("One."): {"text": "Uno traducido.", "source": "One.", "hand": False},
+        translate.key("Two."): {"text": "Dos traducido.", "source": "Two.", "hand": False},
+    })
+    window.settings["editor_side"] = "Texto original"
+    ed = app.TextEditor(window, "0", *window.section_bounds(0))
+    try:
+        root.update()
+        doc = ed.source_text_view.document()
+        # Solo 3 bloques de texto (título, Uno, Dos); ni <hr/> ni [Ilustración 3] aparecen
+        assert [doc.findBlockByNumber(i).text() for i in range(doc.blockCount())] == [
+            "(sin original guardado)", "One.", "Two.",
+        ]
+        ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().findBlockByNumber(4)))
+        ed.follow_cursor()
+        assert ed.page_label.text() == "Párrafo 3 de 3", ed.page_label.text()
+
+        # Bloque mixto: texto pegado junto a la ilustración del bloque 3
+        img_block = ed.sheet.document().findBlockByNumber(3)
+        cur = QTextCursor(img_block)
+        cur.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+        cur.insertText("Uno traducido.")
+        ed.draw_source_text()
+        shown = [doc.findBlockByNumber(i).text() for i in range(doc.blockCount())]
+        assert shown == ["(sin original guardado)", "One.", "One.", "Two."], shown
+        ed.win.done(0)
+    finally:
+        window.close()
+
+
+def test_source_text_arrows_stay_enabled_to_cross_chapters():
+    """En «Texto original», las flechas ◀ ▶ siguen habilitadas en el primer y último párrafo cuando hay capítulo
+    contiguo y permiten saltar entre capítulos."""
+    from lnc.ventana import app
+
+    B = convert.Block
+    blocks = [
+        B("heading", 1, "Capítulo 1"),
+        B("p", 1, "Uno traducido."),
+        B("heading", 2, "Capítulo 2"),
+        B("p", 2, "Dos traducido."),
+    ]
+    root, window, first = editor_on(blocks, [0, 2])
+    first.win.done(0)
+    _write_translation(window.pdf, {
+        translate.key("One."): {"text": "Uno traducido.", "source": "One.", "hand": False},
+        translate.key("Two."): {"text": "Dos traducido.", "source": "Two.", "hand": False},
+    })
+    window.settings["editor_side"] = "Texto original"
+    ed = app.TextEditor(window, "0", *window.section_bounds(0))
+    try:
+        root.update()
+        # Último párrafo del capítulo 1: ▶ sigue habilitado para saltar al capítulo 2
+        ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().findBlockByNumber(1)))
+        ed.draw_source()
+        assert ed.next_page.isEnabled(), "▶ debe seguir habilitado para pasar al capítulo siguiente"
+        ed.next_page.click()
+        root.update()
+        assert ed.current == (2, 4), ed.current
+
+        # Primer párrafo del capítulo 2: ◀ sigue habilitado para volver al capítulo 1
+        assert ed.prev_page.isEnabled(), "◀ debe seguir habilitado para volver al capítulo anterior"
+        ed.prev_page.click()
+        root.update()
+        assert ed.current == (0, 2), ed.current
+
+        # Último párrafo del último capítulo: ▶ se deshabilita
+        ed.open_section(2, 4)
+        ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().findBlockByNumber(1)))
+        ed.draw_source()
+        assert not ed.next_page.isEnabled() and ed.prev_page.isEnabled()
+        ed.win.done(0)
+    finally:
+        window.close()
