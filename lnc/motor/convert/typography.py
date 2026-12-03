@@ -507,8 +507,15 @@ def _dialog_quotes(line):
                 spots.append((k, i, depth))
     if len(spots) < 2 or len(spots) % 2:
         return line  # sin pareja completa no se sabe dónde cierra
+    pairs = list(zip(spots[0::2], spots[1::2]))
+    for (ko, io, _), (kc, ic, _) in pairs:
+        opening, closing = parts[ko][io], parts[kc][ic]
+        after = parts[kc][ic + 1:ic + 2]
+        # «Oni"s y Dragon"s» son apóstrofos, y “a “b” c” comillas anidadas: emparejar por orden las partiría
+        if opening == "”" or closing == "“" or after.isalnum():
+            return line
     edits = {}
-    for (ko, io, nested), (kc, ic, _) in zip(spots[0::2], spots[1::2]):
+    for (ko, io, nested), (kc, ic, _) in pairs:
         if nested:
             continue  # dentro de «…» la cita va con “…” (RAE): no se anida otra angular
         edits[(ko, io)] = "«"
@@ -527,16 +534,19 @@ def _dialog_case(line):
     abre el diálogo, no un inciso; un punto antes del inciso tampoco se toca."""
     first = _first_dash(line)
 
+    def in_tag(i):  # dentro de una etiqueta (un href con «—. ana») cambiarlo rompería el enlace
+        return line.rfind("<", 0, i) > line.rfind(">", 0, i)
+
     def lower(m):
-        before = m.string[:m.start()].rstrip()
+        before = re.sub(r"<[^>]+>", "", m.string[:m.start()]).rstrip()  # «<span>—Ven.</span> —Dijo»: acabó en punto
         word = m[1]
         # La primera raya abre el diálogo; si el diálogo acabó en punto, el inciso del narrador no se toca
-        if m.start() == first or before.endswith(".") and not before.endswith("..."):
+        if m.start() == first or in_tag(m.start()) or before.endswith(".") and not before.endswith("..."):
             return m[0]
         return m[0][:-len(word)] + word.lower() if word.lower() in SPEECH_VERBS else m[0]
 
     def upper(m):
-        return m[0] if m.start() == first else m[0][:-1] + m[1].upper()
+        return m[0] if m.start() == first or in_tag(m.start()) else m[0][:-1] + m[1].upper()
 
     fixed = re.sub(r"(?<!\S)[—―─–]\s*([A-ZÁÉÍÓÚÑ][a-záéíóúñü]+)\b", lower, line)
     return re.sub(r"[—―─–]\.\s+([a-záéíóúñü])", upper, fixed)  # «—. vámonos»: empieza otra frase

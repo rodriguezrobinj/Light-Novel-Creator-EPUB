@@ -151,7 +151,7 @@ class NavigatorMixin:
         if not shown:
             return
         if index == 1:
-            self.refresh_glossary()
+            self.refresh_glossary(recount=True)  # lo escrito desde la última vez cambia las cuentas
         else:
             self.refill_nav()
 
@@ -165,7 +165,7 @@ class NavigatorMixin:
         self.app.save_settings()
         if show:
             if self.nav_tabs.currentIndex() == 1:
-                self.refresh_glossary()
+                self.refresh_glossary(recount=True)
             else:
                 self.refill_nav()
 
@@ -243,7 +243,15 @@ class NavigatorMixin:
             full_text = "\n".join(self.searchable(start, end) for _, start, end, _ in sections)
         else:
             full_text = "\n".join(convert._plain(b) for b in self.app.book.blocks if b.kind in ("p", "heading"))
-        return {term: len(re.findall(rf"(?<!\w){re.escape(term)}(?!\w)", full_text, re.I)) for term in unique}
+        # Una pasada con todos a la vez: uno por término tardaba 6 s con 200 términos en un libro largo
+        counts = dict.fromkeys(unique, 0)
+        by_key = {t.casefold(): t for t in unique}
+        parts = "|".join(re.escape(t) for t in sorted(unique, key=len, reverse=True))
+        for m in re.finditer(rf"(?<!\w)(?:{parts})(?!\w)", full_text, re.I):
+            term = by_key.get(m[0].casefold())
+            if term is not None:
+                counts[term] += 1
+        return counts
 
     def _glossary_signature(self):
         return (tuple(getattr(self.app, "glossary", ()) or ()),

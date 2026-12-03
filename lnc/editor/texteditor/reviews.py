@@ -343,7 +343,9 @@ class ReviewsMixin:
         cursor.setPosition(block.position() + start, QTextCursor.MoveMode.KeepAnchor)  # el cursor, al principio
         self.sheet.setTextCursor(cursor)
         self.sheet.ensureCursorVisible()
+        kinds = self.issue_kinds
         self.hide_bars()
+        self.issue_kinds = kinds
         self.issue_title.setText(f"● {issue.level} · {issue.title}")
         # los de texto, no los del subrayado: el naranja de «Revisar» se leía a 3:1
         self.issue_title.setStyleSheet(f"color: {theme.level_colors(self.app.dark)[issue.level]};")
