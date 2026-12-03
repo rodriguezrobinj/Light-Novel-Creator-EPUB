@@ -84,7 +84,9 @@ def test_websheet_paste_keeps_every_paragraph_and_picture():
             wait_for(lambda: "MEDIO b" in ed.sheet.dumped() and not ed.web_busy, 5)
             middle = [x for x in lines() if "MEDIO" in x]
             ed.do("undo")  # Deshacer de la cinta: lo pegado se deshace entero
-            wait_for(lambda: "MEDIO" not in ed.sheet.dumped() and not ed.web_busy, 5)
+            # y la hoja web recargada: a medio cargar flush_web no vuelca (pisaría el capítulo con el DOM viejo)
+            wait_for(lambda: "MEDIO" not in ed.sheet.dumped() and not ed.web_busy and ed.web.loaded
+                     and ed.web_base is not None, 10)
             undone = [x for x in lines() if "MEDIO" in x or x.startswith("Segundo")]
             js(ed.web, "(function(){var s=document.getElementById('lnc-sheet');"
                        "s.insertBefore(document.createTextNode('SUELTO'), s.children[1]); return 1})()")
@@ -218,7 +220,8 @@ def test_websheet_editor_closes_when_chromium_dies():
             text = " ".join(b.html for b in window.book.blocks)
         finally:
             window.close()
-    assert asked == [None] and not on and "Chromium" in note, (asked, on, note)
+    # una respuesta, nunca la espera eterna: None si murió antes, o la de verdad si contestó antes del kill (lento)
+    assert len(asked) == 1 and not on and "Chromium" in note, (asked, on, note)
     assert covered and back, (covered, back)
     assert closed and "ANTES" in text, (closed, text[:200])
 

@@ -161,7 +161,8 @@ def test_sheet_deleted_paragraphs_fast_with_repeated_lines():
     start = perf_counter()
     assert deleted_paragraphs(sheet.document(), baseline) == {}
     elapsed = perf_counter() - start
-    assert elapsed < 0.3, elapsed
+    # antes del arreglo, 3,2 s; 1 s deja margen a una máquina cargada (OneDrive sincronizando) y lo sigue pillando
+    assert elapsed < 1.0, elapsed
 
 
 def test_sheet_italic_on_illustration_is_noop():
