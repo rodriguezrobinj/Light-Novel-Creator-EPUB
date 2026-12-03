@@ -994,3 +994,41 @@ def test_unknown_words_reports_progress():
     assert any(w == "dijó" for w, _, _ in found), found
     assert seen and seen[0][0] > 0 and seen[-1] == (100, 100), seen
     assert all(a <= b for a, b in zip([d for d, _ in seen], [d for d, _ in seen[1:]])), seen
+
+
+def test_text_editor_dialog_review_and_aside_shortcut():
+    """Revisar → «Diálogos sospechosos» salta los demás avisos y va al de diálogo, también en otro capítulo; F8
+    sigue solo con diálogos hasta cerrar la barra. Ctrl+Alt+D pone «——» con el cursor en medio o envuelve lo
+    elegido."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
+    from PySide6.QtCore import QEvent
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Empieza la frase"),
+                                      B("p", 1, "y sigue aquí."), B("p", 1, "—Vamos —Dijo Ana."),
+                                      B("heading", 2, "Capítulo 2"), B("p", 2, "Texto normal del capítulo."),
+                                      B("p", 2, "—¿Vienes? —Preguntó Subaru.")], [0, 4])
+    sheet = editor.sheet
+    sheet.moveCursor(QTextCursor.MoveOperation.Start)
+    editor.next_dialog()
+    first = editor.issue_title.text(), sheet.textCursor().block().text()
+    editor.next_issue()  # F8: el de diálogo del capítulo 2, no el párrafo partido ni el corto
+    second = editor.issue_title.text(), sheet.textCursor().block().text()
+    kinds_on = editor.issue_kinds
+    editor.next_issue()  # da la vuelta al libro: otra vez el del capítulo 1
+    again = sheet.textCursor().block().text()
+    editor.next_any_issue()  # «Aviso siguiente» del menú: todos los avisos
+    kinds_off = editor.issue_kinds
+    cursor = sheet.textCursor()
+    cursor.movePosition(QTextCursor.MoveOperation.End)
+    sheet.setTextCursor(cursor)
+    ctrl_alt = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+    sheet.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_D, ctrl_alt))
+    sheet.insertPlainText("dijo")
+    typed = sheet.textCursor().block().text()
+    editor.win.done(0)
+    window.close()
+    assert "Mayúscula o minúscula tras el inciso" in first[0] and first[1] == "—Vamos —Dijo Ana.", first
+    assert "Mayúscula o minúscula tras el inciso" in second[0] and second[1].startswith("—¿Vienes?"), second
+    assert kinds_on and kinds_off is None and again == "—Vamos —Dijo Ana.", (kinds_on, kinds_off, again)
+    assert typed.endswith("—dijo—"), typed

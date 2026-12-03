@@ -36,6 +36,8 @@ from lnc.ventana.rows import ON
 from .history import history_entry
 from .settings import FRONT
 
+DIALOG_KINDS = frozenset({"dialog", "dialog-quotes", "dialog-case"})  # avisos de convert.TYPOS sobre diálogos
+
 
 def _ask_note(parent, note):
     """Texto del comentario del revisor (note: el de ahora), o None si se cancela."""
@@ -115,7 +117,8 @@ class ReviewsMixin:
         self.issue_text = QLabel()
         self.issue_text.setWordWrap(True)
         self.issue_fix = _button("Arreglar", self.fix_issue, "accent")
-        close = _button("✕", lambda: (bar.hide(), self.focus_page()))
+        # al cerrar la barra se acaba el repaso de solo diálogos: F8 vuelve a todos los avisos
+        close = _button("✕", lambda: (bar.hide(), setattr(self, "issue_kinds", None), self.focus_page()))
         close.setToolTip("Cerrar")
         column = QVBoxLayout(bar)
         column.setContentsMargins(10, 6, 10, 6)
@@ -141,8 +144,18 @@ class ReviewsMixin:
         return list(self.issues[k]) if original in loaded and editor.block_lines(block) == [original] else []
 
     def block_issue(self, block):
-        issues = self.block_issues(block)
+        kinds = getattr(self, "issue_kinds", None)  # «Diálogos sospechosos»: F8 solo pasa por esos
+        issues = [i for i in self.block_issues(block) if kinds is None or i.kind in kinds]
         return issues[0] if issues else None
+
+    def next_dialog(self):
+        """Revisar → «Diálogos sospechosos»: F8 recorre solo los avisos de diálogos hasta cerrar su barra."""
+        self.issue_kinds = DIALOG_KINDS
+        self.next_issue()
+
+    def next_any_issue(self):
+        self.issue_kinds = None
+        self.next_issue()
 
     @staticmethod
     def issue_range(block, issue):
@@ -249,6 +262,9 @@ class ReviewsMixin:
         """F8: el siguiente aviso desde el cursor, también en los capítulos siguientes, con su barra. En la hoja web,
         el siguiente pintado; al acabar el capítulo, sigue en la hoja con el de los siguientes."""
         if self.web_on:
+            if getattr(self, "issue_kinds", None) is not None:  # la web no sabe filtrar: se sigue en la hoja
+                self.flush_web(lambda: (self.web_done(), self.next_issue()))
+                return
             self.web.call("next", "issue", done=lambda found: found or self.flush_web(
                 lambda: (self.web_done(), self.next_issue())))
             return
@@ -260,9 +276,12 @@ class ReviewsMixin:
             block = block.next()
         order = [s[1:3] for s in self.sections]
         row = order.index(self.current) if self.current in order else 0
+        kinds = getattr(self, "issue_kinds", None)
         for step in range(1, len(order) + 1):
             start, end = order[(row + step) % len(order)]
-            if not any(start <= k < end for k in self.issues):
+            # sin avisos (de los buscados) no se abre: abrir cada capítulo para nada tardaba
+            if not any(start <= k < end and (kinds is None or any(i.kind in kinds for i in found))
+                       for k, found in self.issues.items()):
                 continue
             self.open_section(start, end)
             block = self.sheet.document().firstBlock()
@@ -271,7 +290,8 @@ class ReviewsMixin:
                     return self.show_issue(block)
                 block = block.next()
         self.issue_frame.hide()
-        self.tell("No quedan avisos sin arreglar")
+        self.issue_kinds = None
+        self.tell("No quedan diálogos sospechosos" if kinds else "No quedan avisos sin arreglar")
 
     def goto_issue(self, issue):
         """Va al aviso del informe de calidad: su capítulo, su párrafo y su trozo. Si el párrafo ya se cambió en el
