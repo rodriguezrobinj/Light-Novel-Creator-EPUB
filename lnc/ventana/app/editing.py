@@ -82,6 +82,11 @@ class EditingMixin:
     def edit_glossary(self, parent=None):
         """Glosario de la serie: los nombres y términos como deben ir. El informe avisa de las formas parecidas.
         parent: el editor, que es modal: colgando de él queda encima y se puede usar."""
+        old = getattr(self, "glossary_window", None)
+        if parent is not None and old and shiboken6.isValid(old[0]) and old[0].isVisible() \
+                and old[0].parentWidget() is not parent:
+            old[0].setParent(parent, old[0].windowFlags())  # abierto desde la ventana: el editor modal lo bloqueaba
+            old[0].show()
         if self.raise_tool("glossary_window"):
             return
         win, column = self.dialog("Glosario", parent=parent)

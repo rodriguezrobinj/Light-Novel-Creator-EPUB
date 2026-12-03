@@ -679,7 +679,13 @@ def test_quality_report_finds_english_quotes_in_dialogue():
         "“Hola” —dijo.",  # sin raya inicial
         "Dijo “Hola” y se fue.",
         "—Oni\"s y dragones.",  # apóstrofo suelto, no una pareja
+        "—Oni\"s y Dragon\"s.",  # dos apóstrofos: emparejarlos partiría las palabras
+        "—Dijo:“Ella dijo “no” y se fue”.",  # comillas anidadas
     ])
+    # Lo de dentro de una etiqueta no es texto: un arreglo ahí rompería el enlace
+    assert convert.typography._dialog_case('—Ven —<a href="x —. ana.xhtml">dijo</a> Ana.') == \
+        '—Ven —<a href="x —. ana.xhtml">dijo</a> Ana.'
+    assert convert.typography._dialog_case("<span>—Ven.</span> —Dijo Ana.") == "<span>—Ven.</span> —Dijo Ana."
 
 
 def test_quality_report_fixes_case_after_dialogue_aside():
