@@ -20,7 +20,7 @@ SMALL_GLYPH = 16                                     # px del glifo de un botón
 # Opciones → Editor: cómo es el editor de cada uno. Los que ya existían (editor_nav, editor_dark) se recuerdan también
 # al cambiarlos desde el propio editor
 UNDO_SCOPES = ("Por capítulo", "Todo el libro")
-EDITOR_SIDES = ("La última usada", "Original", "EPUB", "Hoja web")
+EDITOR_SIDES = ("La última usada", "Original", "EPUB", "Hoja web", "Texto original")
 EDITOR_DEFAULTS = {"editor_undo": UNDO_SCOPES[0], "editor_side": EDITOR_SIDES[0], "editor_zoom": 100,
                    "editor_changes": False, "editor_nav": False, "editor_dark": False, "editor_spell": True,
                    "editor_resume": True}

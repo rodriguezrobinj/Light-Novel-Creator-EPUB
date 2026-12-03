@@ -38,13 +38,15 @@ from lnc.util.sidefiles import images as _images
 from .chapter_session import ChapterSessionMixin
 from .code_view import CodeViewMixin
 from .commands import CommandsMixin
+from .epub_device import EPUB_DEVICES, EPUB_FREE, EpubDeviceMixin, _EpubStage
 from .language_tools import LanguageToolsMixin
 from .navigator import NavigatorMixin
 from .reviews import ReviewsMixin, _log_work
 from .ribbon import RibbonMixin
 from .search import SearchMixin
 from .settings import EDITOR_DEFAULTS, EDITOR_SIDES, LOG, REGEX_ERRORS, WEB_TAB
-from .side_panel import EPUB_DEVICES, EPUB_FREE, SidePanelMixin, _EpubStage, _zoom_bar
+from .side_panel import SidePanelMixin, _zoom_bar
+from .source_text import SourceTextMixin, _SourceTextView
 from .web import WebMixin
 
 
@@ -60,6 +62,8 @@ class TextEditor(
     LanguageToolsMixin,
     WebMixin,
     CodeViewMixin,
+    EpubDeviceMixin,
+    SourceTextMixin,
     SidePanelMixin,
     ChapterSessionMixin,
 ):
@@ -240,7 +244,8 @@ class TextEditor(
         self.page_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # Del ancho del texto más largo: al pasar de una ilustración a una página, los botones no se movían de sitio
         self.page_label.setMinimumWidth(max(self.page_label.fontMetrics().horizontalAdvance(text) for text in
-                                            ("Página 8888 de 8888", "Ilustración · pág. 8888")) + 8)
+                                            ("Página 8888 de 8888", "Ilustración · pág. 8888",
+                                             "Párrafo 8888 de 8888")) + 8)
         side = self.side = QWidget()
         side_column = QVBoxLayout(side)
         side_column.setContentsMargins(8, 8, 8, 8)  # con 0 abajo, « ‹ Página n de m › » y − + tocaban la barra de estado
@@ -291,7 +296,16 @@ class TextEditor(
             side_column.addWidget(self.web_box, 1)
             self.web.moved.connect(lambda: self.web_tab() and self.show_web_page(self.web))
         self.shown, self.box, self.page, self.pdf_zoom = None, None, 0, 1.0
-        self.epub_zoom, self.web_zoom = 100, 100  # zoom del panel, cada pestaña el suyo
+        self.epub_zoom, self.web_zoom, self.source_zoom = 100, 100, 100  # zoom del panel, cada pestaña el suyo
+        # Pestaña «Texto original» al final (sin alterar los índices existentes): solo si hay originales guardados
+        self.source_mtime, self.source_done, self.source_by_tr = None, {}, {}
+        self.source_drawn, self.source_blocks, self.source_marked = None, [], None
+        self.text_tab, self.source_text_view = None, None
+        if self.load_source_texts():
+            self.text_tab = self.side_tabs.addTab("Texto original")
+            self.source_text_view = _SourceTextView(self.pick_source_text, self.source_text_menu, self.zoom)
+            self.source_text_view.hide()
+            side_column.addWidget(self.source_text_view, 1)
         # Fuera, de capítulo en capítulo (hojear página a página era lento para cruzar el libro); dentro, de página
         # ◀◀ y no los de saltar pista: Windows los dibuja como emoji azules
         prev_btn = qtk.ArrowButton(-1, lambda: self.step_section(-1), "Capítulo anterior", double=True)
@@ -407,9 +421,13 @@ class TextEditor(
         side = self.option("editor_side")
         if side == "EPUB" and self.side_web is not None:
             self.side_tabs.setCurrentIndex(1)
+        elif side == "Texto original" and self.text_tab is not None:
+            self.side_tabs.setCurrentIndex(self.text_tab)
         elif self.web is not None and (side == "Hoja web" or side == EDITOR_SIDES[0]
                                        and app.settings.get("editor_web", False)):
             self.side_tabs.setCurrentIndex(WEB_TAB)
+        elif self.text_tab is not None and side == EDITOR_SIDES[0] and app.settings.get("editor_source_text", False):
+            self.side_tabs.setCurrentIndex(self.text_tab)
         self.forwarding, self.side_keys = False, qtk._Filter(self.win, self.side_key)
         QApplication.instance().installEventFilter(self.side_keys)
         if self.web is not None:
@@ -422,6 +440,7 @@ class TextEditor(
         sheet.textChanged.connect(lambda: "draft" in self.pending or self.later("draft", DRAFT_MS, self.write_draft))
         sheet.cursorPositionChanged.connect(lambda: self.later("source", 150, self.draw_source))
         sheet.cursorPositionChanged.connect(lambda: self.later("follow", 200, self.follow_cursor))
+        sheet.textChanged.connect(lambda: self.text_tab_shown() and self.later("sourcetext", 200, self.draw_source_text))
         sheet.textChanged.connect(lambda: self.code.isVisible() and not self.applying_code
                                   and self.later("coderefresh", 100, self.refresh_code))
         sheet.cursorPositionChanged.connect(self.update_tools)
@@ -703,8 +722,13 @@ class TextEditor(
         where = f"párrafo {current} de {count}" if current else f"{count} párrafo{'' if count == 1 else 's'}"
         page = self.app.book.blocks[self.source_block()].page
         starts = self.page_starts()
-        self.prev_page.setEnabled(any(p < page for p in starts))
-        self.next_page.setEnabled(any(p > page for p in starts))
+        if self.text_tab_shown() and self.source_blocks:
+            here = self.sheet.textCursor().block().blockNumber()
+            self.prev_page.setEnabled(any(n < here for n in self.source_blocks))
+            self.next_page.setEnabled(any(n > here for n in self.source_blocks))
+        else:
+            self.prev_page.setEnabled(any(p < page for p in starts))
+            self.next_page.setEnabled(any(p > page for p in starts))
         source = "del original" if self.app.book.origin else "del PDF"
         if self.app.book.origin:  # la página en la que está, no la primera de su archivo
             page = self.source_page(self.source_block()) + 1

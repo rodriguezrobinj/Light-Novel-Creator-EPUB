@@ -477,6 +477,8 @@ class RibbonMixin:
         self.refresh_marks()
         if self.shown_issue is not None:
             self.issue_title.setStyleSheet(f"color: {theme.level_colors(dark)[self.shown_issue.level]};")
+        if self.text_tab_shown():
+            self.draw_source_text()
         for button, glyph, size in self.glyphs:
             if shiboken6.isValid(button):
                 button.setIcon(_glyph_icon(glyph, self.glyph_color(glyph), size))
