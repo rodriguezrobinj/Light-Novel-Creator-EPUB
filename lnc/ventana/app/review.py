@@ -191,10 +191,25 @@ def _set_aside(pdf):
     return backup
 
 
+def _valid_snippets(raw):
+    """Valida una lista de fragmentos [{"name": str, "lines": [str]}]; None si el valor no es una lista."""
+    if not isinstance(raw, list):
+        return None
+    return [
+        {"name": item["name"].strip(),
+         "lines": [line for line in item["lines"] if isinstance(line, str) and line.strip()]}
+        for item in raw
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
+        and isinstance(item.get("lines"), list)
+        and any(isinstance(line, str) and line.strip() for line in item["lines"])
+    ]
+
+
 def _inherited(pdf, series):
     """Datos de la serie (INHERITED) de otros tomos de la misma serie en la misma carpeta: cada uno, del más reciente
     que lo tiene (Making Magic: la revisión del EPUB original, sin glosario y más reciente que la del traducido, dejaba
-    el tomo 2 sin glosario). Sin ninguno ahí, lo guardado al revisar otro tomo (_remember_series). {} si no hay."""
+    el tomo 2 sin glosario). Para snippets gana la revisión válida más reciente aunque esté vacía (borrado explícito),
+    validando antes de elegir. Sin ninguno ahí, lo guardado al revisar otro tomo (_remember_series). {} si no hay."""
     found = []
     for path in Path(pdf).parent.glob("*.lnepub.json") if series else ():
         try:
@@ -205,10 +220,29 @@ def _inherited(pdf, series):
             continue
     if not found:  # tomo en otra carpeta
         state = _series_store().get(series.strip().lower(), {}) if series else {}
-        return {name: state[name] for name in INHERITED if name in state}
+        out = {name: state[name] for name in INHERITED if name in state}
+        if "snippets" in out:
+            raw = out["snippets"]
+            valid = _valid_snippets(raw)
+            if valid is not None and (valid or raw == []):
+                out["snippets"] = valid
+            else:
+                out.pop("snippets", None)
+        return out
     found.sort(key=lambda f: f[:2], reverse=True)
     out = {}
     for name in INHERITED:
+        if name == "snippets":
+            for _, _, state in found:
+                if "snippets" not in state:
+                    continue
+                raw = state["snippets"]
+                valid = _valid_snippets(raw)
+                # Gana el más reciente si tiene entradas válidas o si el usuario lo vació explícitamente ([])
+                if valid is not None and (valid or raw == []):
+                    out["snippets"] = valid
+                    break
+            continue
         have = [state[name] for _, _, state in found if name in state]
         if have:
             out[name] = next((v for v in have if v not in ("", [], {})), have[0])
@@ -461,15 +495,9 @@ class ReviewMixin:
         if isinstance(state.get("tr_glossary"), list):
             self.tr_glossary = [[str(a), str(b)] for a, b in (p for p in state["tr_glossary"]
                                                                if isinstance(p, list) and len(p) == 2)]
-        if isinstance(state.get("snippets"), list):
-            self.snippets = [
-                {"name": item["name"].strip(),
-                 "lines": [line for line in item["lines"] if isinstance(line, str) and line.strip()]}
-                for item in state["snippets"]
-                if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
-                and isinstance(item.get("lines"), list)
-                and any(isinstance(line, str) and line.strip() for line in item["lines"])
-            ]
+        valid_snippets = _valid_snippets(state.get("snippets"))
+        if valid_snippets is not None:
+            self.snippets = valid_snippets
         if isinstance(state.get("tr_notes"), str):
             self.tr_notes = state["tr_notes"]
 

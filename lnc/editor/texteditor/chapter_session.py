@@ -101,6 +101,8 @@ class ChapterSessionMixin:
             return
         if self.reading is not None:
             self.stop_reading()
+        if getattr(self, "painter_mode", None) is not None and self.current and (start, end) != self.current:
+            self.disarm_painter()
         self.leave_titles()
         if self.current in self.pages and (start, end) != self.current:
             # setDocument pone el cursor al principio: al volver (también tras «Reemplazar todo») se sigue donde se dejó

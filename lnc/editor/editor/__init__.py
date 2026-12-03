@@ -23,7 +23,7 @@ from PySide6.QtWidgets import QApplication, QCompleter, QTextEdit, QToolTip, QWi
 from lnc.motor import convert
 from lnc.qt.qtk import u16, watch
 
-from . import code_widgets, document, formats, objects, sheet
+from . import code_widgets, document, formats, objects, sheet, sheet_painter
 from .changes import (
     Changes,
     DELETED_THUMB,
@@ -193,4 +193,5 @@ from .html_code import (
 )
 from .objects import PICTURE_FILES, _insert_object, _insert_title, _symbol, object_image
 from .sheet import Look, REPAINT_BATCH, Sheet
+from .sheet_painter import PainterMixin
 from .spelling import CJK, WORD, WORDS, _plural, _spell_server, match_case, start_spell_process, synonyms
