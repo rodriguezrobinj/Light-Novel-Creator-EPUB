@@ -7,6 +7,7 @@ import urllib.parse
 import urllib.request
 
 import pymupdf
+import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QTextCursor
 from PySide6.QtWidgets import (
@@ -15,16 +16,18 @@ from PySide6.QtWidgets import (
     QFrame,
     QInputDialog,
     QLineEdit,
+    QListWidget,
     QHeaderView,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QSpinBox,
     QVBoxLayout,
 )
 
 from lnc.motor import convert
 from lnc.ventana import illustrations
-from lnc.qt import theme
+from lnc.qt import qtk, theme
 from lnc.qt.qtk import Dialog, filedialog, messagebox
 from lnc.qt.qtk import button as _button, label as _label, row as _row
 
@@ -443,3 +446,199 @@ class CommandsMixin:
             self.web.call("ruby", html.escape(base.strip(), quote=False), html.escape(reading.strip(), quote=False))
         elif ok and reading.strip():
             self.sheet.insert_ruby(base.strip(), reading.strip())
+
+    # Copiar formato (brocha, Ctrl+Mayús+C / Ctrl+Mayús+V)
+    def arm_painter(self, mode):
+        """Activa la brocha de copiar formato: 'once' (una aplicación) o 'locked' (hasta Esc o nuevo clic)."""
+        self.painter_mode = mode
+        if hasattr(self, "format_painter_btn") and shiboken6.isValid(self.format_painter_btn):
+            self.format_painter_btn.setChecked(True)
+        if hasattr(self, "sheet") and shiboken6.isValid(self.sheet):
+            self.sheet.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def disarm_painter(self):
+        """Desactiva la brocha de copiar formato y devuelve el cursor normal a la hoja."""
+        self.painter_mode = None
+        if hasattr(self, "format_painter_btn") and shiboken6.isValid(self.format_painter_btn):
+            self.format_painter_btn.setChecked(False)
+        if hasattr(self, "sheet") and shiboken6.isValid(self.sheet):
+            self.sheet.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+
+    def copy_format_action(self, arm=None):
+        """Copia el formato del cursor (hoja Qt o web vía on_sheet) y opcionalmente arma la brocha."""
+        def run():
+            self.painter_format = self.sheet.copy_format()
+            if arm:
+                self.arm_painter(arm)
+            self.tell("Formato copiado · Esc para desactivar" if arm == "locked" else "Formato copiado")
+        self.on_sheet(run)
+
+    def paste_format_action(self):
+        """Aplica el formato copiado a la selección o al párrafo del cursor (hoja Qt o web vía on_sheet)."""
+        if not self.painter_format:
+            self.tell("Copia primero un formato (Ctrl+Mayús+C)")
+            return
+
+        def run():
+            if self.sheet.paste_format(self.painter_format):
+                self.tell("Formato aplicado · Ctrl+Z para deshacer")
+                self.update_tools()
+        self.on_sheet(run)
+
+    def click_format_painter(self):
+        """Clic en «Copiar formato»: copia y arma para una aplicación; si ya estaba activa, la desactiva."""
+        if self.painter_mode is not None:
+            self.disarm_painter()
+            self.tell("Copiar formato desactivado")
+        else:
+            self.copy_format_action(arm="once")
+
+    def double_click_format_painter(self):
+        """Doble clic en «Copiar formato»: deja la brocha fija hasta Esc o volver a pulsar."""
+        if self.painter_format is None or self.painter_mode != "once":
+            self.copy_format_action(arm="locked")
+        else:
+            self.arm_painter("locked")
+            self.tell("Formato copiado · Esc para desactivar")
+
+    def on_sheet_release(self):
+        """Al soltar el ratón en la hoja con la brocha armada, aplica el formato y desarma si era de un uso."""
+        if self.painter_mode is None or self.web_on:
+            return
+        mode = self.painter_mode
+        if self.painter_format and self.sheet.paste_format(self.painter_format):
+            self.tell("Formato aplicado · Ctrl+Z para deshacer")
+            self.update_tools()
+        if mode == "once":
+            self.disarm_painter()
+
+    # Fragmentos reutilizables de la serie
+    def fill_snippets_menu(self):
+        """Rellena Insertar → Fragmentos con los guardados en la serie al abrirse el menú."""
+        menu = self.snippets_menu
+        menu.clear()
+        snippets = getattr(self.app, "snippets", None) or []
+        if snippets:
+            for item in snippets:
+                name = item["name"]
+                lines = list(item["lines"])
+                menu.addAction(name, lambda ls=lines, n=name: (
+                    self.drop_ribbon(), self.insert_snippet_action(ls, n), self.focus_page(), self.update_tools()))
+        else:
+            empty = menu.addAction("Sin fragmentos: elige texto y guárdalo")
+            empty.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Guardar selección como fragmento…", lambda: (
+            self.drop_ribbon(), self.save_snippet_dialog(), self.focus_page(), self.update_tools()))
+        menu.addAction("Administrar fragmentos…", lambda: (
+            self.drop_ribbon(), self.manage_snippets_dialog(), self.focus_page(), self.update_tools()))
+
+    def insert_snippet_action(self, lines, name=""):
+        """Inserta un fragmento tras el párrafo del cursor (en la hoja web, a través de on_sheet)."""
+        def run():
+            if self.sheet.insert_snippet(lines):
+                self.tell(f"Fragmento «{name}» insertado · Ctrl+Z para deshacer" if name
+                          else "Fragmento insertado · Ctrl+Z para deshacer")
+                self.update_tools()
+        self.on_sheet(run)
+
+    def save_snippet_dialog(self, synced=False):
+        """Guarda los párrafos elegidos como un fragmento de la serie."""
+        if self.web_on and not synced:
+            self.web_to_sheet(lambda: self.save_snippet_dialog(True))
+            return
+        lines = self.sheet.selected_lines()
+        if not lines:
+            self.tell("Elige primero el texto que quieres guardar como fragmento")
+            return
+        name = qtk.ask_line(self.win, "Guardar fragmento", "Nombre del fragmento:")
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        snippets = self.app.snippets
+        existing = next((s for s in snippets if s["name"] == name), None)
+        if existing is not None:
+            existing["lines"] = lines
+        else:
+            snippets.append({"name": name, "lines": lines})
+        self.app.save_review()
+        self.fill_snippets_menu()
+        self.tell(f"Fragmento «{name}» guardado en la serie")
+
+    def manage_snippets_dialog(self):
+        """Cuadro para renombrar, borrar y reordenar los fragmentos de la serie."""
+        win = Dialog(self.win)
+        win.setWindowTitle("Administrar fragmentos")
+        win.resize(*theme.DIALOG["m"])
+        listing = QListWidget()
+        preview = QTextEdit()
+        preview.setReadOnly(True)
+        preview.setPlaceholderText("Vista previa del fragmento seleccionado")
+        rename_btn = _button("Renombrar…", lambda: rename())
+        delete_btn = _button("Borrar", lambda: delete(), "warn")
+        up_btn = _button("Subir", lambda: move(-1))
+        down_btn = _button("Bajar", lambda: move(1))
+        close_btn = _button("Cerrar", win.accept, "primary")
+
+        def sync_buttons():
+            row = listing.currentRow()
+            count = listing.count()
+            has = 0 <= row < count
+            rename_btn.setEnabled(has)
+            delete_btn.setEnabled(has)
+            up_btn.setEnabled(has and row > 0)
+            down_btn.setEnabled(has and row < count - 1)
+            preview.setPlainText("\n\n".join(self.app.snippets[row]["lines"]) if has else "")
+
+        def fill(select=None):
+            listing.clear()
+            for item in self.app.snippets:
+                listing.addItem(item["name"])
+            if listing.count():
+                idx = 0 if select is None else max(0, min(select, listing.count() - 1))
+                listing.setCurrentRow(idx)
+            sync_buttons()
+
+        def persist(select=None):
+            self.app.save_review()
+            self.fill_snippets_menu()
+            fill(select)
+
+        def rename(new_name=None):
+            row = listing.currentRow()
+            if not 0 <= row < len(self.app.snippets):
+                return
+            if new_name is None:
+                new_name = qtk.ask_line(win, "Renombrar fragmento", "Nuevo nombre:", self.app.snippets[row]["name"])
+            if new_name and new_name.strip():
+                self.app.snippets[row]["name"] = new_name.strip()
+                persist(row)
+
+        def delete():
+            row = listing.currentRow()
+            if not 0 <= row < len(self.app.snippets):
+                return
+            self.app.snippets.pop(row)
+            persist(row)
+
+        def move(delta):
+            row = listing.currentRow()
+            target = row + delta
+            if not (0 <= row < len(self.app.snippets) and 0 <= target < len(self.app.snippets)):
+                return
+            self.app.snippets[row], self.app.snippets[target] = self.app.snippets[target], self.app.snippets[row]
+            persist(target)
+
+        listing.currentRowChanged.connect(lambda _: sync_buttons())
+        column = QVBoxLayout(win)
+        column.addWidget(_label("Fragmentos guardados en esta serie (disponibles en todos sus tomos):", "muted"))
+        column.addWidget(listing, 2)
+        column.addWidget(_label("Contenido (texto con etiquetas):", "muted"))
+        column.addWidget(preview, 1)
+        column.addLayout(_row(rename_btn, delete_btn, up_btn, down_btn, 1, close_btn))
+        fill()
+        win.parts = {"list": listing, "preview": preview, "rename": rename_btn, "delete": delete_btn,
+                     "up": up_btn, "down": down_btn, "close": close_btn, "fill": fill,
+                     "rename_fn": rename, "delete_fn": delete, "move": move}
+        self.snippets_window = win
+        win.exec()

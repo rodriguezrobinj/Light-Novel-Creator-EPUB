@@ -133,8 +133,8 @@ class FilesMixin:
                  "EPUB de entrada" if book.origin else "PDF")
         # El análisis tal cual, para restaurar versiones sin volver a analizar: las ediciones hacen listas nuevas
         self.pristine = (list(book.blocks), list(book.candidates), book.cover)
-        # Son del libro: llegan con la revisión (el glosario, también heredado de otro tomo)
-        self.glossary, self.tr_glossary, self.comments, self.alts = [], [], [], {}
+        # Son del libro: llegan con la revisión (el glosario y los fragmentos, también heredados de otro tomo)
+        self.glossary, self.tr_glossary, self.snippets, self.comments, self.alts = [], [], [], [], {}
         self.tr_notes, self.editor_at, self.work = "", None, {}
         self.editor_history = {}
         if report is not None and not self.echoes_var.get() and self.spanish():  # el del proceso: sin opciones, en español
