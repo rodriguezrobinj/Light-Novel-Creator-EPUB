@@ -165,6 +165,7 @@ class WebMixin:
             qtk.cancel(self.pending.pop("webview"))
         css = faithful.HORIZONTAL_CSS if self.app.book.vertical and self.app.horizontal_var.get() else ""
         text = websheet.page(lines, objects, head, body, path, css)
+        self.note_scripts(files.get(path))  # el archivo original del capítulo: su head ya va sin <script>
         self.web_gen = getattr(self, "web_gen", 0) + 1
         self.web.load_sheet(files, path, text)
         self.web_lines, self.web_objects, self.web_page = lines, objects, path

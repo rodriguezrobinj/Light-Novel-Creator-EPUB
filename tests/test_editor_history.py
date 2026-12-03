@@ -1188,3 +1188,34 @@ def test_window_editor_joined_paragraphs_box_both():
     window.close()
     assert joined == (72, 100, 320, 150), joined
     assert after_delete == (72, 100, 320, 150), after_delete
+
+
+def test_history_and_draft_from_before_escaped_attributes_still_match():
+    """Hasta PR #58 section_text daba los atributos sin escapar («?a=1&b=2»); ahora «&amp;». El deshacer guardado
+    entonces y un borrador de entonces siguen encajando con el capítulo de ahora."""
+    from lnc.editor.texteditor import history
+    old = 'Ver <a href="https://e.com/?a=1&b=2">web</a>.\n\nOtro párrafo.'
+    new = 'Ver <a href="https://e.com/?a=1&amp;b=2">web</a>.\n\nOtro párrafo.'
+    assert history._history_key(old) == history._history_key(new)
+    assert history.same_tags('<span title="La &quot;A&quot;">x</span> &lt;b> y &amp;') == \
+        '<span title="La "A"">x</span> &lt;b> y &amp;'  # el texto fuera de las etiquetas, igual
+    stored = {}
+    history.history_add(stored, [old, old + "\n\nNuevo."], 1, old)
+    entry = history.history_entry(stored, new + "\n\nNuevo.")
+    assert entry is not None and entry[1] == 1, entry
+
+
+def test_editor_says_once_when_a_chapter_has_scripts():
+    """La vista no ejecuta el JavaScript del libro: si el capítulo lo trae, la barra lo dice una vez por capítulo
+    (el EPUB lo conserva); sin <script>, nada."""
+    from types import SimpleNamespace
+    from lnc.editor.texteditor.side_panel import SidePanelMixin
+    said = []
+    ed = SimpleNamespace(current=(3, 9), tell=said.append)
+    SidePanelMixin.note_scripts(ed, b"<html><body><p>Hola</p></body></html>")
+    SidePanelMixin.note_scripts(ed, b"<html><head><SCRIPT src='a.js'/></head></html>")
+    SidePanelMixin.note_scripts(ed, b"<script>x()</script>")
+    ed.current = (9, 12)
+    SidePanelMixin.note_scripts(ed, b"<script>x()</script>")
+    SidePanelMixin.note_scripts(ed, None)
+    assert len(said) == 2 and "JavaScript" in said[0], said

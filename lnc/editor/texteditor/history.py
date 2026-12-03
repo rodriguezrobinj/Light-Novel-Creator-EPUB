@@ -2,6 +2,8 @@
 
 import difflib
 import hashlib
+import html
+import re
 
 from lnc.motor import convert
 
@@ -15,6 +17,15 @@ def _history_lines(text):
     return [line.strip() for line in text.split("\n\n") if line.strip()]
 
 
+TAG = re.compile(r"""</?[A-Za-z](?:"[^"]*"|'[^']*'|[^<>"'])*>""")
+
+
+def same_tags(line):
+    """La línea con sus atributos sin escapar: hasta PR #58 section_text daba «href="?a=1&b=2"» y ahora
+    «&amp;b=2». Lo guardado antes (historial, borrador) se compara así y sigue encajando."""
+    return TAG.sub(lambda m: html.unescape(m[0]), line)
+
+
 def _history_key(text):
     """Clave del texto de un capítulo en editor_history: sin el número de sus marcas («[Separador 7]»), que cambia
     al añadir o quitar párrafos en otro capítulo, y corta, para guardarla en la revisión. Un «* * *» escrito y una
@@ -23,7 +34,7 @@ def _history_key(text):
     def same(line):
         if m := convert.PICTURE.fullmatch(line):
             return "[Separador]" if m[1] == "Separador" else "[Ilustración]"
-        return "[Separador]" if convert.SCENE_BREAK.fullmatch(line) else convert.TOKEN.sub(r"[\1]", line)
+        return "[Separador]" if convert.SCENE_BREAK.fullmatch(line) else convert.TOKEN.sub(r"[\1]", same_tags(line))
     plain = "\n\n".join(same(line) for line in _history_lines(text))
     return hashlib.sha1(plain.encode("utf-8")).hexdigest()[:20]
 
