@@ -12,6 +12,7 @@ from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QFont, QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QScrollArea,
@@ -30,6 +31,7 @@ from lnc.util import sidefiles
 from lnc.qt import theme
 from lnc.qt.qtk import Dialog, StatusLabel, messagebox
 from lnc.qt.qtk import button as _button, label as _label, row as _row
+from lnc.ventana.pages import DEVICES
 from lnc.ventana.report import issue_key as _issue_key
 from lnc.util.sidefiles import images as _images
 
@@ -42,7 +44,7 @@ from .reviews import ReviewsMixin, _log_work
 from .ribbon import RibbonMixin
 from .search import SearchMixin
 from .settings import EDITOR_DEFAULTS, EDITOR_SIDES, LOG, REGEX_ERRORS, WEB_TAB
-from .side_panel import SidePanelMixin, _zoom_bar
+from .side_panel import EPUB_DEVICES, EPUB_FREE, SidePanelMixin, _EpubStage, _zoom_bar
 from .web import WebMixin
 
 
@@ -241,22 +243,26 @@ class TextEditor(
         self.side_tabs = QTabBar()
         self.side_tabs.addTab("Original")
         self.side_web = None
+        self.epub_box = self.epub_stage = self.web_box = None
+        self.device_box = self.device_combo = self.overflow_btn = None
+        self.epub_device, self.epub_overflows = None, 0
         from lnc.editor import webview
         if webview.available():
             self.side_tabs.addTab("EPUB")
-            self.side_web = webview.EpubView()
+            self.epub_stage = _EpubStage(self.fit_epub_box, lambda: self.app.dark)
+            self.epub_stage.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            self.side_web = webview.EpubView(self.epub_stage)
         self.side_tabs.setDrawBase(False)
         self.side_tabs.currentChanged.connect(self.show_side)
         self.web_path = os.path.join(tempfile.gettempdir(), f"lnepub-vista-editor-{os.getpid()}.epub")
         side_column.addWidget(self.side_tabs, 0, Qt.AlignmentFlag.AlignLeft)
         side_column.addWidget(self.scroll, 1)
-        self.epub_box = self.web_box = None
         if self.side_web is not None:
             self.epub_box = QWidget()
             row = QHBoxLayout(self.epub_box)
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(0)
-            row.addWidget(self.side_web, 1)  # del ancho del panel, como la hoja web
+            row.addWidget(self.epub_stage, 1)  # centrada a proporción del lector elegido, o entera en «Libre»
             row.addWidget(self.side_web.bar)
             self.epub_box.hide()
             side_column.addWidget(self.epub_box, 1)
@@ -265,7 +271,8 @@ class TextEditor(
             self.side_web.page().picked.connect(self.epub_picked)
             self.side_web.page().lined.connect(self.epub_line)
             # al borrarse la página Chromium aún contesta (como en WebSheet._ready): cerrado, nada que marcar
-            self.side_web.paged.connect(lambda _: self.closed or (self.mark_epub(), self.tag_epub()))
+            self.side_web.paged.connect(
+                lambda _: self.closed or (self.mark_epub(), self.tag_epub(), self.check_epub_overflows()))
         if self.web is not None:
             self.side_tabs.addTab("Hoja web")
             self.web_box = QWidget()
@@ -289,8 +296,30 @@ class TextEditor(
         self.side_zoom_bar = _zoom_bar("del panel", 50, 300, 25, round(self.pdf_zoom * 100), self.set_side_zoom,
                                        width=100, min_width=56)
         self.side_zoom, self.zoom_label = self.side_zoom_bar.slider, self.side_zoom_bar.label
-        side_column.addLayout(_row(prev_btn, self.prev_page, self.page_label, self.next_page, next_btn,
-                                   self.source_note, 1, self.side_zoom_bar))
+        controls = [prev_btn, self.prev_page, self.page_label, self.next_page, next_btn, self.source_note]
+        if self.side_web is not None:
+            saved_dev = app.settings.get("editor_device")
+            valid_devs = set(DEVICES) | {EPUB_FREE}
+            self.epub_device = saved_dev if saved_dev in valid_devs else app.device_var.get()
+            if self.epub_device not in valid_devs:
+                self.epub_device = 'E-reader 6"'
+            self.device_combo = QComboBox()
+            for label_text, key in EPUB_DEVICES:
+                self.device_combo.addItem(label_text, key)
+            self.device_combo.setCurrentIndex(max(0, self.device_combo.findData(self.epub_device)))
+            self.device_combo.setToolTip("Tamaño de lector simulado en la vista previa del EPUB")
+            self.device_combo.currentIndexChanged.connect(self.epub_device_changed)
+            self.device_box = QWidget()
+            self.device_box.setLayout(_row(_label("Lector:", "muted"), self.device_combo, spacing=theme.SPACE["tight"]))
+            self.device_box.hide()
+            self.overflow_btn = _button("", self.goto_epub_overflow, "warn")
+            self.overflow_btn.setFlat(True)
+            self.overflow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.overflow_btn.setToolTip("Ir al primer elemento que se sale del ancho del lector")
+            self.overflow_btn.hide()
+            side_column.addWidget(self.overflow_btn, 0, Qt.AlignmentFlag.AlignLeft)
+            controls.append(self.device_box)
+        side_column.addLayout(_row(*controls, 1, self.side_zoom_bar))
         # Sobre la hoja, como «Original | EPUB» del panel: una sola vista a la vez, la hoja o su código HTML
         self.view_tabs = QTabBar()
         self.view_tabs.addTab("Hoja")
