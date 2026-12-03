@@ -412,24 +412,22 @@ class EditingMixin:
         return lines
 
     def insert_snippet(self, lines):
-        """Inserta las líneas de section_text de un fragmento tras el párrafo del cursor, con su formato y en un solo
+        """Inserta las líneas de section_text de un fragmento tras el párrafo del cursor como párrafos nuevos (sin
+        copiar SOURCE del vecino para conservar «Volver al original» y evitar reasignaciones de página), en un solo
         paso de deshacer. True si insertó algo."""
         clean = [line for line in (lines or ()) if isinstance(line, str) and line.strip()]
         if not clean:
             return False
         cursor = self.textCursor()
-        k = self.current_source(cursor.block())
         cursor.beginEditBlock()
         try:
             cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
             f = QTextBlockFormat()
             f.setBottomMargin(SPACE)
             f.setObjectIndex(-1)  # fuera de una lista anterior
-            if k is not None:
-                f.setProperty(SOURCE, k)
             cursor.insertBlock(f, _plain_format())
             first_block = cursor.block()
-            insert_lines(cursor, [(k, line) for line in clean], self.pictures, color=self.color)
+            insert_lines(cursor, [(None, line) for line in clean], self.pictures, color=self.color)
             last_block = cursor.block()
         finally:
             cursor.endEditBlock()

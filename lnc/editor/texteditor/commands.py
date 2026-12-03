@@ -464,13 +464,16 @@ class CommandsMixin:
         if hasattr(self, "sheet") and shiboken6.isValid(self.sheet):
             self.sheet.viewport().setCursor(Qt.CursorShape.IBeamCursor)
 
-    def copy_format_action(self, arm=None):
+    def copy_format_action(self, arm=None, web_hint=False):
         """Copia el formato del cursor (hoja Qt o web vía on_sheet) y opcionalmente arma la brocha."""
         def run():
             self.painter_format = self.sheet.copy_format()
-            if arm:
+            if arm and not self.web_on:
                 self.arm_painter(arm)
-            self.tell("Formato copiado · Esc para desactivar" if arm == "locked" else "Formato copiado")
+            if web_hint:
+                self.tell("Formato copiado: elige el texto y pulsa Ctrl+Mayús+V")
+            else:
+                self.tell("Formato copiado · Esc para desactivar" if arm == "locked" else "Formato copiado")
         self.on_sheet(run)
 
     def paste_format_action(self):
@@ -486,7 +489,12 @@ class CommandsMixin:
         self.on_sheet(run)
 
     def click_format_painter(self):
-        """Clic en «Copiar formato»: copia y arma para una aplicación; si ya estaba activa, la desactiva."""
+        """Clic en «Copiar formato»: en la hoja Qt copia y arma para una aplicación (o la desactiva); en la hoja web
+        solo copia porque Chromium no notifica al soltar el ratón."""
+        if self.web_on:
+            self.disarm_painter()
+            self.copy_format_action(arm=None, web_hint=True)
+            return
         if self.painter_mode is not None:
             self.disarm_painter()
             self.tell("Copiar formato desactivado")
@@ -494,7 +502,11 @@ class CommandsMixin:
             self.copy_format_action(arm="once")
 
     def double_click_format_painter(self):
-        """Doble clic en «Copiar formato»: deja la brocha fija hasta Esc o volver a pulsar."""
+        """Doble clic en «Copiar formato»: deja la brocha fija hasta Esc o volver a pulsar (en la web solo copia)."""
+        if self.web_on:
+            self.disarm_painter()
+            self.copy_format_action(arm=None, web_hint=True)
+            return
         if self.painter_format is None or self.painter_mode != "once":
             self.copy_format_action(arm="locked")
         else:
@@ -542,14 +554,36 @@ class CommandsMixin:
                 self.update_tools()
         self.on_sheet(run)
 
+    @staticmethod
+    def _clean_snippet_lines(raw_lines):
+        """Quita marcas de ilustración/separador ([Ilustración N], [Separador N], [Imagen …]) que dependen del tomo."""
+        clean, dropped = [], False
+        for line in raw_lines:
+            bare = line.strip()
+            if convert.TOKEN.fullmatch(bare) or convert.PICTURE.fullmatch(bare):
+                dropped = True
+                continue
+            stripped = convert.PICTURE.sub("", convert.TOKEN.sub("", line))
+            if stripped != line:
+                dropped = True
+            prefix, body = convert.split_prefix(stripped)
+            if not body.strip():
+                continue
+            clean.append(f"{prefix}{body.strip()}" if prefix else body.strip())
+        return clean, dropped
+
     def save_snippet_dialog(self, synced=False):
-        """Guarda los párrafos elegidos como un fragmento de la serie."""
+        """Guarda los párrafos elegidos como un fragmento de la serie, excluyendo ilustraciones y objetos del tomo."""
         if self.web_on and not synced:
             self.web_to_sheet(lambda: self.save_snippet_dialog(True))
             return
-        lines = self.sheet.selected_lines()
-        if not lines:
+        raw_lines = self.sheet.selected_lines()
+        if not raw_lines:
             self.tell("Elige primero el texto que quieres guardar como fragmento")
+            return
+        lines, dropped = self._clean_snippet_lines(raw_lines)
+        if not lines:
+            self.tell("Las ilustraciones no se guardan en los fragmentos")
             return
         name = qtk.ask_line(self.win, "Guardar fragmento", "Nombre del fragmento:")
         if not name or not name.strip():
@@ -563,7 +597,10 @@ class CommandsMixin:
             snippets.append({"name": name, "lines": lines})
         self.app.save_review()
         self.fill_snippets_menu()
-        self.tell(f"Fragmento «{name}» guardado en la serie")
+        if dropped:
+            self.tell(f"Fragmento «{name}» guardado · Las ilustraciones no se guardan en los fragmentos")
+        else:
+            self.tell(f"Fragmento «{name}» guardado en la serie")
 
     def manage_snippets_dialog(self):
         """Cuadro para renombrar, borrar y reordenar los fragmentos de la serie."""

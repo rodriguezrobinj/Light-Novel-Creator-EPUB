@@ -81,11 +81,14 @@ class TextEditor(
         # ventana de Windows entera (0,19 s de los ~1,5 que tardaba en abrirse)
         win.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        # Esc y la X de la ventana preguntan antes de descartar cambios; con brocha o lectura activa, Esc solo sale de ellas
+        # Esc desarma primero la brocha; la X de la ventana (win.closing) siempre cierra el editor
         # En modo concentración, Esc vuelve a la vista normal antes que nada
-        win.on_reject = lambda: (self.disarm_painter() if self.painter_mode is not None else self.stop_reading()
-                                 if self.reading is not None else self.toggle_focus()
-                                 if self.focused else self.cancel())
+        win.on_reject = lambda: (
+            self.disarm_painter() if self.painter_mode is not None and not win.closing
+            else self.stop_reading() if self.reading is not None
+            else self.toggle_focus() if self.focused
+            else self.cancel()
+        )
         self.focused, self.before_focus = False, []
         QShortcut(QKeySequence("F11"), win, self.toggle_focus)  # también con el foco fuera de la hoja
         QShortcut(QKeySequence("Ctrl+Shift+P"), win, self.open_palette)
@@ -298,8 +301,9 @@ class TextEditor(
         self.shown, self.box, self.page, self.pdf_zoom = None, None, 0, 1.0
         self.epub_zoom, self.web_zoom, self.source_zoom = 100, 100, 100  # zoom del panel, cada pestaña el suyo
         # Pestaña «Texto original» al final (sin alterar los índices existentes): solo si hay originales guardados
-        self.source_mtime, self.source_done, self.source_by_tr = None, {}, {}
-        self.source_drawn, self.source_blocks, self.source_marked = None, [], None
+        self.source_mtime, self.source_done, self.source_by_tr, self.source_by_loose = None, {}, {}, {}
+        self.source_drawn, self.source_fast_key, self.source_blocks = None, None, []
+        self.source_marked, self.source_mark_key = None, None
         self.text_tab, self.source_text_view = None, None
         if self.load_source_texts():
             self.text_tab = self.side_tabs.addTab("Texto original")
@@ -595,6 +599,8 @@ class TextEditor(
         if self.closed or new is None or not shiboken6.isValid(self.web) or not shiboken6.isValid(self.sheet):
             return
         if new is self.web or self.web.isAncestorOf(new):
+            if self.painter_mode is not None:
+                self.disarm_painter()
             self.activate_web()
         elif self.web_on and any(new is w or w.isAncestorOf(new) for w in (self.sheet, self.code)):
             if self.leaving is not None:  # ya se está volcando al salir: no lanzar un segundo flush_web
@@ -722,10 +728,12 @@ class TextEditor(
         where = f"párrafo {current} de {count}" if current else f"{count} párrafo{'' if count == 1 else 's'}"
         page = self.app.book.blocks[self.source_block()].page
         starts = self.page_starts()
-        if self.text_tab_shown() and self.source_blocks:
+        if self.text_tab_shown():
+            row = next((n for n, s in enumerate(self.sections) if s[1:3] == self.current), None)
             here = self.sheet.textCursor().block().blockNumber()
-            self.prev_page.setEnabled(any(n < here for n in self.source_blocks))
-            self.next_page.setEnabled(any(n > here for n in self.source_blocks))
+            self.prev_page.setEnabled(any(n < here for n in self.source_blocks) or (row is not None and row > 0))
+            self.next_page.setEnabled(any(n > here for n in self.source_blocks)
+                                      or (row is not None and row + 1 < len(self.sections)))
         else:
             self.prev_page.setEnabled(any(p < page for p in starts))
             self.next_page.setEnabled(any(p > page for p in starts))
