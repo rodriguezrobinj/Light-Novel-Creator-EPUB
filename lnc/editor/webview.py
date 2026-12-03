@@ -265,6 +265,59 @@ PATCH_JS = """
   return true;
 })(%s, %s)
 """
+# Elementos del cuerpo que se salen a lo ancho de la pantalla del lector: contorno rojo discontinuo (solo en la vista,
+# nunca se guarda en el EPUB) y cuenta de los más exteriores (una tabla ancha cuenta como 1, no tabla + filas + celdas)
+OVERFLOW_JS = """
+(function (color) {
+  if (!document.body) return 0;
+  var style = document.getElementById('lnc-overflow-style');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = 'lnc-overflow-style';
+    (document.head || document.documentElement).appendChild(style);
+  }
+  style.textContent = '[data-lnc-overflow]{outline:2px dashed ' + color + ' !important;outline-offset:-2px;}';
+  document.querySelectorAll('[data-lnc-overflow]').forEach(function (e) {
+    e.removeAttribute('data-lnc-overflow');
+  });
+  var limit = document.documentElement.clientWidth;
+  if (!limit) return 0;
+  var sx = window.scrollX || 0;
+  var skip = {STYLE: 1, SCRIPT: 1, NOSCRIPT: 1, BR: 1, WBR: 1, COL: 1, COLGROUP: 1, SOURCE: 1, TRACK: 1};
+  var all = document.body.querySelectorAll('*');
+  var hits = [];
+  for (var i = 0; i < all.length; i++) {
+    var e = all[i];
+    var tag = (e.tagName || '').toUpperCase();
+    if (skip[tag] || (e.closest && e.closest('#lnc-note'))) continue;
+    var r = e.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    var wide = r.right + sx > limit + 1;
+    if (!wide && e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1) {
+      var cs = getComputedStyle(e);
+      var ov = cs.overflowX || cs.overflow || 'visible';
+      if (ov !== 'visible' || tag === 'PRE') wide = true;
+    }
+    if (wide) hits.push(e);
+  }
+  var top = hits.filter(function (e) {
+    return !hits.some(function (o) { return o !== e && o.contains(e); });
+  });
+  for (var j = 0; j < top.length; j++) top[j].setAttribute('data-lnc-overflow', String(j));
+  window.lncOverflows = top;
+  return top.length;
+})(%s)
+"""
+GOTO_OVERFLOW_JS = """
+(function (i) {
+  var el = (window.lncOverflows && window.lncOverflows[i])
+           || document.querySelector('[data-lnc-overflow="' + i + '"]')
+           || document.querySelector('[data-lnc-overflow]');
+  if (!el) return false;
+  el.scrollIntoView({block: 'center', inline: 'nearest'});
+  return true;
+})(%s)
+"""
 # Modo oscuro de lector: fondo oscuro y letra clara; las ilustraciones, tal cual
 DARK = """
 html, body { background: #1a1a1a !important; color: #ececec !important; }
@@ -428,23 +481,25 @@ if AVAILABLE:
             QTimer.singleShot(60, self.cover, self.cover.hide)
 
         def show_file(self, data, path, size, dark=False, page=0, find=None, override=None):
-            """Muestra path del EPUB data (bytes) como en un lector de size; page: la página (-1: la última);
-            find: un texto que buscar, y se va a su página. override: {ruta: bytes} que sustituyen a los del zip."""
+            """Muestra path del EPUB data (bytes) como en un lector de size (None: tamaño libre del panel);
+            page: la página (-1: la última); find: un texto que buscar, y se va a su página. override: {ruta: bytes}."""
             self.hold()
             self.zip.load(data)
             for name, raw in (override or {}).items():
                 clean = _clean_zip_path(name)
                 if clean:
                     self.zip.files[clean] = raw
-            self.size_, self.dark, self.page_, self.target = tuple(size), dark, page, find
+            self.size_ = tuple(size) if size is not None else None
+            self.dark, self.page_, self.target = dark, page, find
             self._want_end = page < 0
             self.fit()
             clean_path = _clean_zip_path(path) or path.lstrip("/")
             self.setUrl(QUrl("epub:///" + quote(clean_path, safe="/")))
 
         def fit(self):
-            """El zoom: el ancho del lector al de la vista, por el de quien la mira."""
-            self.setZoomFactor(max(0.25, min(5.0, self.width() / max(self.size_[0], 1) * self.scale)))
+            """El zoom: el ancho del lector al de la vista, por el de quien la mira (en modo libre, 1 × scale)."""
+            factor = self.scale if self.size_ is None else self.width() / max(self.size_[0], 1) * self.scale
+            self.setZoomFactor(max(0.25, min(5.0, factor)))
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
@@ -494,6 +549,18 @@ if AVAILABLE:
             self.page().runJavaScript(MARK_JS % (json.dumps(text), json.dumps(color), int(nth), int(image),
                                                  int(line)), WORLD)
 
+        def overflows(self, done, color=None):
+            """Busca y marca los elementos que se salen a lo ancho; done(cuántos)."""
+            if color is None:
+                from lnc.qt import theme
+                color = theme.colors(self.dark)["warn"]
+            self.page().runJavaScript(OVERFLOW_JS % json.dumps(color), WORLD,
+                                      _alive(self, lambda n: done(int(n or 0))))
+
+        def goto_overflow(self, index=0):
+            """Lleva a la vista el elemento desbordado n.º index (por defecto el primero)."""
+            self.page().runJavaScript(GOTO_OVERFLOW_JS % int(index), WORLD)
+
         def _loaded(self, ok):
             if not ok:
                 self.loads += 1
@@ -501,7 +568,8 @@ if AVAILABLE:
                 self.cover.hide()
                 self.paged.emit(0)
                 return
-            pad_x, pad_y = round(self.size_[0] * 0.06), round(self.size_[1] * 0.04)
+            w, h = self.size_ if self.size_ is not None else (max(self.width(), 1), max(self.height(), 1))
+            pad_x, pad_y = round(w * 0.06), round(h * 0.04)
             css = SCROLLED % {"pad_x": pad_x, "pad_y": pad_y, "pad_y2": pad_y * 2}
             css += DARK if self.dark else ""
             self.page().runJavaScript(SCROLL_JS, WORLD)
