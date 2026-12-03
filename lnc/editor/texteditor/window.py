@@ -301,8 +301,9 @@ class TextEditor(
         self.shown, self.box, self.page, self.pdf_zoom = None, None, 0, 1.0
         self.epub_zoom, self.web_zoom, self.source_zoom = 100, 100, 100  # zoom del panel, cada pestaña el suyo
         # Pestaña «Texto original» al final (sin alterar los índices existentes): solo si hay originales guardados
-        self.source_mtime, self.source_done, self.source_by_tr = None, {}, {}
-        self.source_drawn, self.source_blocks, self.source_marked = None, [], None
+        self.source_mtime, self.source_done, self.source_by_tr, self.source_by_loose = None, {}, {}, {}
+        self.source_drawn, self.source_fast_key, self.source_blocks = None, None, []
+        self.source_marked, self.source_mark_key = None, None
         self.text_tab, self.source_text_view = None, None
         if self.load_source_texts():
             self.text_tab = self.side_tabs.addTab("Texto original")
@@ -727,10 +728,12 @@ class TextEditor(
         where = f"párrafo {current} de {count}" if current else f"{count} párrafo{'' if count == 1 else 's'}"
         page = self.app.book.blocks[self.source_block()].page
         starts = self.page_starts()
-        if self.text_tab_shown() and self.source_blocks:
+        if self.text_tab_shown():
+            row = next((n for n, s in enumerate(self.sections) if s[1:3] == self.current), None)
             here = self.sheet.textCursor().block().blockNumber()
-            self.prev_page.setEnabled(any(n < here for n in self.source_blocks))
-            self.next_page.setEnabled(any(n > here for n in self.source_blocks))
+            self.prev_page.setEnabled(any(n < here for n in self.source_blocks) or (row is not None and row > 0))
+            self.next_page.setEnabled(any(n > here for n in self.source_blocks)
+                                      or (row is not None and row + 1 < len(self.sections)))
         else:
             self.prev_page.setEnabled(any(p < page for p in starts))
             self.next_page.setEnabled(any(p > page for p in starts))
