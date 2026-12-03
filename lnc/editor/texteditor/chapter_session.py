@@ -473,6 +473,8 @@ class ChapterSessionMixin:
     def save(self, then=None):
         """Aplica solo lo que cambió: un párrafo rehecho pierde su página del PDF, y un título rehecho su tipo.
         then: lo que se hace con el editor ya cerrado (la página nueva)."""
+        if not self.confirm_close_css():
+            return
         if getattr(self, "web_on", False):  # lo escrito en la hoja web, primero a la hoja
             self.flush_web(lambda: (self.web_done(), self.save(then)))
             return
@@ -540,6 +542,8 @@ class ChapterSessionMixin:
     def cancel(self, _=None, asked=False):
         if self.web_on and not asked:  # lo último escrito en la web cuenta: se pregunta a la hoja antes
             self.web.call("state", done=lambda st: (self.web_polled(st), self.cancel(asked=True)))
+            return
+        if not self.confirm_close_css():
             return
         if self.dirty() and not messagebox.askyesno(
                 "Descartar cambios", "El texto tiene cambios sin guardar. ¿Descartarlos?", parent=self.win):

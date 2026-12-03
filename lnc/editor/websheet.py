@@ -405,7 +405,7 @@ SHEET_JS = DIFF_JS + r"""
           var r = document.createRange();
           r.selectNodeContents(sheet);
           var frag = r.createContextualFragment(op[2].join(''));
-          Array.prototype.forEach.call(frag.children, function (e) { if (lnc.orig) lnc.orig.set(e, lnc.inner(e)); });
+          Array.prototype.forEach.call(frag.children, function (e) { if (lnc.orig) lnc.orig.set(e, lnc.sig(e)); });
           sheet.insertBefore(frag, after);
         });
       } catch (e) { return false; }
@@ -481,6 +481,18 @@ SHEET_JS = DIFF_JS + r"""
     },
     stopReading: function () { lnc.reading = null; lnc.paint(); },
     cmd: function (name, value) { sheet.focus(); document.execCommand('styleWithCSS', false, false); document.execCommand(name, false, value || null); },
+    align: function (how, toggle) {  // alineación del párrafo en el deshacer de Chromium (títulos y objetos no)
+      var b = here();
+      if (!b || b.classList.contains('lnc-obj') || /^h[1-6]$/i.test(b.tagName)) return '';
+      var cur = getComputedStyle(b).textAlign;
+      if (cur === 'start') cur = 'left';
+      var target = (toggle && cur === how) ? 'left' : (how || 'left');
+      var cmd = {left: 'justifyLeft', center: 'justifyCenter', right: 'justifyRight', justify: 'justifyFull'}[target];
+      if (!cmd) return '';
+      sheet.focus();
+      document.execCommand(cmd, false, null);
+      return lnc.dump();
+    },
     css: function (name, value) {  // color o letra: un <span style>
       sheet.focus(); document.execCommand('styleWithCSS', false, true); document.execCommand(name, false, value);
       document.execCommand('styleWithCSS', false, false);
@@ -523,7 +535,7 @@ SHEET_JS = DIFF_JS + r"""
         d.levels.map(function (c, n) { return '::highlight(lnc-issue-' + n + '){text-decoration: underline wavy ' + c + ';}'; }).join('');
       if (!lnc.orig) {  // cómo era cada párrafo al cargar: el que cambia pierde sus avisos y es un cambio
         lnc.orig = new WeakMap();
-        Array.prototype.forEach.call(sheet.children, function (b) { lnc.orig.set(b, lnc.inner(b)); });
+        Array.prototype.forEach.call(sheet.children, function (b) { lnc.orig.set(b, lnc.sig(b)); });
         lnc.count = sheet.children.length;
       }
       lnc.paint();
@@ -541,7 +553,8 @@ SHEET_JS = DIFF_JS + r"""
     },
     setSpell: function (words) { lnc.marks.spell = new Set(JSON.parse(words)); lnc.paint(); },
     showChanges: function (on) { lnc.marks.show = on; lnc.paint(); },
-    edited: function (b) { return lnc.marks.changed.has(b) || !lnc.orig || !lnc.orig.has(b) || lnc.orig.get(b) !== lnc.inner(b); },
+    sig: function (b) { return b.tagName.toLowerCase() + '|' + (b.getAttribute('class') || '') + '|' + (b.getAttribute('style') || '') + '|' + lnc.inner(b); },
+    edited: function (b) { return lnc.marks.changed.has(b) || !lnc.orig || !lnc.orig.has(b) || lnc.orig.get(b) !== lnc.sig(b); },
     // el HTML del párrafo sin las marcas de lo quitado (en XHTML, con xmlns y quizá como <span …/>)
     inner: function (b) { return b.innerHTML.replace(/<span\b[^>]*\bclass="lnc-del"[^>]*?(?:\/>|><\/span>)/g, ''); },
     ranges: function (b, text, near) {  // Range de text en el párrafo b, la aparición más cercana a near
@@ -866,16 +879,21 @@ def _zip_files(origin):
     return dict(_ZIP_CACHE[1])
 
 
-def style_attr(value):
-    """Un atributo style como lo escribe la app: «k: v; k: v», sin «;» final, 0px como 0 y sin lo que pone la
-    propia hoja (caret-color)."""
-    decls = []
+def _style_decls(value):
+    """Declaraciones normalizadas de un atributo style: {clave: valor}, sin caret-color y con 0px como 0."""
+    decls = {}
     for part in (value or "").split(";"):
         key, _, val = part.partition(":")
         key, val = key.strip().lower(), " ".join(val.split())
         if key and val and key != "caret-color":
-            decls.append(f"{key}: {re.sub(r'(?<![\d.])0px\b', '0', val)}")
-    return "; ".join(decls)
+            decls[key] = re.sub(r"(?<![\d.])0px\b", "0", val)
+    return decls
+
+
+def style_attr(value):
+    """Un atributo style como lo escribe la app: «k: v; k: v», sin «;» final, 0px como 0 y sin lo que pone la
+    propia hoja (caret-color)."""
+    return "; ".join(f"{k}: {v}" for k, v in _style_decls(value).items())
 
 
 def clean(inner):
@@ -913,8 +931,67 @@ def web_position(table, pos):
     return next((k for k, at in enumerate(table) if at >= pos), len(table) - 1)
 
 
+def _normalize_block_align(tag, values, kept_openings):
+    """Traduce el text-align que pone Chromium (justifyCenter/Right/Left/Full) a las clases/marcas de la hoja Qt
+    (<center>, <derecha>, <marco centro>…) y quita style="text-align: left" redundantes."""
+    decls = _style_decls(values.get("style", ""))
+    legacy = values.pop("align", "").strip().lower() if tag in ("p", "div", "blockquote") else ""
+    align = decls.get("text-align", "").lower().removesuffix("!important").strip()
+    if not align and legacy in ("left", "center", "right", "justify"):
+        align = legacy
+    if not align:
+        return values
+    raw_attrs = "".join(f' {k}="{html.escape(v)}"' for k, v in values.items() if k != "style" or v)
+    if f"<{tag}{raw_attrs}>" in kept_openings:
+        return values
+    classes = values.get("class", "").split()
+    other_attrs = {k for k in values if k not in ("class", "style")}
+    other_styles = set(decls) - {"text-align"}
+    # Párrafo simple o con clase propia de alineación/recuadro: como editor.Sheet (sin style suelto en el EPUB)
+    if tag == "p" and not other_attrs and not other_styles:
+        if not classes or classes in (["center"], ["right"]):
+            if align in ("center", "right"):
+                values["class"] = align
+                decls.pop("text-align", None)
+            elif align in ("left", "start"):
+                values.pop("class", None)
+                decls.pop("text-align", None)
+            elif align == "justify":
+                values.pop("class", None)
+                decls["text-align"] = "justify"
+            values["style"] = "; ".join(f"{k}: {v}" for k, v in decls.items())
+            return values
+        if classes and classes[0] == "marco" and set(classes[1:]) <= (set(convert.BOX_KINDS) | {"center", "right"}):
+            base = [c for c in classes if c not in ("center", "right")]
+            if align in ("center", "right"):
+                values["class"] = " ".join(base + [align])
+                decls.pop("text-align", None)
+            elif align in ("left", "start"):
+                values["class"] = " ".join(base)
+                decls.pop("text-align", None)
+            elif align == "justify":
+                values["class"] = " ".join(base)
+                decls["text-align"] = "justify"
+            values["style"] = "; ".join(f"{k}: {v}" for k, v in decls.items())
+            return values
+    # Párrafo con clase/atributos del libro: conserva center/right/justify; quita left si la clase no alinea distinto
+    if align in ("left", "start"):
+        without = {k: v for k, v in decls.items() if k != "text-align"}
+        test_vals = dict(values)
+        test_vals["style"] = "; ".join(f"{k}: {v}" for k, v in without.items())
+        test_attrs = "".join(f' {k}="{html.escape(v)}"' for k, v in test_vals.items() if k != "style" or v)
+        if editor.paragraph_look(f"<{tag}{test_attrs}>")[1].get("align", "") in ("", "left", "start"):
+            decls.pop("text-align", None)
+    elif legacy and "text-align" not in decls:
+        decls["text-align"] = align
+    values["style"] = "; ".join(f"{k}: {v}" for k, v in decls.items())
+    return values
+
+
 def lines_of(dumped, known=()):
     """lnc.dump() (JSON) -> texto para la hoja de Qt (como editor.dump), con las ilustraciones como sus marcas."""
+    known = list(known)
+    kept_openings = {m[0] for old in known if (m := convert.OPENING.match(old))}
     code = []
     for item in json.loads(dumped):
         if item.get("token"):
@@ -922,6 +999,7 @@ def lines_of(dumped, known=()):
             continue
         values = {k: (style_attr(v) if k == "style" else v) for k, v in item["attrs"].items()
                   if k not in ("contenteditable", "spellcheck", "data-token") and not k.startswith("data-lnc")}
+        values = _normalize_block_align(item["tag"], values, kept_openings)
         attrs = "".join(f' {k}="{html.escape(v)}"' for k, v in values.items() if k != "style" or v)
         if item["tag"] == "hr":  # <hr/> no tiene innerHTML: sin esto se borraba al editar la hoja web
             code.append(f"<hr{attrs}/>")
@@ -950,6 +1028,8 @@ def sources(book, start, end, lines, pictures, horizontal=False):
     head, body_attrs = "", ""
     if origin and first:
         files = _zip_files(origin)
+        for name, css_text in (book.css_overrides or {}).items():
+            files[name] = css_text.encode("utf-8")
         text = files.get(first, b"").decode("utf-8", "replace")
         # lo que el editor escribe con clases propias (versalitas, recuadro): al EPUB van con él (faithful)
         head = _head_css(_sheet_head(text), convert.MARKUP_CSS)
@@ -957,7 +1037,8 @@ def sources(book, start, end, lines, pictures, horizontal=False):
         body_attrs = _EVENT_ATTR.sub("", b[1]) if b else ""
         path = first
     else:
-        files["lnc/estilo.css"] = (convert.BASE_CSS + convert.STYLES["Clásico"]).encode()
+        extra = (book.css_overrides or {}).get("OEBPS/style.css", "")
+        files["lnc/estilo.css"] = (convert.BASE_CSS + convert.STYLES["Clásico"] + extra).encode("utf-8")
         head = ('<head><meta charset="utf-8"/><title>Hoja</title>'
                 '<link rel="stylesheet" type="text/css" href="estilo.css"/></head>')
         path = "lnc/hoja.xhtml"

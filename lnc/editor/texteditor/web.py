@@ -32,13 +32,55 @@ class WebMixin:
     def web_undo(self, redo):
         """Deshacer (o rehacer) en la hoja web; sin nada que deshacer en Chromium, lo hecho por la hoja de Qt (lo que
         pasó por on_sheet, o lo escrito antes de cambiar de capítulo) se deshace allí."""
+        gen, section = self.web_gen, self.current
+
         def done(ok):
             doc = self.sheet.document()
-            if not ok and self.book_wide():  # lo de otro capítulo: se pasa a él y se sigue en la hoja
+            if ok:
+                # sincroniza al instante con la hoja de Qt (por ej. al deshacer alineación en Chromium)
+                self.web.call("dump", done=lambda d: (self.web_on and not self.web_busy and gen == self.web_gen
+                                                      and section == self.current and self.web_section == self.current
+                                                      and self.take_web(d)))
+                self.poll_web()
+            elif not ok and self.book_wide():  # lo de otro capítulo: se pasa a él y se sigue en la hoja
                 self.flush_web(lambda: (self.web_done(), self.book_step(redo)))
             elif not ok and (doc.isRedoAvailable() if redo else doc.isUndoAvailable()):
                 self.on_sheet(self.sheet.redo if redo else self.sheet.undo)
         self.web.call("undo", redo, done=done)
+
+    def web_align(self, how, toggle=False):
+        """Alineación del párrafo nativa en Chromium (execCommand, dentro de su pila de deshacer)."""
+        gen, section = self.web_gen, self.current
+
+        def done(dumped):
+            if (dumped and self.web_on and not self.web_busy and gen == self.web_gen
+                    and section == self.current and self.web_section == self.current):
+                self.take_web(dumped)
+                self.poll_web()
+        self.web.call("align", how, toggle, done=done)
+
+    def reload_web_for_css(self):
+        """Recarga la hoja web con el CSS actual del libro; si web_on está activo, vuelca antes de recargar."""
+        if self.web is None or self.closed:
+            return
+        self.web_rev = None
+        if hasattr(self.web, "profile_"):
+            self.web.profile_.clearHttpCache()  # evita reutilizar la hoja .css anterior de la caché en memoria
+        if not self.web_tab() or not self.current or self.current[0] < 0:
+            return
+        if self.web_on:
+            in_css = self.css_panel_focused()
+
+            def after_flush():
+                if self.closed:
+                    return
+                if in_css:
+                    self.web_done()
+                if self.web_tab() and self.current and self.current[0] >= 0:
+                    self.load_web(active=not in_css)
+            self.flush_web(after_flush)
+        else:
+            self.load_web(active=False)
 
     def toggle_web(self):
         """La pestaña «Hoja web» del panel, o vuelta a «Original»."""
@@ -204,7 +246,11 @@ class WebMixin:
         """La hoja web volvió de on_sheet con su selección: lo pulsado mientras tanto, ahora."""
         self.web_busy = False
         if self.web_queue:
-            self.on_sheet(self.web_queue.pop(0))
+            queued = self.web_queue.pop(0)
+            if isinstance(queued, tuple):
+                self.do(queued[0], *queued[1])
+            else:
+                self.on_sheet(queued)
 
     def web_index(self, block):
         """Número del párrafo de la hoja web (hijo de la hoja, como los carga load_web) del bloque de la hoja."""

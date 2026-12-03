@@ -38,6 +38,7 @@ from lnc.util.sidefiles import images as _images
 from .chapter_session import ChapterSessionMixin
 from .code_view import CodeViewMixin
 from .commands import CommandsMixin
+from .css_panel import CssPanelMixin
 from .epub_device import EPUB_DEVICES, EPUB_FREE, EpubDeviceMixin, _EpubStage
 from .language_tools import LanguageToolsMixin
 from .navigator import NavigatorMixin
@@ -59,6 +60,7 @@ class TextEditor(
     CommandsMixin,
     ReviewsMixin,
     NavigatorMixin,
+    CssPanelMixin,
     LanguageToolsMixin,
     WebMixin,
     CodeViewMixin,
@@ -372,14 +374,17 @@ class TextEditor(
         self.split.addWidget(self.nav_panel())
         self.split.addWidget(self.files_panel())
         self.split.addWidget(left)
+        self.split.addWidget(self.css_panel_widget())
         self.split.addWidget(side)
         self.split.setStretchFactor(2, 1)
-        self.split.setStretchFactor(3, 1)
+        self.split.setStretchFactor(3, 0)
+        self.split.setStretchFactor(4, 1)
         # Con navegación, archivos y panel derecho la hoja quedaba en 120 px: un párrafo largo partido letra a letra
         # tardaba 0,16 s por tecla al maquetarse (caos del editor, semilla 23)
         left.setMinimumWidth(360)
         self.split.setCollapsible(2, False)
-        self.split.splitterMoved.connect(lambda *_: self.later("panel", 80, self.redraw))
+        self.split.splitterMoved.connect(lambda *_: (self.later("panel", 80, self.redraw),
+                                                     self.later("csswidth", 200, self.save_css_width)))
         column.addWidget(self.split, 1)
         # Barra de estado como Word: dónde estás y el zoom del texto
         # Recortadas y con el sitio que sobra: un aviso que aparece o se va no mueve lo de la derecha
@@ -563,7 +568,8 @@ class TextEditor(
     def center(self):
         """Barra divisoria al medio y el párrafo del cursor a la vista."""
         if shiboken6.isValid(self.split):
-            self.split.setSizes([240, 240, 10 ** 4, 10 ** 4])  # navegación y archivos (si se ven), hoja y PDF a medias
+            css_w = self.css_panel_width() if hasattr(self, "css_panel") and not self.css_panel.isHidden() else 0
+            self.split.setSizes([240, 240, 10 ** 4, css_w, 10 ** 4])  # navegación, archivos, hoja, CSS y panel lateral
             self.sheet.ensureCursorVisible()
 
     def side_key(self, event):
@@ -698,6 +704,8 @@ class TextEditor(
         for job in self.pending.values():
             qtk.cancel(job)
         self.pending.clear()
+        self._stop_css_timers()
+        self.revert_css_provisional()
         self.closed = True
         QApplication.instance().removeEventFilter(self.side_keys)
         if self.web is not None and shiboken6.isValid(self.web):  # lo que Chromium conteste ya no tiene a quién

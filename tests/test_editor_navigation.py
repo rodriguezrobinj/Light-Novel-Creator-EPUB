@@ -638,10 +638,11 @@ def test_editor_file_explorer():
     where = ed.files.visualItemRect(groups["Estilos"].child(0)).center()
     QTest.mouseClick(ed.files.viewport(), Qt.MouseButton.LeftButton, pos=where)  # doble clic como el ratón
     QTest.mouseDClick(ed.files.viewport(), Qt.MouseButton.LeftButton, pos=where)
-    viewer = ed.file_view
-    shown = viewer.findChild(app.editor.CodeEdit)
+    panel = ed.css_panel
+    shown = panel.parts["code"]
     css, is_css_edit, read_only = shown.toPlainText(), isinstance(shown, app.editor.CssEdit), shown.isReadOnly()
-    viewer.close()
+    css_docked = not panel.isHidden() and ed.file_view is None
+    panel.parts["cancel"].click()
     remembered = window.settings.get("editor_files")
     ed.win.done(0)
     window.close()
@@ -662,7 +663,7 @@ def test_editor_file_explorer():
     assert list(groups) == ["Texto", "Estilos", "Imágenes", "Tipos de letra", "Miscelánea"], list(groups)
     assert texts[:3] == ["cubierta.xhtml", "titulo.xhtml", "capitulo01.xhtml"], texts
     assert opened == expected, (opened, expected)
-    assert ".lucida" in css and is_css_edit and not read_only, (css, is_css_edit, read_only)
+    assert ".lucida" in css and is_css_edit and not read_only and css_docked, (css, is_css_edit, read_only, css_docked)
     assert css_size.endswith(" B") and css_size[0].isdigit(), css_size  # el peso de cada archivo, a su lado
     assert remembered is True and shown_again and window2.settings["editor_files"] is False
     assert group.text(0) == "Texto" and "sec001.xhtml" in names and "cover.xhtml" in names, names
@@ -697,17 +698,21 @@ def test_editor_file_explorer_opens_one_window():
             root.update()
 
     double_click(groups["Estilos"].child(0), 3)
+    css_dialogs, css_visible = len(viewers()), not ed.css_panel.isHidden()
+    double_click(groups["Imágenes"].child(0), 3)
     same = len(viewers())
     double_click(groups["Miscelánea"].child(0), 2)
     other = len(viewers())
     title = ed.file_view.windowTitle()
     ed.file_view.close()
     root.update()
-    double_click(groups["Estilos"].child(0), 1)  # cerrada la de antes, abre otra
+    double_click(groups["Imágenes"].child(0), 1)  # cerrada la de antes, abre otra
     reopened = len(viewers())
     ed.file_view.close()
+    ed.css_panel.parts["cancel"].click()
     ed.win.done(0)
     window.close()
+    assert css_dialogs == 0 and css_visible, (css_dialogs, css_visible)
     assert same == 1, same
     assert other == 1 and title == groups["Miscelánea"].child(0).text(0), (other, title)
     assert reopened == 1, reopened
