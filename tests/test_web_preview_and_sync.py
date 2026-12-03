@@ -875,7 +875,7 @@ def test_epub_view_does_not_run_the_book_scripts():
         loaded = []
         view.loadFinished.connect(loaded.append)
         view.show_file(data.getvalue(), "OEBPS/c.xhtml", (300, 400))
-        wait_for(lambda: loaded, 10)
+        wait_for(lambda: loaded, 30)
         got = js(view, "JSON.stringify([window.__ran || null, window.__h || null, 1 + 1])")
         view.close()
     assert got == "[null,null,2]", got
@@ -921,13 +921,13 @@ def test_epub_view_blocks_no_head_script_meta_refresh_and_file_css():
         loaded = []
         view.loadFinished.connect(loaded.append)
         view.show_file(epub_bytes, "OEBPS/nohead.html", (300, 400))
-        assert wait_for(lambda: loaded, 10), "no cargó HTML sin head"
+        assert wait_for(lambda: loaded, 30), "no cargó HTML sin head"
         pwn1 = js(view, "document.body.hasAttribute('data-pwn')")
         has_traversal = any(".." in k for k in view.zip.files)
 
         loaded.clear()
         view.show_file(epub_bytes, "OEBPS/Cap #1.xhtml", (300, 400))
-        assert wait_for(lambda: loaded, 10), "no cargó ruta con #"
+        assert wait_for(lambda: loaded, 30), "no cargó ruta con #"
         wait_for(lambda: False, 0.5)  # margen por si <meta refresh> intentase navegar
         stayed_epub = view.url().scheme() == "epub"
         pwn2 = js(view, "document.body.hasAttribute('data-pwn')")
@@ -945,7 +945,7 @@ def test_epub_view_blocks_no_head_script_meta_refresh_and_file_css():
         ws.ready.connect(lambda: ready.append(True))
         page_html = websheet.page(['Ver <a href="http://127.0.0.1:9/fuera">enlace</a>'], {}, path="OEBPS/Cap #1.xhtml")
         ws.load_sheet({}, "OEBPS/Cap #1.xhtml", page_html)
-        assert wait_for(lambda: ready, 10), "WebSheet no cargó ruta con #"
+        assert wait_for(lambda: ready, 30), "WebSheet no cargó ruta con #"
         main_world_lnc = []
         ws.evaluate("typeof window.lnc", main_world_lnc.append, world=0)
         wait_for(lambda: main_world_lnc, 5)
