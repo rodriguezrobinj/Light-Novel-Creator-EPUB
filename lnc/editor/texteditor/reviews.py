@@ -169,17 +169,33 @@ class ReviewsMixin:
         return qtk.u16(text, start), qtk.u16(text, end)
 
     def refresh_marks(self):
-        """Marcas de la hoja, como Word: ondulado bajo el trozo exacto de cada aviso, del color de su gravedad, y
-        barrita en el margen de los párrafos cambiados. Solo se pintan: no se guardan ni entran en deshacer."""
+        """Marcas de la hoja, como Word: ondulado bajo el trozo exacto de cada aviso, del color de su gravedad,
+        resaltado opcional del glosario y barrita en el margen de los párrafos cambiados. Solo se pintan: no se
+        guardan ni entran en deshacer."""
         if not shiboken6.isValid(self.sheet) or self.current not in self.pages:
             return
         colors = theme.mark_colors(self.app.dark)
-        selections, changed, issues = [], self.sheet.changed_blocks(), 0
+        glossary_pat = (self.glossary_pattern()
+                        if getattr(self, "glossary_marks_box", None) and self.glossary_marks_box.isChecked()
+                        else None)
+        glossary_bg = QColor(colors["glossary"]) if glossary_pat else None
+        glossary_marks, selections, changed, issues = [], [], self.sheet.changed_blocks(), 0
         nav = {"Títulos": [], "Avisos": [], "Comentarios": [], "Cambios": [(b, b.text()) for b in changed]}
         block = self.sheet.document().firstBlock()
         while block.isValid():
             if block.blockFormat().property(editor.HEADING):
                 nav["Títulos"].append((block, block.text()))
+            if glossary_pat is not None:
+                text = block.text()
+                if text:
+                    for m in glossary_pat.finditer(text):
+                        selection = QTextEdit.ExtraSelection()
+                        selection.format.setBackground(glossary_bg)
+                        cursor = QTextCursor(block)
+                        cursor.setPosition(block.position() + qtk.u16(text, m.start()))
+                        cursor.setPosition(block.position() + qtk.u16(text, m.end()), QTextCursor.MoveMode.KeepAnchor)
+                        selection.cursor = cursor
+                        glossary_marks.append(selection)
             for issue in self.block_issues(block):
                 if issue.kind == "comment":
                     nav["Comentarios"].append((block, issue.problem))
@@ -205,6 +221,10 @@ class ReviewsMixin:
                 selection.cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
                 selections.insert(0, selection)
             block = block.next()
+        if glossary_marks:
+            # Debajo de avisos y comentarios (y sobre la lectura en voz alta) para no tapar subrayados
+            at = 1 if selections and not isinstance(self.reading, int) and self.reading is not None else 0
+            selections[at:at] = glossary_marks
         self.sheet.setExtraSelections(selections)
         self.sheet.set_bars(changed, colors["changed"])
         self.counts = len(changed), issues
@@ -673,6 +693,14 @@ class ReviewsMixin:
                 for synonym in found:
                     shown = editor.match_case(word, synonym)
                     sub.addAction(shown, lambda s=shown: self.replace_word(word_cursor, s))
+        current = sheet.textCursor()
+        selected = (current.selectedText()
+                    if current.hasSelection() and current.selectionStart() <= here.position() <= current.selectionEnd()
+                    else "")
+        target = self._glossary_target(selected, word)
+        if target:
+            menu.addAction("Añadir al glosario de la serie", lambda t=target: self.add_to_glossary(t))
+            menu.addAction("Ver todas las apariciones en el libro", lambda t=target: self.find_all_in_book(t))
         if menu.actions() and not menu.actions()[-1].isSeparator():
             menu.addSeparator()
         selection = sheet.textCursor().hasSelection()

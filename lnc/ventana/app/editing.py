@@ -79,11 +79,12 @@ class EditingMixin:
         win.show()
         self.replacements_window = win, text, save
 
-    def edit_glossary(self):
-        """Glosario de la serie: los nombres y términos como deben ir. El informe avisa de las formas parecidas."""
+    def edit_glossary(self, parent=None):
+        """Glosario de la serie: los nombres y términos como deben ir. El informe avisa de las formas parecidas.
+        parent: el editor, que es modal: colgando de él queda encima y se puede usar."""
         if self.raise_tool("glossary_window"):
             return
-        win, column = self.dialog("Glosario")
+        win, column = self.dialog("Glosario", parent=parent)
         column.addWidget(QLabel("Un nombre o término por línea, como debe ir escrito («Emilia», «Reinhard»). El informe "
                                 "de calidad avisa\nde las formas parecidas («Emilía», «Reinhart»). Lo que va tras # "
                                 "no cuenta. Pasa a los demás tomos de la serie."))

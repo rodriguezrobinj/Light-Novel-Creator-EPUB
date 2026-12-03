@@ -23,6 +23,7 @@ MODULES = [
     "test_window_search_and_commands",
     "test_editor_sheet",
     "test_editor_navigation",
+    "test_editor_glossary",
     "test_editor_code",
     "test_editor_history",
     "test_editor_spelling_and_marks",

@@ -265,11 +265,12 @@ def kind_colors(dark):
 
 # Marcas de la hoja del editor, como Word: ondulado rojo (Grave), naranja (Revisar) y azul (Menor, como la
 # gramática de Word) bajo el problema; barrita verde en el margen de los párrafos cambiados
-# reading: fondo del párrafo que se lee en voz alta; comment: el de un párrafo con comentario del revisor
+# reading: fondo del párrafo que se lee en voz alta; comment: el de un párrafo con comentario del revisor;
+# glossary: fondo suave para resaltar términos del glosario de la serie en la hoja
 MARKS = {False: {"Grave": "#d32f2f", "Revisar": "#e07b00", "Menor": "#1f6fd1", "changed": "#2e9d4a",
-                 "reading": "#cfe3fb", "comment": "#fff3b0"},
+                 "reading": "#cfe3fb", "comment": "#fff3b0", "glossary": "#dff3ec"},
          True: {"Grave": "#ff6b6b", "Revisar": "#ffa94d", "Menor": "#6ea8ff", "changed": "#5cc777",
-                "reading": "#1f3a5c", "comment": "#4a4318"}}
+                "reading": "#1f3a5c", "comment": "#4a4318", "glossary": "#1d3b34"}}
 # «Mostrar cambios» como GitHub: fondo verde en lo puesto y rojo en lo quitado, y uno más claro en el párrafo
 # cambiado. Con transparencia (#AARRGGBB): valen sobre la hoja clara y la oscura
 for _marks in MARKS.values():
