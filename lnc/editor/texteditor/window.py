@@ -489,7 +489,8 @@ class TextEditor(
         win.show()
         qtk.after(0, self.maximize)
         self.update_tools()
-        self.draw_source()
+        # el original del panel, tras pintarse la ventana: dibujar su página alargaba lo que la ventana no responde
+        qtk.after(0, lambda: not self.closed and shiboken6.isValid(self.win) and self.draw_source())
         sheet.setFocus()
 
     def focus_page(self):

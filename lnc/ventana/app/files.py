@@ -128,6 +128,8 @@ class FilesMixin:
         informe de calidad, lo que el informe recuerda de cada párrafo y, para abrir el PDF (_analyze), la página de
         su índice impreso y los JPEG 2000 que arreglar, si ya se calcularon en el proceso de trabajo."""
         self.book = book
+        # las palabras que revisa la ortografía del editor, ya sacadas al abrirlo (era parte de lo que tardaba)
+        qtk.after(1500, lambda: self.book is book and self.spell_candidates())
         LOG.info("Libro: «%s» · %d bloques · %d títulos · %d ilustraciones · %s", book.title, len(book.blocks),
                  len(book.candidates), sum(b.kind == "image" for b in book.blocks),
                  "EPUB de entrada" if book.origin else "PDF")

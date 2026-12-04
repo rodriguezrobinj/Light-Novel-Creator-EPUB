@@ -46,7 +46,8 @@ class GrammarMixin:
         if getattr(self, "spell_memo", (None,))[0] != key:
             skip = convert.spell_skip(self.words)
             text = " ".join(convert._plain(b) for b in blocks)
-            self.spell_memo = (key, {w for w in convert.spell_words(text) if convert.spell_candidate(w, skip)})
+            # cada palabra distinta una vez: con las 78.000 del libro, la primera apertura del editor tardaba 0,2 s
+            self.spell_memo = (key, {w for w in set(convert.spell_words(text)) if convert.spell_candidate(w, skip)})
         return self.spell_memo[1]
 
     def spelling(self):

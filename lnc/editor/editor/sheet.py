@@ -195,7 +195,7 @@ class Look(QSyntaxHighlighter):
     def highlightBlock(self, text):
         block = self.currentBlock()
         # setFormat cuenta en UTF-16 y text en caracteres: tras un emoji (dos posiciones) se subrayaba otra cosa
-        wide = any(ord(c) > 0xFFFF for c in text)
+        wide = len(text.encode("utf-16-le")) != 2 * len(text)  # letra a letra en Python era 0,05 s por capítulo
 
         def at(i):
             return u16(text, i) if wide else i
@@ -452,13 +452,22 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         Qt da la maquetación por terminada y los que faltaban se quedan sin líneas: huecos con el texto «debajo»
         hasta cambiar el ancho de la hoja (Nageki 1, epílogo: 61 párrafos de 110). Se maqueta entera al momento."""
         super().changeEvent(event)
-        settle(self.document())
-        self.viewport().update()
+        self.settle_shown()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        settle(self.document())  # otro ancho, otra maquetación: entera, no a trozos
-        self.viewport().update()
+        self.settle_shown()  # otro ancho, otra maquetación: entera, no a trozos
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.settle_shown()
+
+    def settle_shown(self):
+        """settle, solo con la hoja a la vista: al crear el editor llegaban 34 cambios de estilo y de tamaño y cada uno
+        maquetaba el capítulo entero (0,1 s de la apertura); al mostrarse se maqueta una vez con su ancho de verdad."""
+        if self.isVisible():
+            settle(self.document())
+            self.viewport().update()
 
     def content(self):
         return dump(self.document())
@@ -588,8 +597,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         # En la hoja de estilo: la QSS de la ventana (9 pt para todo) pisaría un setFont o la fuente del documento
         self.setStyleSheet(f"QTextEdit#sheet {{ font-family: 'Segoe UI'; font-size: {FONT_SIZE * percent / 100:.1f}pt; }}")
         self.document().setDefaultFont(self.font())
-        settle(self.document())  # otra letra, otra maquetación: entera
-        self.viewport().update()
+        self.settle_shown()  # otra letra, otra maquetación: entera
 
     def undo(self):
         self._step(super().undo)
