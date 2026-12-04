@@ -1,0 +1,319 @@
+"""Líneas del editor <-> HTML de la hoja web: página, limpieza de lo que mete Chromium y fuentes del capítulo."""
+import html
+import json
+import os
+import posixpath
+import re
+import zipfile
+from urllib.parse import quote
+
+from lnc.motor import convert
+from lnc.editor import editor
+
+from .scripts import SHEET_CSS
+
+
+def _element(line, objects, base):
+    """Línea del editor -> su elemento en la hoja. objects: {marca: (ruta en el zip, bytes)} de las ilustraciones;
+    base: archivo de la página (para la ruta de sus imágenes)."""
+    bare = line.strip()
+    token = convert.TOKEN.fullmatch(bare) or convert.PICTURE.fullmatch(bare)
+    if token:
+        mark = html.escape(bare)
+        if objects.get(bare, (None,))[0]:  # ilustración: su imagen
+            src = quote(posixpath.relpath(objects[bare][0], posixpath.dirname(base) or "."), safe="/")
+            return (f'<figure class="lnc-obj" contenteditable="false" data-token="{mark}">'
+                    f'<img src="{html.escape(src)}" alt=""/></figure>')
+        text = objects.get(bare, (None, b""))[1].decode("utf-8", "replace") if bare in objects else "* * *"
+        return f'<p class="lnc-obj lnc-break" contenteditable="false" data-token="{mark}">{html.escape(text)}</p>'
+    return editor.to_code(line)
+
+
+def page(lines, objects, head="", body_attrs="", path="hoja.xhtml", css=""):
+    """XHTML de la hoja con las líneas; head: el <head> del archivo original (su CSS y sus fuentes) o el de la app."""
+    body = "\n".join(_element(line, objects, path) for line in lines if line.strip())
+    head = head or '<head><meta charset="utf-8"/><title>Hoja</title></head>'
+    head = _head_css(head, SHEET_CSS + css)
+    return ('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" '
+            'xmlns:epub="http://www.idpf.org/2007/ops">\n' + head +
+            f'\n<body{body_attrs}>\n<div id="lnc-sheet" contenteditable="true" spellcheck="false">\n{body}\n</div>\n'
+            '</body>\n</html>\n')
+
+
+INLINE_JUNK = (
+    (re.compile(r'\sxmlns(?::\w+)?="[^"]*"'), ""),  # Chromium lo repite en cada elemento al serializar XHTML
+    (re.compile(r"<(/?)strike\b", re.I), r"<\1s"),
+    (re.compile(r"<font\b[^>]*>|</font>", re.I), ""),
+    (re.compile(r'\sstyle=""'), ""),
+    (re.compile(r"<(p|div|h[1-6]|li|blockquote)\b[^>]*>|</(p|div|h[1-6]|li|blockquote)>", re.I), ""),
+)
+_SPAN_TAG = re.compile(r"<(/?)span(\b[^>]*)>", re.I)
+_HEAD_PART = re.compile(r"""<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|"""
+                        r"""<(/?)([a-z][\w:.-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>""", re.S | re.I)
+_HTTP_EQUIV = re.compile(r""""[^"]*"|'[^']*'|\s(http-equiv)(?=[\s=/>])""", re.I)
+_EVENT_ATTR = re.compile(r'\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', re.I)
+_ZIP_CACHE = (None, None)  # ((ruta, mtime_ns, tamaño), {nombre: bytes}): evita releer el zip entero por capítulo
+
+
+def _unwrap_plain_spans(text):
+    """Quita solo <span> sin atributos respetando el anidamiento, sin cruzar etiquetas con <span ...> interiores."""
+    out, stack, pos = [], [], 0
+    for m in _SPAN_TAG.finditer(text):
+        out.append(text[pos:m.start()])
+        pos = m.end()
+        if not m[1]:
+            attrs = m[2].rstrip()
+            plain = not attrs.removesuffix("/").strip()
+            if not attrs.endswith("/"):  # un span vacío autocerrado no consume el cierre de su padre
+                stack.append(plain)
+            if not plain:
+                out.append(m[0])
+        elif stack:
+            if not stack.pop():
+                out.append(m[0])
+        else:
+            out.append(m[0])
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _sheet_head(text):
+    """Recorta los elementos activos sin reescribir el CSS, los comentarios ni el CDATA."""
+    out, at, raw, void = [], None, "", ""
+    for part in _HEAD_PART.finditer(text):
+        closing, tag = part.groups()
+        if tag is None:
+            continue
+        tag = tag.lower()
+        if at is None:
+            if not closing and tag == "head":
+                at = part.start()
+            elif not closing and tag == "body":
+                break
+        elif raw:
+            if closing and tag == raw:
+                if raw == "script":
+                    at = part.end()
+                raw = ""
+        elif closing and tag == "head":
+            return "".join(out) + text[at:part.end()]
+        elif closing and tag == void:
+            out.append(text[at:part.start()])
+            at, void = part.end(), ""
+        elif not closing:
+            empty = part[0].endswith("/>")
+            void = ""
+            if tag == "script" or tag == "base" or (
+                tag == "meta" and any(m[1] for m in _HTTP_EQUIV.finditer(part[0]))
+            ):
+                out.append(text[at:part.start()])
+                at = part.end()
+                if tag != "script" and not empty:
+                    void = tag  # XHTML también admite un cierre explícito para estas etiquetas.
+            if tag in ("style", "script") and not empty:
+                raw = tag
+    return ""
+
+
+def _head_css(head, css):
+    # Solo el cierre real, aunque el mismo texto aparezca dentro de un estilo.
+    return re.sub(r"</head\s*>\s*\Z", lambda m: f"<style>{css}</style>{m[0]}", head, flags=re.I)
+
+
+def _zip_files(origin):
+    """Archivos del EPUB original cacheados por (ruta, mtime_ns, tamaño) para un único EPUB."""
+    global _ZIP_CACHE
+    st = os.stat(origin)
+    key = (str(origin), st.st_mtime_ns, st.st_size)
+    if _ZIP_CACHE[0] != key:
+        with zipfile.ZipFile(origin) as z:
+            _ZIP_CACHE = (key, {name: z.read(name) for name in z.namelist() if not name.endswith("/")})
+    return dict(_ZIP_CACHE[1])
+
+
+def _style_decls(value):
+    """Declaraciones normalizadas de un atributo style: {clave: valor}, sin caret-color y con 0px como 0."""
+    decls = {}
+    for part in (value or "").split(";"):
+        key, _, val = part.partition(":")
+        key, val = key.strip().lower(), " ".join(val.split())
+        if key and val and key != "caret-color":
+            decls[key] = re.sub(r"(?<![\d.])0px\b", "0", val)
+    return decls
+
+
+def style_attr(value):
+    """Un atributo style como lo escribe la app: «k: v; k: v», sin «;» final, 0px como 0 y sin lo que pone la
+    propia hoja (caret-color)."""
+    return "; ".join(f"{k}: {v}" for k, v in _style_decls(value).items())
+
+
+def clean(inner):
+    """HTML de un párrafo tal como lo deja Chromium -> como lo escribiría la app."""
+    inner = re.sub(r"\s*\r?\n\s*", " ", inner)  # un salto literal dentro de un párrafo rompía editor.from_code
+    inner = re.sub(r'\sstyle="([^"]*)"', lambda m: f' style="{style_attr(html.unescape(m[1]))}"', inner)
+    for pattern, new in INLINE_JUNK:
+        inner = pattern.sub(new, inner)
+    inner = _unwrap_plain_spans(inner)
+    inner = inner.replace("&nbsp;", " ").replace("\xa0", " ")
+    inner = re.sub(r"<br\s*/?>\s*$", "", inner)  # el <br> que Chromium deja al final de un párrafo vacío
+    return re.sub(r"<br\s*/?\s*>", "<br/>", inner)
+
+
+QT_ONLY = {editor.LINE_BREAK, editor.VOID_CHAR, "￼"}  # en el texto de la hoja de Qt, no en el de Chromium
+
+
+def positions(web, qt):
+    """[posición en el texto qt de un párrafo de la hoja de Qt de cada posición 0..len(web) del mismo párrafo en la
+    web]. La hoja de Qt tiene de más los saltos de línea (<br/>), las etiquetas vacías y los objetos; un espacio
+    duro y uno normal valen igual. Lo que no casa se salta: un párrafo distinto da posiciones aproximadas."""
+    out, j = [], 0
+    for ch in web:
+        while j < len(qt) and qt[j] in QT_ONLY and qt[j] != ch:
+            j += 1
+        out.append(j)
+        if j < len(qt) and (qt[j] == ch or qt[j].isspace() and ch.isspace()):
+            j += 1
+    out.append(j)
+    return out
+
+
+def web_position(table, pos):
+    """Al revés que positions: la posición en la web de la posición pos de la hoja de Qt."""
+    return next((k for k, at in enumerate(table) if at >= pos), len(table) - 1)
+
+
+def _normalize_block_align(tag, values, kept_openings):
+    """Traduce el text-align que pone Chromium (justifyCenter/Right/Left/Full) a las clases/marcas de la hoja Qt
+    (<center>, <derecha>, <marco centro>…) y quita style="text-align: left" redundantes."""
+    decls = _style_decls(values.get("style", ""))
+    legacy = values.pop("align", "").strip().lower() if tag in ("p", "div", "blockquote") else ""
+    align = decls.get("text-align", "").lower().removesuffix("!important").strip()
+    if not align and legacy in ("left", "center", "right", "justify"):
+        align = legacy
+    if not align:
+        return values
+    raw_attrs = "".join(f' {k}="{html.escape(v)}"' for k, v in values.items() if k != "style" or v)
+    if f"<{tag}{raw_attrs}>" in kept_openings:
+        return values
+    classes = values.get("class", "").split()
+    other_attrs = {k for k in values if k not in ("class", "style")}
+    other_styles = set(decls) - {"text-align"}
+    # Párrafo simple o con clase propia de alineación/recuadro: como editor.Sheet (sin style suelto en el EPUB)
+    if tag == "p" and not other_attrs and not other_styles:
+        if not classes or classes in (["center"], ["right"]):
+            if align in ("center", "right"):
+                values["class"] = align
+                decls.pop("text-align", None)
+            elif align in ("left", "start"):
+                values.pop("class", None)
+                decls.pop("text-align", None)
+            elif align == "justify":
+                values.pop("class", None)
+                decls["text-align"] = "justify"
+            values["style"] = "; ".join(f"{k}: {v}" for k, v in decls.items())
+            return values
+        if classes and classes[0] == "marco" and set(classes[1:]) <= (set(convert.BOX_KINDS) | {"center", "right"}):
+            base = [c for c in classes if c not in ("center", "right")]
+            if align in ("center", "right"):
+                values["class"] = " ".join(base + [align])
+                decls.pop("text-align", None)
+            elif align in ("left", "start"):
+                values["class"] = " ".join(base)
+                decls.pop("text-align", None)
+            elif align == "justify":
+                values["class"] = " ".join(base)
+                decls["text-align"] = "justify"
+            values["style"] = "; ".join(f"{k}: {v}" for k, v in decls.items())
+            return values
+    # Párrafo con clase/atributos del libro: conserva center/right/justify; quita left si la clase no alinea distinto
+    if align in ("left", "start"):
+        without = {k: v for k, v in decls.items() if k != "text-align"}
+        test_vals = dict(values)
+        test_vals["style"] = "; ".join(f"{k}: {v}" for k, v in without.items())
+        test_attrs = "".join(f' {k}="{html.escape(v)}"' for k, v in test_vals.items() if k != "style" or v)
+        if editor.paragraph_look(f"<{tag}{test_attrs}>")[1].get("align", "") in ("", "left", "start"):
+            decls.pop("text-align", None)
+    elif legacy and "text-align" not in decls:
+        decls["text-align"] = align
+    values["style"] = "; ".join(f"{k}: {v}" for k, v in decls.items())
+    return values
+
+
+def lines_of(dumped, known=()):
+    """lnc.dump() (JSON) -> texto para la hoja de Qt (como editor.dump), con las ilustraciones como sus marcas."""
+    known = list(known)
+    kept_openings = {m[0] for old in known if (m := convert.OPENING.match(old))}
+    code = []
+    for item in json.loads(dumped):
+        if item.get("token"):
+            code.append(f"<!-- {item['token']} -->")
+            continue
+        values = {k: (style_attr(v) if k == "style" else v) for k, v in item["attrs"].items()
+                  if k not in ("contenteditable", "spellcheck", "data-token") and not k.startswith("data-lnc")}
+        values = _normalize_block_align(item["tag"], values, kept_openings)
+        attrs = "".join(f' {k}="{html.escape(v)}"' for k, v in values.items() if k != "style" or v)
+        if item["tag"] == "hr":  # <hr/> no tiene innerHTML: sin esto se borraba al editar la hoja web
+            code.append(f"<hr{attrs}/>")
+            continue
+        inner = clean(item["html"]).strip()
+        if inner:
+            code.append(f"<{item['tag']}{attrs}>{inner}</{item['tag']}>")
+    return editor.from_code("\n".join(code), known)
+
+
+def text_file(blocks):
+    """Archivo del EPUB con más párrafos de blocks: el del texto del capítulo, no su portadilla de página fija (con
+    su hoja de estilo, que en los libros de Kadokawa pone la letra a 0)."""
+    import collections
+    count = collections.Counter(b.src[0] for b in blocks if b.src and b.kind == "p")
+    return count.most_common(1)[0][0] if count else next((b.src[0] for b in blocks if b.src), None)
+
+
+def sources(book, start, end, lines, pictures, horizontal=False):
+    """Lo que la hoja web necesita para dibujar el capítulo start..end del libro: (archivos del zip, ruta de la
+    página, su <head>, atributos de su <body>). Con un EPUB de entrada, los del original (su CSS, sus fuentes, sus
+    imágenes) y la página en el sitio de su archivo; si no, la hoja de estilo de la app."""
+    files, objects = {}, {}
+    origin = book.origin
+    first = text_file(book.blocks[start:end]) if origin else None
+    head, body_attrs = "", ""
+    if origin and first:
+        files = _zip_files(origin)
+        for name, css_text in (book.css_overrides or {}).items():
+            files[name] = css_text.encode("utf-8")
+        text = files.get(first, b"").decode("utf-8", "replace")
+        # lo que el editor escribe con clases propias (versalitas, recuadro): al EPUB van con él (faithful)
+        head = _head_css(_sheet_head(text), convert.MARKUP_CSS)
+        b = re.search(r"<body\b([^>]*)>", text, re.I)
+        body_attrs = _EVENT_ATTR.sub("", b[1]) if b else ""
+        path = first
+    else:
+        extra = (book.css_overrides or {}).get("OEBPS/style.css", "")
+        files["lnc/estilo.css"] = (convert.BASE_CSS + convert.STYLES["Clásico"] + extra).encode("utf-8")
+        head = ('<head><meta charset="utf-8"/><title>Hoja</title>'
+                '<link rel="stylesheet" type="text/css" href="estilo.css"/></head>')
+        path = "lnc/hoja.xhtml"
+    folder = posixpath.dirname(path)
+    for line in lines:
+        bare = line.strip()
+        token = convert.TOKEN.fullmatch(bare)
+        if token and token[1] == "Ilustración" and 0 <= int(token[2]) < len(book.blocks) and book.blocks[int(token[2])].image:
+            data = book.blocks[int(token[2])].image
+            name = posixpath.join(folder, f"lnc-obj/{token[2]}.{'png' if data[:4] == b'\x89PNG' else 'jpg'}")
+            files[name], objects[bare] = data, (name, data)
+        elif token and 0 <= int(token[2]) < len(book.blocks) and book.blocks[int(token[2])].image:
+            # separador dibujado: su imagen (girada, si el libro vertical se lee en horizontal)
+            data = book.blocks[int(token[2])].image
+            if horizontal and book.vertical:
+                from lnc.motor import faithful
+                data = faithful._turned(data) or data
+            name = posixpath.join(folder, f"lnc-obj/{token[2]}.{'png' if data[:4] == b'\x89PNG' else 'jpg'}")
+            files[name], objects[bare] = data, (name, data)
+        elif token:  # separador: su texto
+            blockhtml = book.blocks[int(token[2])].html if 0 <= int(token[2]) < len(book.blocks) else ""
+            objects[bare] = (None, (convert.TAGS.sub("", html.unescape(blockhtml)).strip() or "* * *").encode())
+        elif convert.PICTURE.fullmatch(bare) and bare in pictures:
+            name = posixpath.join(folder, f"lnc-obj/{convert.PICTURE.fullmatch(bare)[2]}")
+            files[name], objects[bare] = pictures[bare], (name, pictures[bare])
+    return files, objects, path, head, body_attrs
