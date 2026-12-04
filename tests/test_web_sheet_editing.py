@@ -636,6 +636,7 @@ def test_websheet_clean_hr_newlines_spans_sources_and_zip_cache():
     sources() sanea <head>/<body>, no falla con [Ilustración N] sin imagen y cachea el zip por (ruta, mtime, tamaño)."""
     import zipfile
     from lnc.editor import websheet
+    from lnc.editor.websheet import markup
 
     # <hr/> sobrevive al volcado
     dumped_hr = json.dumps([
@@ -674,20 +675,20 @@ def test_websheet_clean_hr_newlines_spans_sources_and_zip_cache():
     book = convert.analyze(dirty_epub)
     k = next(c for c in book.candidates if book.blocks[c].title.startswith("Capítulo 1"))
     opens = []
-    real_zip = websheet.zipfile.ZipFile
+    real_zip = markup.zipfile.ZipFile
 
     class CountingZip(real_zip):
         def __init__(self, *args, **kwargs):
             opens.append(args[0])
             super().__init__(*args, **kwargs)
 
-    websheet._ZIP_CACHE = (None, None)
-    websheet.zipfile.ZipFile = CountingZip
+    markup._ZIP_CACHE = (None, None)
+    markup.zipfile.ZipFile = CountingZip
     try:
         _, _, _, head1, body1 = websheet.sources(book, k, k + 3, ["Hola"], {})
         _, _, _, head2, body2 = websheet.sources(book, k, k + 3, ["Hola"], {})
     finally:
-        websheet.zipfile.ZipFile = real_zip
+        markup.zipfile.ZipFile = real_zip
     assert len(opens) == 1, f"se releyó el zip {len(opens)} veces"
     assert "<script" not in head1.lower() and "<base" not in head1.lower() and "http-equiv" not in head1.lower(), head1
     assert "onload" not in body1.lower() and 'class="ok"' in body1, body1
