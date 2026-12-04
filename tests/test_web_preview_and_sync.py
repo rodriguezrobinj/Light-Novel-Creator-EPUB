@@ -359,6 +359,33 @@ def test_websheet_click_on_picture_or_separator_moves_the_cursor():
     assert all(found.values()), found
 
 
+def test_websheet_new_page_keeps_the_editor_open():
+    """«Página nueva…» con el cursor en la hoja web: el editor no se cierra y se abre otro; el mismo pasa a la página
+    nueva, y la hoja web la enseña."""
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil - Volumen 14.epub")
+        root, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k = next(c for c in window.book.candidates if window.book.blocks[c].title.startswith("Capítulo 1"))
+            ed = web_editor(window, k)
+            ed.new_page()
+            dialog = window.page_window
+            dialog.parts["title"].setText("Nota del traductor")
+            dialog.parts["body"].setPlainText("Gracias por leer.")
+            dialog.parts["save"]()
+            same = wait_for(lambda: window.text_editor is ed and "Nota del traductor" in ed.win.windowTitle(), 10)
+            shown = wait_for(lambda: ed.web.loaded and "Gracias por leer." in (
+                js(ed.web, "document.getElementById('lnc-sheet').innerText") or ""), 15)
+            alive = not ed.closed and ed.win.isVisible()
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert same and alive, (same, alive)
+    assert shown
+
+
 def test_websheet_page_label_is_not_the_pdf_one():
     """Con la pestaña «Hoja web», volver a dibujar el original (zoom, «Vistas en oscuro») no pone en la barra del
     panel «Página 7 de 406» del PDF: la etiqueta es de la pestaña a la vista. Con el tema oscuro, la hoja web
