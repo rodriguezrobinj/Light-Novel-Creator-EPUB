@@ -470,13 +470,13 @@ class ChapterSessionMixin:
                          difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if op != "equal")
         return count
 
-    def save(self, then=None):
+    def save(self, then=None, stay=False):
         """Aplica solo lo que cambió: un párrafo rehecho pierde su página del PDF, y un título rehecho su tipo.
-        then: lo que se hace con el editor ya cerrado (la página nueva)."""
-        if not self.confirm_close_css():
+        then: lo que se hace tras guardar, con el editor cerrado o, con stay, aún abierto (la página nueva)."""
+        if not stay and not self.confirm_close_css():
             return
         if getattr(self, "web_on", False):  # lo escrito en la hoja web, primero a la hoja
-            self.flush_web(lambda: (self.web_done(), self.save(then)))
+            self.flush_web(lambda: (self.web_done(), self.save(then, stay)))
             return
         if self.code.isVisible():  # el código, a la hoja como al volver a ella (lo recién escrito, lo deshecho)
             self.toggle_code()
@@ -485,13 +485,14 @@ class ChapterSessionMixin:
         self.keep_history()
         self.dirty_toc = False
         if self.dirty():
-            self.saved_paragraphs = self.changed_count()
+            self.saved_paragraphs += self.changed_count()  # con stay se guarda más de una vez
             edits, titles, kinds, retype = self.changes()
             LOG.info("Editor: guarda %d cambios", len(edits))
             self.dirty_toc = self.toc_ignored
             self.app.apply_edits(edits, self.item, titles, follow=True, kinds=kinds, retype=retype,
                                  heads=[(start, shell) for (start, _), shell in self.shells.items()])
-        self.win.done(0)
+        if not stay:
+            self.win.done(0)
         if self.dirty_toc:  # se veía como quitado o añadido y se descartaba sin decir nada; tras cerrar el editor: con
             # el aviso abierto en medio de Aceptar, sus temporizadores corrían con el libro ya cambiado
             messagebox.showinfo("Contenido", "En «Contenido» solo se renombran los capítulos: las líneas añadidas o "
@@ -499,6 +500,20 @@ class ChapterSessionMixin:
                                 "en la lista.")
         if then:
             then()
+
+    def reload_book(self, item):
+        """El libro cambió con el editor abierto (página nueva): las hojas cargadas son de los bloques de antes. Se
+        rehacen los capítulos y se abre el de item, sin cerrar la ventana. Lo guardado ya está en el libro y su
+        deshacer en la revisión (replay_history lo trae al volver a cada capítulo)."""
+        self.drop_draft()  # el borrador es de los bloques de antes y ya está guardado
+        self.pages, self.renamed, self.shells = {}, {}, {}
+        self.book_undo, self.book_redo = [], []
+        self.page_cache, self.file_starts = {}, None
+        self.web_section, self.source_drawn, self.source_fast_key = None, None, None  # la web y el original, de nuevo
+        self.load_issues()
+        self.item, self.current = item, None
+        self.sections = self.outline()
+        self.open_section(*self.app.section_bounds(int(item)), int(item))
 
     def keep_history(self):
         """Al aceptar: el deshacer y el rehacer de cada capítulo tocado van a la revisión (replay_history)."""
