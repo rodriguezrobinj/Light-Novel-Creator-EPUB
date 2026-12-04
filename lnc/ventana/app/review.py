@@ -442,7 +442,8 @@ class ReviewMixin:
                      ignored=self.ignored, comments=self.comments,
                      alts=self.alts, tr_notes=self.tr_notes, editor_at=self.editor_at, work=self.work,
                      editor_history=self.editor_history,
-                     css_overrides=dict(getattr(self.book, "css_overrides", None) or {}),
+                     css_overrides=(self.text_editor.saved_css_overrides() if self.text_editor
+                                    else dict(getattr(self.book, "css_overrides", None) or {})),
                      faithful=bool(getattr(self.book, "origin", "")))  # revisión del EPUB leído por su HTML
         return state
 
