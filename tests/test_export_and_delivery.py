@@ -364,6 +364,7 @@ def test_review_field_lists_agree():
 
     class Window:  # sin ventana: cada atributo es un Var que devuelve su propio nombre
         fields = app.App.fields
+        text_editor = None  # sin editor abierto, como la ventana recién creada
 
         def __getattr__(self, name):
             return types.SimpleNamespace(get=lambda: name)

@@ -383,6 +383,15 @@ class CssPanelMixin:
         self._css_applied = self._css_initial
         return (path in overrides) != before_has or overrides.get(path) != before_val
 
+    def saved_css_overrides(self):
+        """css_overrides sin la vista previa del panel: lo que va a la revisión en disco aunque se guarde a medias."""
+        overrides = dict(getattr(self.app.book, "css_overrides", None) or {})
+        if self._css_path:
+            overrides.pop(self._css_path, None)
+            if self._css_had_override:
+                overrides[self._css_path] = self._css_saved_override
+        return overrides
+
     def cancel_css_panel(self):
         """Descarta cambios sin guardar, restaura css_overrides, redibuja si hubo vista previa y oculta el panel."""
         self._stop_css_timers()
