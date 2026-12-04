@@ -1088,3 +1088,44 @@ def test_css_panel_live_preview_updates_websheet_and_cancel_restores():
             window.close()
     assert live_color == "rgb(220, 20, 60)" and epub_live_color == "rgb(220, 20, 60)", (orig_color, live_color, epub_live_color)
     assert restored_color == orig_color, (orig_color, restored_color)
+
+
+def test_websheet_find_and_selection_after_an_emoji():
+    """Chromium cuenta en UTF-16 (un emoji ocupa dos) y Python en caracteres: tras un emoji, buscar en la hoja web
+    elegía dos letras de más a la izquierda, y la selección pasaba corrida de una hoja a otra."""
+    from PySide6.QtGui import QTextCursor
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil emoji buscar.epub")
+        root, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            ed = web_editor(window, window.book.candidates[2])
+            assert wait_for(lambda: ed.web.loaded), "la hoja web no cargó"
+            js(ed.web, "(function(){var p=document.querySelector('#lnc-sheet p');var r=document.createRange();"
+                       "r.setStart(p,0);r.collapse(true);var s=getSelection();s.removeAllRanges();s.addRange(r);"
+                       "document.execCommand('insertText',false,'😀😀 Hola mundo. ');return true;})()")
+            ed.show_find_bar(False)
+            ed.find_entry.setText("mundo")
+            ed.find(1)
+            found = wait_for(lambda: js(ed.web, "getSelection().toString()") == "mundo", 10)
+            picked = js(ed.web, "getSelection().toString()")
+            got = []  # la selección de la web pasa a la hoja de Qt
+            ed.web_to_sheet(lambda: got.append(ed.sheet.textCursor().selectedText()))
+            wait_for(lambda: got, 15)
+            # y la de la hoja de Qt vuelve a la web: «Hola»
+            cursor = ed.sheet.textCursor()
+            block = cursor.block()
+            at = block.text().index("Hola")
+            cursor.setPosition(block.position() + at + 2)  # + 2: el emoji doble cuenta 4 en Qt
+            cursor.setPosition(block.position() + at + 6, QTextCursor.MoveMode.KeepAnchor)
+            ed.sheet.setTextCursor(cursor)
+            ed.sheet_to_web()
+            back = wait_for(lambda: js(ed.web, "getSelection().toString()") == "Hola", 15)
+            back_text = js(ed.web, "getSelection().toString()")
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert found, picked
+    assert got == ["mundo"], got
+    assert back, back_text
