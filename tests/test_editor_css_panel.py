@@ -84,6 +84,8 @@ def test_css_panel_docked_non_modal_live_preview_cancel_and_save():
             assert window.book.css_overrides.get("OEBPS/Styles/style.css") == provisional
             assert calls["save_review"] == 0
             assert calls["draw_web"] == 1 and calls["reload_web"] == 1
+            # Otra acción que guarde la revisión ahora no lleva al disco el CSS sin guardar
+            assert "OEBPS/Styles/style.css" not in window.review_state()["css_overrides"]
 
             # Cancelar restaura css_overrides (lo quita porque no existía al abrir) y redibuja
             parts["cancel"].click()
@@ -99,6 +101,7 @@ def test_css_panel_docked_non_modal_live_preview_cancel_and_save():
             parts["code"].setPlainText(orig_text + "\n.temporal { color: red; }\n")
             assert parts["preview"]()
             assert ".temporal" in window.book.css_overrides["OEBPS/Styles/style.css"]
+            assert ".previo" in window.review_state()["css_overrides"]["OEBPS/Styles/style.css"]
             parts["close"].click()
             assert panel.isHidden()
             assert ".previo" in window.book.css_overrides["OEBPS/Styles/style.css"]
