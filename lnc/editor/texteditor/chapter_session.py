@@ -10,7 +10,7 @@ from datetime import datetime
 import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QFrame, QListWidgetItem
+from PySide6.QtWidgets import QApplication, QFrame, QListWidgetItem
 
 from lnc.motor import convert
 from lnc.motor.convert.markup import _strip_section_line
@@ -500,6 +500,34 @@ class ChapterSessionMixin:
                                 "en la lista.")
         if then:
             then()
+
+    def merge_next(self):
+        """Insertar → Capítulo → «Unir con el capítulo siguiente»: lo contrario de «Dividir el capítulo aquí», para un
+        corte erróneo del PDF. Se guarda lo editado, el título del siguiente pasa a subtítulo (su fila en la lista, que
+        con Ctrl+Z en la ventana principal vuelve a ser capítulo) y el editor sigue en el capítulo unido."""
+        start, end = self.current or (-1, -1)
+        blocks = self.app.book.blocks
+        if start < 0 or end >= len(blocks):
+            QApplication.beep()
+            self.tell("No hay un capítulo siguiente con que unir este")
+            return
+        here, follows = (blocks[start] if start < len(blocks) else None), blocks[end]
+
+        def after_save():
+            book = self.app.book
+            k = next((i for i, b in enumerate(book.blocks) if b is follows), None)
+            if k is None or not self.app.tree.exists(str(k)):
+                self.tell("No se pudo unir: el capítulo siguiente ya no está")
+                return
+            title = self.app.tree.set(str(k), "title")
+            self.app.set_kind(str(k), OFF)
+            self.app.update_reviewed()
+            self.app.update_preview()
+            first = next((i for i, b in enumerate(book.blocks) if b is here), 0)
+            self.reload_book(str(first))
+            # corto: la barra de abajo lo cortaba; cómo separarlos, en la ayuda del menú
+            self.tell(f"Unido: «{_title_text(title)}» queda como subtítulo")
+        self.save(after_save, stay=True)
 
     def reload_book(self, item):
         """El libro cambió con el editor abierto (página nueva): las hojas cargadas son de los bloques de antes. Se

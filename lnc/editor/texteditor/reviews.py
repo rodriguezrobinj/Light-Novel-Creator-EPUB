@@ -34,9 +34,14 @@ from lnc.ventana.report import issue_key as _issue_key
 from lnc.ventana.rows import ON
 
 from .history import history_entry
+from .language_tools import GRAMMAR_KINDS
 from .settings import FRONT
 
 DIALOG_KINDS = frozenset({"dialog", "dialog-quotes", "dialog-case"})  # avisos de convert.TYPOS sobre diálogos
+COMMENT_KINDS = frozenset({"comment"})
+# Lo que dice F8 al acabar un repaso filtrado (issue_kinds)
+DONE_MESSAGES = {DIALOG_KINDS: "No quedan diálogos sospechosos", COMMENT_KINDS: "No quedan comentarios",
+                 GRAMMAR_KINDS: "No quedan avisos de gramática"}
 
 
 def _ask_note(parent, note):
@@ -141,7 +146,13 @@ class ReviewsMixin:
         page = self.pages.get(self.current, {})
         # la línea de un paso de deshacer de otra vez (replay_history) no es la del libro: sus avisos no valen
         loaded = page.setdefault("loaded", {line for _, line in page.get("lines", ())}) if page else ()
-        return list(self.issues[k]) if original in loaded and editor.block_lines(block) == [original] else []
+        if original in loaded and editor.block_lines(block) == [original]:
+            return list(self.issues[k])
+        # el comentario del revisor sigue con su párrafo aunque se edite (no en el trozo nuevo de un Intro, que hereda
+        # su origen): puesto en uno ya editado, no se veía ni contaba
+        if block.previous().isValid() and editor.source_of(block.previous()) == k:
+            return []
+        return [i for i in self.issues[k] if i.kind == "comment"]
 
     def block_issue(self, block):
         kinds = getattr(self, "issue_kinds", None)  # «Diálogos sospechosos»: F8 solo pasa por esos
@@ -228,6 +239,7 @@ class ReviewsMixin:
         self.sheet.setExtraSelections(selections)
         self.sheet.set_bars(changed, colors["changed"])
         self.counts = len(changed), issues
+        self.comment_count = len(nav["Comentarios"])
         self.show_counts()
         self.nav_entries = nav
         self.refill_nav()
@@ -248,6 +260,10 @@ class ReviewsMixin:
         self.issues_menu.actions()[0].setText(convert.counted(issues, "aviso", "avisos") + " en este capítulo")
         self.changes_btn.setText(f"Cambios ({changed})" if changed else "Cambios")
         self.issues_btn.setText(f"Avisos ({issues})" if issues else "Avisos")
+        comments = getattr(self, "comment_count", 0)
+        self.comments_menu.actions()[0].setText(convert.counted(comments, "comentario", "comentarios")
+                                                + " en este capítulo")
+        self.comments_btn.setText(f"Comentario ({comments})" if comments else "Comentario")
 
     def goto_block(self, block):
         cursor = self.sheet.textCursor()
@@ -311,7 +327,7 @@ class ReviewsMixin:
                 block = block.next()
         self.issue_frame.hide()
         self.issue_kinds = None
-        self.tell("No quedan diálogos sospechosos" if kinds else "No quedan avisos sin arreglar")
+        self.tell(DONE_MESSAGES.get(kinds, "No quedan avisos sin arreglar"))
 
     def goto_issue(self, issue):
         """Va al aviso del informe de calidad: su capítulo, su párrafo y su trozo. Si el párrafo ya se cambió en el
@@ -400,9 +416,15 @@ class ReviewsMixin:
     def edit_comment(self, block):
         """Clic derecho → «Comentario…»: pone, cambia o (vacío) quita el comentario del párrafo."""
         k = editor.source_of(block)
+        # uno nuevo (Intro) hereda el origen del de arriba: su comentario iría al párrafo de arriba
+        split = block.previous().isValid() and editor.source_of(block.previous()) == k
+        if k is None or split or not editor._is_text(block):  # se preguntaba y luego no se guardaba
+            QApplication.beep()
+            self.tell("Los comentarios van en párrafos del libro: en uno nuevo, acepta antes los cambios")
+            return
         old = next((i for i in self.issues.get(k, []) if i.kind == "comment"), None)
         note = _ask_note(self.win, old.problem if old else "")
-        if note is None or k is None:
+        if note is None:
             return
         self.app.set_comment(k, note)
         self.drop_issues(k, lambda i: i.kind == "comment")
@@ -411,6 +433,36 @@ class ReviewsMixin:
                 self.issues.setdefault(k, []).append(issue)
         self.refresh_marks()
         self.tell("Comentario guardado" if note.strip() else "Comentario quitado")
+
+    def comment_here(self):
+        """Revisar → Comentario → «Añadir o editar…»: el comentario del párrafo del cursor."""
+        if self.web_on:  # el párrafo del cursor de la web, en la hoja
+            self.flush_web(lambda: (self.web_done(), self.comment_here()))
+            return
+        self.edit_comment(self.sheet.textCursor().block())
+
+    def next_comment(self):
+        """F8 solo por los comentarios del revisor hasta cerrar su barra."""
+        self.issue_kinds = COMMENT_KINDS
+        self.next_issue()
+
+    def clear_comments(self):
+        """Quita, tras preguntar, los comentarios del revisor de los párrafos de este capítulo."""
+        start, end = self.current or (-1, -1)
+        found = [i for k, issues in self.issues.items() if start <= k < end for i in issues if i.kind == "comment"]
+        if not found:
+            self.tell("No hay comentarios en este capítulo")
+            return
+        if not messagebox.askyesno("Comentarios", f"¿Quitar {convert.counted(len(found), 'comentario')} de este "
+                                   "capítulo? No se puede deshacer.", parent=self.win):
+            return
+        for issue in found:
+            self.app.remove_comment(issue)
+            self.drop_issues(issue.block, lambda i, gone=issue: i is gone)
+        if getattr(self, "shown_issue", None) in found:
+            self.issue_frame.hide()
+        self.refresh_marks()
+        self.tell(f"{convert.counted(len(found), 'comentario quitado', 'comentarios quitados')}")
 
     def update_review(self):
         """Botón ✓ de la cinta: marcado si el capítulo de ahora está revisado, con la cuenta («✓ 3/25»)."""

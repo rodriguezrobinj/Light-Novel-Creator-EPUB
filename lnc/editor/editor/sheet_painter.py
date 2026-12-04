@@ -2,6 +2,7 @@
 
 import re
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor, QTextFormat
 
 from lnc.motor import convert
@@ -20,8 +21,11 @@ from .formats import (
     FRAMED,
     FRAME_KIND,
     HEADING,
+    HIGHLIGHT_INK,
     LEVEL,
     LISTS,
+    MARKED,
+    MONO,
     OPENING,
     RIGHTED,
     SPACE,
@@ -144,6 +148,10 @@ class PainterMixin:
             "family": family,
             "size": int(cf.property(QTextFormat.Property.FontSizeAdjustment) or 0),
             "user_style": user_style,
+            "mono": bool(cf.property(MONO)),
+            "marked": bool(cf.property(MARKED)),
+            "background": cf.background().color().name(QColor.NameFormat.HexArgb)
+            if cf.background().style() != Qt.BrushStyle.NoBrush else None,
             "stack": stack,
         }
 
@@ -209,6 +217,20 @@ class PainterMixin:
             new.setProperty(USER_STYLE, user_style)
         else:
             new.clearProperty(USER_STYLE)
+        # monoespaciado y resaltado puestos con la cinta: aún no están en la pila de etiquetas
+        for prop, on in ((MONO, fmt.get("mono")), (MARKED, fmt.get("marked"))):
+            if on:
+                new.setProperty(prop, True)
+            else:
+                new.clearProperty(prop)
+        if fmt.get("mono") and not family:
+            new.setFontFamilies(["Consolas"])
+        if fmt.get("background"):
+            new.setBackground(QColor(fmt["background"]))
+            if not fmt.get("color") and not target_fmt.isAnchor():
+                new.setForeground(QColor(HIGHLIGHT_INK))
+        else:
+            new.clearBackground()
         for prop in (VOID, BREAK_TAG):
             if target_fmt.property(prop):
                 new.setProperty(prop, target_fmt.property(prop))

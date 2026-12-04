@@ -339,7 +339,17 @@ def shape_format(f, shape):
     f.setTextIndent(indent * {"em": FONT_SIZE * 1.33, "%": 4.2}.get(unit, 1))
     f.setLeftMargin(36 if shape.get("quote") else 0)
     f.setRightMargin(36 if shape.get("quote") else 0)
+    if not f.property(FRAMED) and not f.property(TABLE_ROW):  # el recuadro y la tabla llevan sus propios márgenes
+        f.setTopMargin(_css_px(shape.get("above")) or (SPACE * 2 if f.property(HEADING) else 0))
+        f.setBottomMargin(SPACE + _css_px(shape.get("below")))
     return f
+
+
+def _css_px(value):
+    """Píxeles de la hoja de un margen de CSS (1.5em, 12px); lo demás (%, auto), 0. Con tope: un 10em no deja la
+    hoja vacía."""
+    number, unit = css_number((value or "").strip(), "(em|rem|px)?")
+    return min(120, round(number * (1 if unit == "px" else FONT_SIZE * 1.33)))
 
 
 def _canonical(line):

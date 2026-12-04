@@ -4,7 +4,9 @@ import collections
 import difflib
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QMimeData, QRectF, Qt, QTimer, Signal
+import re
+
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -17,6 +19,7 @@ from PySide6.QtGui import (
     QTextCursor,
     QTextDocument,
     QTextFormat,
+    QTextOption,
     QKeySequence,
 )
 from PySide6.QtWidgets import QApplication, QTextEdit, QToolTip
@@ -62,7 +65,10 @@ from .formats import (
     LEVEL,
     MIME,
     NOTE,
+    OPENING,
     ORIGINAL,
+    VOID,
+    VOID_CHAR,
     WHOLE,
 )
 from .objects import PictureMixin, _insert_object
@@ -279,6 +285,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         self.known = {}  # documento -> {párrafo: (revisión, ¿cambiado?)} de changed_blocks, hasta que cambie
         self.lines_known = {}  # documento -> {párrafo: (revisión, [líneas])} de all_lines, hasta que cambie
         self.paints = collections.deque(maxlen=60)  # últimos repintados (zona, desplazamiento), para diagnose
+        self.marks = False  # Vista → «Marcas de formato» (¶): espacios, saltos y anclas a la vista
         self.set_zoom(100)
 
     def set_content(self, lines, pictures, color="#888888", levels=None):
@@ -300,6 +307,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         # Letra y hoja antes del aspecto: con él puesto, cambiarlas volvía a colorear todo (3 veces al abrir)
         self.setDocument(document)
         document.setDefaultFont(self.font())
+        self.apply_marks(document)  # antes de maquetarla: si no, otra vez
         # Strange Grief 1 (432 párrafos): al llegar las palabras del corrector un párrafo de arriba cambiaba de alto,
         # los de abajo se movían y Qt no volvía a pintar lo visible: huecos con el texto «debajo» hasta mover el
         # divisor. Con cada cambio de alto se pinta la hoja entera
@@ -381,7 +389,56 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         self.setDocument(document)
         document.setDefaultFont(self.font())
         self.look = look
+        self.apply_marks(document)
         settle(document)  # maquetada entera, como al cargarla
+
+    def show_marks(self, on):
+        """Marcas de formato, como ¶ de Word: · cada espacio, ° el espacio duro, ↵ el salto de línea, ¶ el final del
+        párrafo y # las anclas (id) a las que llegan enlaces. Solo se ven en la hoja."""
+        self.marks = bool(on)
+        self.apply_marks(self.document())
+        settle(self.document())
+        self.viewport().update()
+
+    def apply_marks(self, document):
+        option = document.defaultTextOption()
+        marks = QTextOption.Flag.ShowTabsAndSpaces | QTextOption.Flag.ShowLineAndParagraphSeparators
+        flags = option.flags() | marks if self.marks else option.flags() & ~marks
+        if flags != option.flags():
+            option.setFlags(flags)
+            document.setDefaultTextOption(option)
+
+    def paint_anchors(self, painter, area):
+        """# en el margen de cada párrafo con id y junto a cada ancla vacía (<a id="x"></a>) que se ve."""
+        doc = self.document()
+        ink = QColor(self.palette().color(QPalette.ColorRole.PlaceholderText))
+        painter.setPen(ink)
+        font = QFont(self.font())
+        font.setPointSizeF(max(6.0, font.pointSizeF() * 0.7))
+        painter.setFont(font)
+        has_id = re.compile(r"\sid\s*=")
+        x = doc.documentMargin() - 18 - self.horizontalScrollBar().value()
+        block = self.cursorForPosition(QPoint(0, max(0, area.top()))).block()
+        while block.isValid():
+            top = self.cursorRect(QTextCursor(block))
+            if top.top() > area.bottom():
+                break
+            if has_id.search(block.blockFormat().property(OPENING) or ""):
+                painter.drawText(QPoint(round(x), top.bottom() - 2), "#")
+            it = block.begin()
+            while not it.atEnd():
+                fragment = it.fragment()
+                it += 1
+                void = fragment.charFormat().property(VOID)
+                if not void or not has_id.search(void):
+                    continue
+                for n, ch in enumerate(fragment.text()):
+                    if ch == VOID_CHAR:
+                        at = QTextCursor(doc)
+                        at.setPosition(fragment.position() + n)
+                        box = self.cursorRect(at)
+                        painter.drawText(QPoint(box.left() - 3, box.top() + 2), "#")
+            block = block.next()
 
     def scrollContentsBy(self, dx, dy):
         """Al desplazarse Qt mueve lo ya pintado y solo dibuja la franja nueva: si la maquetación cambió entre
@@ -473,6 +530,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         layout, doc = self.document().documentLayout(), self.document()
         dx, dy = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
         self.paint_frames(painter, layout, doc, dx, dy, event.rect())
+        if self.marks:
+            self.paint_anchors(painter, event.rect())
         if self.look.changes and self.look.removed:
             paint_removed(self, painter, self.look.removed)
         if self.look.changes:  # la ilustración o el separador puestos: recuadrados de verde, como lo quitado de rojo
@@ -578,6 +637,10 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
             symbols[key]()  # AltGr es Ctrl+Alt: si escribe un carácter (AltGr+2 = @), se deja escribir
         elif ctrl and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.command.emit("reviewed")
+        elif ctrl and not alt and mods & Qt.KeyboardModifier.ShiftModifier and key == Qt.Key.Key_Space:
+            self.insert_symbol("\u00a0")  # espacio duro, como Ctrl+Mayús+Espacio en Word
+        elif key == Qt.Key.Key_F7 and alt:  # como Word: Alt+F7, la siguiente falta de ortografía
+            self.command.emit("next_misspelling")
         elif key == Qt.Key.Key_F7:
             self.command.emit("next_change")
         elif key == Qt.Key.Key_F8:

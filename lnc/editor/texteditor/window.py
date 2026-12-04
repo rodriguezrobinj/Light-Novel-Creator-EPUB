@@ -191,6 +191,7 @@ class TextEditor(
             self.web.menu_at.connect(self.web_menu)
             self.web.died.connect(self.web_died)
             for key, action in (("F7", lambda: self.next_change()), ("F8", lambda: self.next_issue()),
+                                ("Alt+F7", lambda: self.next_misspelling()),
                                 ("Ctrl+Shift+P", lambda: self.open_palette()),
                                 ("Ctrl+F", lambda: self.show_find_bar(False)),
                                 ("Ctrl+H", lambda: self.show_find_bar(True)), ("F9", lambda: self.toggle_nav()),
@@ -205,6 +206,7 @@ class TextEditor(
                                 ("Ctrl+Return", lambda: self.toggle_reviewed()),
                                 ("Ctrl+Alt+-", lambda: self.do("insert_symbol", "—")),
                                 ("Ctrl+Alt+.", lambda: self.do("insert_symbol", "…")),
+                                ("Ctrl+Shift+Space", lambda: self.do("insert_symbol", "\u00a0")),
                                 ("Ctrl+Alt+Q", lambda: self.do("wrap", "«", "»")),
                                 ("Ctrl+Alt+D", lambda: self.do("wrap", "—", "—")),
                                 ("Ctrl+Shift+=", lambda: self.do("toggle_sup")),
@@ -518,6 +520,7 @@ class TextEditor(
                    "copy_format": self.copy_format_action, "paste_format": self.paste_format_action,
                    "link": self.show_link_bar, "reviewed": self.toggle_reviewed, "next_change": self.next_change,
                    "next_issue": self.next_issue, "nav": self.toggle_nav, "focus": self.toggle_focus,
+                   "next_misspelling": self.next_misspelling,
                    # Ctrl+Mayús+F12 con un hueco a la vista: guarda pantalla, memoria y maquetación para hallar la causa
                    "diagnose": lambda: messagebox.showinfo("Diagnóstico de la hoja", "Guardado en:\n" + str(
                        self.sheet.diagnose(sidefiles.data_dir() / "diagnostico" / time.strftime("%Y%m%d-%H%M%S"))))}

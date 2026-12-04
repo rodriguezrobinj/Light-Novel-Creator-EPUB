@@ -2,6 +2,7 @@
 
 import re
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication
 
@@ -16,6 +17,7 @@ from .document import (
     frame_format,
     list_style,
     objects_of,
+    original_of,
     shape_format,
     unframe_format,
 )
@@ -25,9 +27,12 @@ from .formats import (
     CENTERED,
     FRAMED,
     HEADING,
+    HIGHLIGHT_INK,
     LEVEL,
     LINE_BREAK,
     LISTS,
+    MARKED,
+    MONO,
     OPENING,
     RIGHTED,
     SIZES,
@@ -36,6 +41,7 @@ from .formats import (
     STACK_SEP,
     USER_STYLE,
     VOID,
+    _attr,
     _name,
     _plain_format,
     _retag,
@@ -48,6 +54,19 @@ from .formats import (
     paragraph_look,
     visual,
 )
+
+
+def _plain_opening(block, old):
+    """Etiqueta de «párrafo normal» del párrafo (antes con old): "" si viene de un PDF; de un EPUB, <p> a secas (con
+    su id, por los enlaces que llegan a él), que sustituye a la del original: con "" faithful dejaba su clase."""
+    loaded = convert.OPENING.match(original_of(block) or "")
+    if not loaded:
+        return ""
+    ident = re.search(r'\sid\s*=\s*"[^"]*"', old) or re.search(r'\sid\s*=\s*"[^"]*"', loaded[0])
+    return f"<p{ident[0] if ident else ''}>"
+
+
+SPACING = "1.5em"  # «Espaciado»: el hueco de una línea y media, como un cambio suave de escena
 
 
 class FormattingMixin:
@@ -189,6 +208,46 @@ class FormattingMixin:
             return self._user_style(f, "color", QColor(color).name() if color is not None else None)
         self._each_piece(change)
 
+    def toggle_mono(self):
+        """Letra monoespaciada (<code>): pantallas de estado, mensajes de chat, texto del sistema en LitRPG."""
+        def make(f, on):
+            if on:
+                f.setProperty(MONO, True)
+                f.setFontFamilies(["Consolas"])
+                return
+            f.clearProperty(MONO)
+            family = _style(f.property(USER_STYLE) or "").get("font-family", "").strip().strip("\"'")
+            if family:  # la letra puesta con la cinta sigue
+                f.setFontFamilies([family])
+            else:
+                f.clearProperty(QTextFormat.Property.FontFamilies)
+        self._toggle(lambda f: bool(f.property(MONO)), make)
+
+    def is_mono(self):
+        return bool(self.currentCharFormat().property(MONO))
+
+    def set_highlight(self, color):
+        """Resaltado (color de fondo) de lo elegido, o sin él (None): sale como background-color en un <span style>;
+        «Sin resaltado» también quita el <mark> del libro. Sin color propio, la letra va oscura sobre el fondo."""
+        def change(f, _block):
+            own = _style(f.property(USER_STYLE) or "").get("color") or visual(_stack_of(f)).get("color")
+            if color is None:
+                f.clearBackground()
+                f.clearProperty(MARKED)
+                if not own and not f.isAnchor():
+                    f.clearForeground()
+                return self._user_style(f, "background-color", None)
+            f.setBackground(QColor(color))
+            if not own and not f.isAnchor():
+                f.setForeground(QColor(HIGHLIGHT_INK))
+            return self._user_style(f, "background-color", QColor(color).name())
+        self._each_piece(change)
+
+    def highlight(self):
+        """Color del resaltado en el cursor, o None."""
+        f = self.currentCharFormat()
+        return f.background().color().name() if f.background().style() != Qt.BrushStyle.NoBrush else None
+
     def set_family(self, family):
         """Tipo de letra (nombre) o la del libro (None): sale como font-family en un <span style>."""
         def change(f, _block):
@@ -204,7 +263,8 @@ class FormattingMixin:
         dibuja (furigana, notas del libro) se quedan."""
         def change(f, block):
             keep = tuple(t for t in _stack_of(f) if _name(t) not in ("i", "em", "b", "strong", "u", "ins", "s", "del",
-                                                                     "strike", "sup", "sub", "sc", "small", "big"))
+                                                                     "strike", "sup", "sub", "sc", "small", "big",
+                                                                     "code", "tt", "kbd", "samp", "mark"))
             new = look_format(visual(keep, block_look(block)[0]))
             if f.isAnchor():
                 link_format(f.anchorHref(), new)
@@ -296,8 +356,9 @@ class FormattingMixin:
             old = f.property(OPENING) or ""
             tag = (convert.OPENING.match(old) or [None, "p"])[1].lower()
             if not objects_of(block) and block.text().strip() and not f.property(HEADING) and tag == "p":
-                if old != opening:
-                    changes.append((block, old))
+                new = opening or _plain_opening(block, old)
+                if old != new:
+                    changes.append((block, old, new))
             if block == last:
                 break
             block = block.next()
@@ -305,8 +366,8 @@ class FormattingMixin:
             return
         edit = QTextCursor(self.document())
         edit.beginEditBlock()
-        for block, old in changes:
-            self._restyle(block, old, opening)
+        for block, old, new in changes:
+            self._restyle(block, old, new)
             self.look.rehighlightBlock(block)
         edit.endEditBlock()
 
@@ -343,6 +404,10 @@ class FormattingMixin:
     def set_paragraph_css(self, key, value):
         """Una declaración de CSS en el style de los párrafos elegidos (text-align: justify, text-indent: 0); value
         None la quita. Un párrafo sin etiqueta propia (PDF) la recibe: <p style="…">."""
+        self.set_paragraph_styles({key: value})
+
+    def set_paragraph_styles(self, decls):
+        """Como set_paragraph_css con varias declaraciones a la vez ({clave: valor o None}), en un deshacer."""
         blocks = self._selected_text_blocks() or ([self.textCursor().block()]
                                                   if self.textCursor().blockFormat().property(OPENING) else [])
         if not blocks:
@@ -352,8 +417,12 @@ class FormattingMixin:
         for block in blocks:
             f = block.blockFormat()
             old = f.property(OPENING) or ""
-            new = _with_style(old or "<p>", key, value)
-            if old and new == old:
+            new = old or "<p>"
+            for key, value in decls.items():
+                new = _with_style(new, key, value)
+            if new == "<p>" and not convert.OPENING.match(original_of(block) or ""):
+                new = ""  # de un PDF y sin nada en su style: sin etiqueta, como al cargarlo
+            if new == old or (not old and new == "<p>"):
                 continue
             changes.append((block, old, new))
         if not changes:
@@ -373,7 +442,53 @@ class FormattingMixin:
 
     def paragraph_css(self, key):
         """Valor de key en el aspecto del párrafo del cursor (su CSS y su style), o ""."""
-        return block_look(self.textCursor().block())[1].get({"text-align": "align", "text-indent": "indent"}[key], "")
+        return block_look(self.textCursor().block())[1].get({"text-align": "align", "text-indent": "indent",
+                                                             "margin-top": "above", "margin-bottom": "below"}[key], "")
+
+    def set_spacing(self, above, below):
+        """Espacio arriba y abajo de los párrafos elegidos (dedicatorias, cartas, cambios suaves de escena), en su
+        style: así no hacen falta párrafos vacíos. False quita el de ese lado."""
+        self.set_paragraph_styles({"margin-top": SPACING if above else None, "margin-bottom": SPACING if below else None})
+
+    def spacing(self):
+        """(¿espacio arriba?, ¿abajo?) del párrafo del cursor, por su style."""
+        decls = _style(_attr(self.textCursor().blockFormat().property(OPENING) or "", "style"))
+        return bool(decls.get("margin-top")), bool(decls.get("margin-bottom"))
+
+    def reset_paragraph(self):
+        """«Restablecer a párrafo normal»: los párrafos elegidos sin recuadro, lista, alineación, espaciado, clase del
+        original ni formato de letra (el enlace, el furigana y el id del párrafo se quedan). Un deshacer."""
+        blocks = self._selected_text_blocks()
+        if not blocks:
+            QApplication.beep()
+            return
+        cursor = self.textCursor()
+        anchor, position = cursor.anchor(), cursor.position()
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        for block in blocks:
+            old = block.blockFormat().property(OPENING) or ""
+            new = _plain_opening(block, old)
+            if new != old:
+                self._restyle(block, old, new)
+            f = block.blockFormat()
+            if f.property(FRAMED):
+                unframe_format(f)
+            align_format(f)
+            f.setObjectIndex(-1)
+            if f != block.blockFormat():
+                edit.setPosition(block.position())
+                edit.setBlockFormat(f)
+        whole = QTextCursor(self.document())
+        whole.setPosition(blocks[0].position())
+        whole.setPosition(blocks[-1].position() + blocks[-1].length() - 1, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(whole)
+        self.clear_format()
+        edit.endEditBlock()
+        cursor.setPosition(anchor)
+        cursor.setPosition(position, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
+        self.viewport().update()
 
     def toggle_justify(self):
         self.set_paragraph_css("text-align", None if self.paragraph_css("text-align") == "justify" else "justify")

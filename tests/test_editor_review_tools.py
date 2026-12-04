@@ -1,0 +1,475 @@
+"""Pruebas de las herramientas de revisión y vista del editor: monoespaciado, resaltado, espaciado, «Párrafo normal»,
+marcas de formato, espacio duro, comentarios, ortografía y gramática por capítulo, velocidad de voz, panel lateral y
+«Unir con el capítulo siguiente»."""
+
+from lnc.motor import convert
+from tests.helpers import editor_book, editor_dump, editor_on, visible_window, visual_sheet
+
+TMP = None
+
+
+def _select(sheet, start, end):
+    """Elige de la posición start a end de la hoja."""
+    from PySide6.QtGui import QTextCursor
+
+    cursor = sheet.textCursor()
+    cursor.setPosition(start)
+    cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+
+
+def _select_word(sheet, word):
+    text = sheet.document().toPlainText()
+    at = text.index(word)
+    _select(sheet, at, at + len(word))
+
+
+def test_editor_mono_and_highlight_reach_the_book():
+    """«Mono» pone <code> (y lo quita), «Resaltado» un background-color y «Sin resaltado» lo quita, también el <mark>
+    del libro; «Borrar formato» quita los dos. Lo que no se toca vuelve tal cual."""
+    sheet = visual_sheet([(1, "Nivel subido y <mark>aviso</mark> del sistema."), (2, "Sin <code>tocar</code>.")])
+    untouched = sheet.content().split("\n\n")[1]
+    _select_word(sheet, "subido")
+    sheet.toggle_mono()
+    mono = sheet.content().split("\n\n")[0]
+    marked_mono = sheet.is_mono()
+    sheet.toggle_mono()
+    plain = sheet.content().split("\n\n")[0]
+    _select_word(sheet, "Nivel")
+    sheet.set_highlight("#c8f7c5")
+    lit = sheet.content().split("\n\n")[0]
+    color = sheet.highlight()
+    sheet.set_highlight(None)
+    unlit = sheet.content().split("\n\n")[0]
+    _select_word(sheet, "aviso")
+    sheet.set_highlight(None)
+    no_mark = sheet.content().split("\n\n")[0]
+    _select_word(sheet, "sistema")
+    sheet.toggle_mono()
+    sheet.set_highlight("#fff59d")
+    _select_word(sheet, "sistema")
+    sheet.clear_format()
+    cleared = sheet.content().split("\n\n")[0]
+    assert untouched == "Sin <code>tocar</code>.", untouched
+    assert mono == "Nivel <code>subido</code> y <mark>aviso</mark> del sistema." and marked_mono, mono
+    assert plain == "Nivel subido y <mark>aviso</mark> del sistema.", plain
+    assert lit == '<span style="background-color: #c8f7c5">Nivel</span> subido y <mark>aviso</mark> del sistema.', lit
+    assert color == "#c8f7c5", color
+    assert unlit == plain, unlit
+    assert no_mark == "Nivel subido y aviso del sistema.", no_mark
+    assert cleared == no_mark, cleared
+
+
+def test_editor_highlight_edges():
+    """Un enlace resaltado sigue azul; «Sin resaltado» sobre un fondo puesto por el libro lo anula al guardar; el
+    fondo de párrafo del CSS de un EPUB no pinta cada letra de la hoja."""
+    from lnc.editor import editor
+
+    sheet = visual_sheet([(1, 'Ver <a href="c2.xhtml">capítulo</a> y <span style="background-color: #ffff00">esto</span>.')])
+    _select_word(sheet, "capítulo")
+    sheet.set_highlight("#fff59d")
+    link = sheet.textCursor().charFormat().foreground().color().name()
+    _select_word(sheet, "esto")
+    sheet.set_highlight(None)
+    out = sheet.content()
+    para, _ = editor.paragraph_look('<p style="background-color: #ffffff">')
+    assert link == editor.formats.LINK_COLOR, link
+    assert 'background-color: transparent' in out, out
+    assert "background" not in para, para
+
+
+def test_editor_css_color_reads_chromium_rgb():
+    """Chromium escribe los colores como rgb(): QColor no los lee y el texto salía negro (ilegible en oscuro)."""
+    from lnc.qt import qtk
+    from lnc.editor import editor
+
+    qtk.app()
+    red = editor.look_format(editor.visual(('<span style="color: rgb(255, 0, 0)">',))).foreground().color().name()
+    back = editor.look_format(editor.visual(('<span style="background-color: rgba(0, 0, 255, 1)">',)))
+    assert red == "#ff0000", red
+    assert back.background().color().name() == "#0000ff", back.background().color().name()
+    assert editor.formats.css_color("rgb(1, 2, 3)").name() == "#010203"
+
+
+def test_editor_spacing_and_plain_paragraph():
+    """«Espaciado» pone margin-top/bottom en el style (y la hoja deja el hueco); «Normal» vuelve a la línea de antes.
+    «Párrafo normal» quita a la vez recuadro, alineación, espaciado y formato de letra."""
+    from PySide6.QtGui import QTextCursor
+
+    sheet = visual_sheet([(1, "Querida Lorna:"), (2, "Te escribo desde el norte.")])
+    first = sheet.document().firstBlock()
+    sheet.setTextCursor(QTextCursor(first))
+    before_margin = first.blockFormat().topMargin()
+    sheet.set_spacing(True, False)
+    above = sheet.content().split("\n\n")[0]
+    margin = sheet.document().firstBlock().blockFormat().topMargin()
+    state = sheet.spacing()
+    sheet.set_spacing(True, True)
+    both = sheet.content().split("\n\n")[0]
+    sheet.set_spacing(False, False)
+    back = sheet.content()
+    second = sheet.document().firstBlock().next()
+    _select(sheet, second.position(), second.position() + second.length() - 1)
+    sheet.toggle_bold()
+    sheet.set_frame("")
+    sheet.set_align("center")
+    sheet.set_spacing(False, True)
+    messy = sheet.content().split("\n\n")[1]
+    sheet.setTextCursor(QTextCursor(sheet.document().firstBlock().next()))
+    sheet.reset_paragraph()
+    reset = sheet.content()
+    sheet.undo()
+    undone = sheet.content().split("\n\n")[1]
+    assert above == '<p style="margin-top: 1.5em">Querida Lorna:', above
+    assert margin > before_margin + 15 and state == (True, False), (margin, before_margin, state)
+    assert both == '<p style="margin-top: 1.5em; margin-bottom: 1.5em">Querida Lorna:', both
+    assert back == "Querida Lorna:\n\nTe escribo desde el norte.", back
+    assert "<b>" in messy and messy != "Te escribo desde el norte.", messy
+    assert reset == back, reset
+    assert undone == messy, undone  # un solo paso de deshacer
+
+
+def test_editor_plain_paragraph_in_epub_keeps_id():
+    """En un EPUB, «Párrafo normal» deja <p> con el id del párrafo (los enlaces llegan a él), sin su clase; el id de
+    una nota de dentro del párrafo no sube al <p>."""
+    from PySide6.QtGui import QTextCursor
+
+    sheet = visual_sheet([(1, '<p class="carta" id="p7">Uno<a id="rf1" href="n.xhtml#n1">1</a>.'),
+                          (2, '<p class="carta">Dos <a id="rf2" href="n.xhtml#n2">2</a>.')])
+    sheet.setTextCursor(QTextCursor(sheet.document().firstBlock()))
+    sheet.reset_paragraph()
+    sheet.setTextCursor(QTextCursor(sheet.document().firstBlock().next()))
+    sheet.reset_paragraph()
+    first, second = sheet.content().split("\n\n")
+    assert first == '<p id="p7">Uno<a id="rf1" href="n.xhtml#n1">1</a>.', first
+    assert second == '<p>Dos <a id="rf2" href="n.xhtml#n2">2</a>.', second
+
+
+def test_editor_format_painter_copies_mono_and_highlight():
+    """La brocha lleva el monoespaciado y el resaltado puestos con la cinta (aún no están en las etiquetas)."""
+    sheet = visual_sheet([(1, "Origen y destino.")])
+    _select_word(sheet, "Origen")
+    sheet.toggle_mono()
+    sheet.set_highlight("#b3e5fc")
+    _select(sheet, 1, 1)
+    fmt = sheet.copy_format()
+    _select_word(sheet, "destino")
+    sheet.paste_format(fmt)
+    out = sheet.content()
+    assert out.count("<code>") == 2 and out.count("background-color: #b3e5fc") == 2, out
+
+
+def test_editor_hard_space_survives_sheet_and_web():
+    """El espacio duro (Insertar → Símbolos, Ctrl+Mayús+Espacio) llega al libro; de la hoja web solo vuelven a ser
+    espacios los que Chromium pone para ver dos espacios seguidos o junto a una etiqueta."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
+
+    from lnc.editor import websheet
+
+    sheet = visual_sheet([(1, "Capítulo 1")])
+    cursor = sheet.textCursor()
+    cursor.setPosition(len("Capítulo"))
+    cursor.setPosition(len("Capítulo") + 1, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    sheet.insert_symbol("\u00a0")
+    typed = sheet.content()
+    cursor = sheet.textCursor()
+    cursor.setPosition(3)  # «Cap|ítulo»: al principio o al final del párrafo se quita, como todo espacio
+    sheet.setTextCursor(cursor)
+    sheet.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Space,
+                                  Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier, " "))
+    keyed = sheet.content()
+    assert typed == "Capítulo\u00a01", ascii(typed)
+    assert keyed == "Cap\u00a0ítulo\u00a01", ascii(keyed)
+    assert websheet.clean("100&nbsp;% y N.º&nbsp;3") == "100\u00a0% y N.º\u00a03"
+    assert websheet.clean("a&nbsp; b &nbsp;c&nbsp;") == "a  b  c "
+    assert websheet.clean("<i>a</i>&nbsp;b") == "<i>a</i> b"
+
+
+def test_editor_formatting_marks():
+    """Vista → «Marcas»: espacios, saltos y fin de párrafo a la vista en la hoja (y en los capítulos que se abran
+    después), con ⚓ en las anclas; se recuerda al volver a abrir el editor."""
+    from PySide6.QtGui import QTextOption
+
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, 'Uno <a id="x"></a>dos.'),
+                                      B("heading", 2, "Capítulo 2"), B("p", 2, "Tres.")], [0, 2])
+    flags = QTextOption.Flag.ShowTabsAndSpaces | QTextOption.Flag.ShowLineAndParagraphSeparators
+
+    def shown():
+        return bool(editor.sheet.document().defaultTextOption().flags() & flags)
+
+    off = shown()
+    editor.marks_btn.click()
+    on = shown()
+    editor.sheet.grab()  # pinta las anclas
+    editor.step_section(1)
+    other = shown()
+    saved = window.settings.get("editor_marks")
+    editor.win.done(0)
+    again = window.edit_text()
+    reopened = again.marks_btn.isChecked() and bool(again.sheet.document().defaultTextOption().flags() & flags)
+    again.marks_btn.click()
+    after = bool(again.sheet.document().defaultTextOption().flags() & flags)
+    again.win.done(0)
+    window.close()
+    assert (off, on, other, saved, reopened, after) == (False, True, True, True, True, False), \
+        (off, on, other, saved, reopened, after)
+
+
+def test_editor_comments_menu():
+    """Revisar → «Comentario ▾»: añadir el del párrafo del cursor, ir al siguiente (F8 solo por comentarios) y quitar
+    los del capítulo tras preguntar; en un párrafo nuevo no se pregunta para nada. El menú dice cuántos hay."""
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import texteditor
+
+    asked = []
+    original = texteditor.reviews._ask_note, texteditor.reviews.messagebox.askyesno
+    texteditor.reviews._ask_note = lambda parent, note: asked.append(note) or "Revisar el nombre"
+    texteditor.reviews.messagebox.askyesno = lambda *a, **k: True
+    try:
+        B = convert.Block
+        root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 1, "Dos."),
+                                          B("p", 1, "Tres.")], [0])
+        sheet = editor.sheet
+        for n in (1, 3):
+            sheet.setTextCursor(QTextCursor(sheet.document().findBlockByNumber(n)))
+            editor.comment_here()
+        counted = editor.comments_menu.actions()[0].text(), editor.comments_btn.text()
+        sheet.setTextCursor(QTextCursor(sheet.document().firstBlock()))
+        editor.next_comment()
+        first = sheet.textCursor().block().blockNumber(), editor.issue_frame.isVisibleTo(editor.win)
+        editor.next_comment()
+        second = sheet.textCursor().block().blockNumber()
+        block = sheet.document().lastBlock()
+        cursor = QTextCursor(block)
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+        cursor.insertBlock()
+        cursor.insertText("Nuevo.")
+        sheet.setTextCursor(cursor)
+        before = len(asked)
+        editor.comment_here()
+        new_asked = len(asked) - before
+        edited = QTextCursor(sheet.document().findBlockByNumber(2))
+        edited.insertText("Editado: ")  # un comentario en un párrafo ya cambiado se ve y cuenta
+        sheet.setTextCursor(edited)
+        editor.comment_here()
+        on_edited = editor.comments_btn.text()
+        editor.clear_comments()
+        left = window.comments, editor.comments_btn.text()
+        editor.win.done(0)
+        window.close()
+    finally:
+        texteditor.reviews._ask_note, texteditor.reviews.messagebox.askyesno = original
+    assert counted == ("2 comentarios en este capítulo", "Comentario (2)"), counted
+    assert first == (1, True) and second == 3, (first, second)
+    assert new_asked == 0, asked
+    assert on_edited == "Comentario (3)", on_edited
+    assert left == ([], "Comentario"), left
+
+
+def test_editor_next_misspelling():
+    """Revisar → «Ortografía» (Alt+F7): elige la siguiente palabra subrayada desde el cursor, abre sus sugerencias y
+    al final del capítulo vuelve al principio; las ignoradas no cuentan."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
+
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "El cabayo corre."),
+                                      B("p", 1, "Otro cabayo y un perrro.")], [0])
+    sheet = editor.sheet
+    editor.unknown = {"cabayo", "perrro"}
+    editor.update_unknown()
+    sheet.setTextCursor(QTextCursor(sheet.document().firstBlock()))
+    found = []
+    for _ in range(4):
+        editor.next_misspelling()
+        cursor = sheet.textCursor()
+        found.append((cursor.block().blockNumber(), cursor.selectedText()))
+        editor.context.close()
+    editor.ignore_word("cabayo")
+    sheet.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_F7, Qt.KeyboardModifier.AltModifier))
+    by_key = sheet.textCursor().selectedText()
+    editor.context.close()
+    editor.ignore_word("perrro")
+    editor.next_misspelling()
+    told = editor.note.text()
+    editor.win.done(0)
+    window.close()
+    assert found == [(1, "cabayo"), (2, "cabayo"), (2, "perrro"), (1, "cabayo")], found
+    assert by_key == "perrro", by_key
+    assert "Sin faltas" in told, told
+
+
+def test_editor_grammar_of_the_chapter():
+    """Revisar → «Gramática ▾ → Revisar este capítulo»: pide la revisión solo de los bloques del capítulo y F8 pasa
+    por sus avisos (y solo por esos) con la barra de siempre, eligiendo la palabra y no el párrafo."""
+    from lnc.motor import grammar
+
+    B = convert.Block
+    blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "Habían muchos soldados."), B("p", 1, "Bien escrito."),
+              B("heading", 2, "Capítulo 2"), B("p", 2, "Otro texto.")]
+    root, window, editor = editor_on(blocks, [0, 3])
+    asked = []
+    found = {grammar.key("Habían muchos soldados."): [[0, 6, "Concordancia.", ["Había"], "HABER", "GRAMMAR"]]}
+
+    def fake(parent=None, then=None, bounds=None):
+        asked.append(bounds)
+        window.grammar_issues = lambda: grammar.issues(window.book.blocks, found)
+        then()
+    window.check_grammar = fake
+    editor.check_chapter_grammar()
+    shown = editor.issue_frame.isVisibleTo(editor.win), editor.sheet.textCursor().selectedText()
+    kinds = editor.issue_kinds
+    told = editor.note.text()
+    editor.next_issue()  # el único: F8 vuelve a él (como Word, da la vuelta), sin pararse en otros avisos
+    again = editor.sheet.textCursor().selectedText(), editor.issue_kinds
+    editor.win.done(0)
+    window.close()
+    assert asked == [(0, 3)], asked
+    assert shown == (True, "Habían"), shown  # la palabra, no el párrafo entero
+    assert kinds == {"grammar", "grammar-style"} and "1 aviso" in told, (kinds, told)
+    assert again == ("Habían", kinds), again
+
+
+def test_editor_speech_rate():
+    """«Velocidad» de Voz: se recuerda, llega a la voz al empezar a leer y en cada párrafo (velocidad<tab>texto)."""
+    import io
+
+    from PySide6.QtCore import QObject, Signal
+
+    from lnc.editor import speech, texteditor
+
+    class FakeSpeaker(QObject):
+        done, failed = Signal(), Signal(str)
+        made = []
+
+        def __init__(self):
+            super().__init__()
+            self.rate = None
+            FakeSpeaker.made.append(self)
+
+        def say(self, text):
+            pass
+
+        def stop(self):
+            pass
+
+    original = texteditor.language_tools.Speaker
+    texteditor.language_tools.Speaker = FakeSpeaker
+    try:
+        B = convert.Block
+        root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno.")], [0])
+        editor.rate_box.setCurrentText("Rápida")
+        editor.rate_box.activated.emit(editor.rate_box.currentIndex())
+        editor.read_btn.click()
+        first = FakeSpeaker.made[-1].rate
+        editor.set_speech_rate("Lenta")
+        changed = FakeSpeaker.made[-1].rate
+        saved = window.settings.get("speech_rate")
+        editor.stop_reading()
+        editor.win.done(0)
+        again = window.edit_text()
+        box = again.rate_box.currentText()
+        again.win.done(0)
+        window.close()
+    finally:
+        texteditor.language_tools.Speaker = original
+
+    class Pipe:
+        def __init__(self):
+            self.stdin = io.BytesIO()
+
+    real = speech.Speaker()
+    real.rate, real.proc = 6, Pipe()
+    real.say("Hola\tmundo  ya")
+    line = real.proc.stdin.getvalue().decode("utf-8")
+    real.proc = None
+    assert (first, changed, saved, box) == (3, -3, "Lenta", "Lenta"), (first, changed, saved, box)
+    assert line == "6\tHola mundo ya\n", ascii(line)
+
+
+def test_editor_side_panel_and_focus_buttons():
+    """Vista → «Panel lateral» oculta y muestra el panel de la derecha de un clic (también plegado con el divisor);
+    «Concentración» entra en el modo concentración como F11."""
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno.")], [0])
+    editor.win.resize(1200, 700)
+    editor.side_btn.click()
+    hidden = editor.side.isHidden(), editor.side_btn.isChecked()
+    editor.side_btn.click()
+    shown = editor.side.isHidden(), editor.side_btn.isChecked()
+    sizes = editor.split.sizes()
+    sizes[4] = 0
+    editor.split.setSizes(sizes)
+    editor.side_btn.click()
+    unfolded = editor.split.sizes()[4] > 0, editor.side_btn.isChecked()
+    [focus] = [b for b in editor.ribbon_pages.findChildren(type(editor.side_btn)) if b.text() == "Concentración"]
+    focus.click()
+    focused = editor.focused
+    editor.toggle_focus()
+    editor.win.done(0)
+    window.close()
+    assert hidden == (True, False) and shown == (False, True), (hidden, shown)
+    assert unfolded == (True, True), unfolded
+    assert focused, "Concentración no entró en el modo concentración"
+
+
+def test_editor_light_novel_symbols():
+    """Insertar → Símbolos → «Símbolos de novela ligera»: ★ se inserta y 【 】 rodea lo elegido; también la semirraya."""
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Rango S y 10 20.")], [0])
+    menu = editor.symbols_btn.menu()
+    [light] = [a.menu() for a in menu.actions() if a.menu() and a.text() == "Símbolos de novela ligera"]
+    [dash] = [a for a in menu.actions() if a.text().startswith("– Semirraya")]
+    sheet = editor.sheet
+    _select_word(sheet, "Rango S")
+    [brackets] = [a for a in light.actions() if a.text() == "【 】"]
+    brackets.trigger()
+    text = sheet.document().toPlainText()
+    at = text.index(" 20")
+    _select(sheet, at, at + 1)
+    dash.trigger()
+    start = sheet.document().findBlockByNumber(1).position()
+    _select(sheet, start, start)
+    [star] = [a for a in light.actions() if a.text() == "★"]
+    star.trigger()
+    out = editor_dump(editor)
+    editor.win.done(0)
+    window.close()
+    assert out.endswith("★【Rango S】 y 10–20."), out
+
+
+def test_editor_merge_with_next_chapter():
+    """Insertar → Capítulo → «Unir con el capítulo siguiente»: guarda lo editado, el título del siguiente queda como
+    subtítulo (Ctrl+Z en la lista lo deshace) y el editor sigue en el capítulo unido; en el último no hace nada."""
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.ventana import app
+
+    root, window = visible_window()
+    editor_book(window, 3)
+    window.tree.selection_set("0")
+    editor = window.edit_text()
+    sheet = editor.sheet
+    cursor = QTextCursor(sheet.document().findBlockByNumber(1))
+    cursor.insertText("Editado. ")
+    editor.merge_next()
+    kind = window.tree.set("3", "inc")
+    current = editor.current
+    text = editor_dump(editor)
+    sections = len(editor.sections)
+    editor.open_section(*window.section_bounds(6))
+    editor.merge_next()
+    last = window.tree.set("6", "inc")
+    editor.win.done(0)
+    window.undo()
+    undone = window.tree.set("3", "inc")
+    window.close()
+    assert kind == app.OFF and current == (0, 6), (kind, current)
+    assert "Editado. Uno del 1." in text and "Capítulo 2" in text and "Dos del 2." in text, text
+    assert sections == 3, sections  # «Contenido» y dos capítulos
+    assert last == app.ON, last
+    assert undone == app.ON, undone

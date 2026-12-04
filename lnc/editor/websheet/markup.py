@@ -155,7 +155,9 @@ def clean(inner):
     for pattern, new in INLINE_JUNK:
         inner = pattern.sub(new, inner)
     inner = _unwrap_plain_spans(inner)
-    inner = inner.replace("&nbsp;", " ").replace("\xa0", " ")
+    # Chromium pone espacios duros para que se vean dos espacios seguidos o uno junto a una etiqueta o al borde: esos
+    # vuelven a ser espacios. Uno entre dos letras es del texto («Capítulo 1», «100 %» sin partir) y se queda
+    inner = re.sub(r"(?<![^\s>])\xa0|\xa0(?![^\s<])", " ", inner.replace("&nbsp;", "\xa0"))
     inner = re.sub(r"<br\s*/?>\s*$", "", inner)  # el <br> que Chromium deja al final de un párrafo vacío
     return re.sub(r"<br\s*/?\s*>", "<br/>", inner)
 

@@ -592,7 +592,7 @@ def test_editor_sheet_note_box_sets_edits_and_removes():
 
 def test_editor_sheet_original_class_on_paragraphs():
     """«Estilo del original» (EPUB): la clase de párrafo del libro va a los párrafos elegidos sin escribir código; los
-    títulos no cambian, y «Párrafo normal» la quita."""
+    títulos no cambian, y «Párrafo normal» la quita (también en el EPUB, con <p> a secas)."""
     from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
@@ -610,7 +610,8 @@ def test_editor_sheet_original_class_on_paragraphs():
     sheet.set_opening("")
     plain = sheet.content()
     assert styled == '<h2>Parte uno\n\n<p class="space-1">Uno.\n\n<p class="space-1">Dos.', styled
-    assert plain == '<h2>Parte uno\n\nUno.\n\nDos.', plain
+    # el del libro, con <p> a secas: vacía, faithful dejaba la etiqueta del original con su clase
+    assert plain == '<h2>Parte uno\n\n<p>Uno.\n\nDos.', plain
 
 
 def test_editor_frame_kinds_reach_the_epub():

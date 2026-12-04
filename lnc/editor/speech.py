@@ -13,7 +13,10 @@ POWERSHELL = str(Path(os.environ.get("SystemRoot") or "C:/Windows") / "System32"
                  / "powershell.exe")
 NO_VOICE = ("Windows no tiene ninguna voz en español instalada.\n\nInstálala en Configuración → Hora e idioma → "
             "Voz → Agregar voces, elige Español y vuelve a pulsar «Leer».")
-# Voz de Windows (System.Speech): lee una línea de la entrada, la dice y responde «ok». Sin voz en español, «novoice»
+# Velocidades de «Leer» (Rate de System.Speech, de -10 a 10): no es un multiplicador, por eso van con nombre
+RATES = {"Lenta": -3, "Normal": 0, "Rápida": 3, "Muy rápida": 6}
+# Voz de Windows (System.Speech): lee una línea de la entrada («velocidad<tab>texto»), la dice y responde «ok».
+# Sin voz en español, «novoice»
 SPEECH_SCRIPT = r"""
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Speech
@@ -21,7 +24,11 @@ $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
 $v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -like 'es*' } | Select-Object -First 1
 if (-not $v) { [Console]::Out.WriteLine('novoice'); exit }
 $s.SelectVoice($v.VoiceInfo.Name)
-while ($null -ne ($line = [Console]::In.ReadLine())) { $s.Speak($line); [Console]::Out.WriteLine('ok') }
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  $p = $line.Split([char]9, 2)
+  if ($p.Count -eq 2) { $s.Rate = [Math]::Max(-10, [Math]::Min(10, [int]$p[0])); $line = $p[1] }
+  $s.Speak($line); [Console]::Out.WriteLine('ok')
+}
 """
 
 
@@ -37,6 +44,7 @@ class Speaker(QObject):
     def __init__(self):
         super().__init__()
         self.proc = None
+        self.rate = 0  # RATES: se aplica desde el párrafo siguiente
         self.heard.connect(self._heard)
 
     def say(self, text):
@@ -48,7 +56,7 @@ class Speaker(QObject):
                      base64.b64encode(script).decode()], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 threading.Thread(target=self._listen, args=(self.proc,), daemon=True).start()
-            self.proc.stdin.write((" ".join(text.split()) + "\n").encode("utf-8"))
+            self.proc.stdin.write(f"{int(self.rate)}\t{' '.join(text.split())}\n".encode("utf-8"))
             self.proc.stdin.flush()
         except OSError:
             self._fail("No se pudo abrir la voz de Windows (PowerShell).")

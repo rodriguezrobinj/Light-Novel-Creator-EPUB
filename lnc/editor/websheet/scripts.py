@@ -221,6 +221,7 @@ SHEET_JS = DIFF_JS + r"""
               tag: b ? b.tagName.toLowerCase() : '', align: align === 'start' ? 'left' : align,
               indent: b ? getComputedStyle(b).textIndent : '', i: b ? index(b) : -1, home: b ? lnc.homeOf(b) : -1,
               sc: !!(at && at.closest('small.sc')), frame: !!(b && b.closest('.marco')),
+              mono: !!(at && at.closest('code, tt, kbd, samp')),
               // el párrafo del cursor, para la barra de «Mostrar cambios»: su texto, si cambió y si es nuevo
               text: b ? b.textContent : '', edited: !!(b && lnc.orig && lnc.edited(b)),
               fresh: !!(b && lnc.orig && !lnc.orig.has(b)), obj: !!(b && b.classList.contains('lnc-obj')),

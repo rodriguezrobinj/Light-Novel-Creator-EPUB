@@ -1129,3 +1129,69 @@ def test_websheet_find_and_selection_after_an_emoji():
     assert found, picked
     assert got == ["mundo"], got
     assert back, back_text
+
+
+def _web_select(ed, text, start, end):
+    """Elige en la hoja web las letras start..end del primer texto que contiene text."""
+    js(ed.web, "(function(){var w=document.createTreeWalker(document.getElementById('lnc-sheet'),4),n;"
+               f"while((n=w.nextNode())){{var i=n.data.indexOf({json.dumps(text)});if(i>=0){{"
+               f"var r=document.createRange();r.setStart(n,i+{start});r.setEnd(n,i+{end});"
+               "var g=getSelection();g.removeAllRanges();g.addRange(r);return 1}}return 0})()")
+
+
+def test_websheet_review_tools_from_the_web():
+    """Con el cursor en la hoja web, lo nuevo de la cinta pasa por la hoja: monoespaciado, resaltado, espacio duro
+    (entre dos letras se queda), comentario del párrafo, falta siguiente y ocultar el panel (lo escrito, antes a la
+    hoja)."""
+    from lnc.editor import texteditor
+    original = texteditor.reviews._ask_note
+    texteditor.reviews._ask_note = lambda parent, note: "Revisar en la web"
+    with with_chromium():
+        root, window = visible_window()
+        try:
+            from tests.helpers import editor_book
+            editor_book(window, 2)
+            ed = web_editor(window, 0)
+            _web_select(ed, "Uno del 1.", 0, 3)
+            ed.do("toggle_mono")
+            mono = wait_for(lambda: not ed.web_busy and "<code>Uno</code> del 1." in editor_dump(ed), 15)
+            _web_select(ed, "Dos del 1.", 4, 7)
+            ed.do("set_highlight", "#c8f7c5")
+            lit = wait_for(lambda: not ed.web_busy and
+                           '<span style="background-color: #c8f7c5">del</span>' in editor_dump(ed), 15)
+            wait_for(lambda: ed.web.loaded and not ed.web_busy, 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            _web_select(ed, " 1.", 0, 1)
+            ed.do("insert_symbol", " ")
+            wait_for(lambda: " " in (js(ed.web, "document.getElementById('lnc-sheet').textContent") or ""), 10)
+            ed.flush_web(lambda: None)
+            hard = wait_for(lambda: "del 1." in editor_dump(ed), 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            _web_select(ed, "Uno del 1.", 4, 4)
+            ed.comment_here()
+            commented = wait_for(lambda: [c["note"] for c in window.comments] == ["Revisar en la web"], 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            ed.unknown = {"Dos"}
+            ed.update_unknown()
+            _web_select(ed, "Uno del 1.", 0, 0)
+            ed.next_misspelling()
+            spelled = wait_for(lambda: ed.sheet.textCursor().selectedText() == "Dos", 15)
+            if getattr(ed, "context", None) is not None:
+                ed.context.close()
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            ed.side_btn.click()
+            hidden = wait_for(lambda: ed.side.isHidden() and not ed.web_on, 15)
+            ed.win.done(0)
+        finally:
+            window.close()
+            texteditor.reviews._ask_note = original
+    assert mono, "monoespaciado desde la web"
+    assert lit, "resaltado desde la web"
+    assert hard, "el espacio duro entre dos letras no llegó a la hoja"
+    assert commented, window.comments
+    assert spelled, "falta siguiente desde la web"
+    assert hidden, "ocultar el panel con la hoja web activa"

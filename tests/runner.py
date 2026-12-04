@@ -30,6 +30,7 @@ MODULES = [
     "test_editor_css_panel",
     "test_editor_history",
     "test_editor_spelling_and_marks",
+    "test_editor_review_tools",
     "test_qt_controls_and_theme",
     "test_web_preview_and_sync",
     "test_web_lector",
