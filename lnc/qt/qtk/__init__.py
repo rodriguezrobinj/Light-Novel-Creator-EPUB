@@ -26,7 +26,7 @@ from .application import (
 )
 from .controls import (
     ASTRAL, BASE, SRC, STEP, Box, StatusLabel, TextBox, Var, _Filter, ask_other, attach, button,
-    fill_choices, label, lock, menu_button, row, set_choice, u16, watch,
+    fill_choices, label, lock, menu_button, row, set_choice, u16, from_u16, watch,
 )
 from .views import (
     IID, TAGS, ArrowButton, Preview, RowList, Shimmer, Strip, _Branches, qimage, scaled_jpeg,

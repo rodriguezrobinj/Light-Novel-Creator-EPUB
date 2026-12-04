@@ -18,6 +18,11 @@ def u16(text, i):
     return len(text[:i].encode("utf-16-le")) // 2
 
 
+def from_u16(text, n):
+    """Al revés que u16: el carácter de Python de la posición n de Qt o Chromium (UTF-16) en text."""
+    return len(text.encode("utf-16-le")[:2 * n].decode("utf-16-le", "ignore"))
+
+
 class Var:
     """tk.StringVar/BooleanVar/IntVar: un valor con get/set que mantiene al día los controles enlazados.
     set con un valor del tipo que no toca (ajustes.json escrito a mano) da ValueError o TypeError."""

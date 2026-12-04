@@ -547,9 +547,9 @@ class WebMixin:
 
             def at(n, pos):  # posición en la hoja de Qt de pos del párrafo n de la web
                 qt_n = line_map[n] if line_map and 0 <= n < len(line_map) else n
-                block = self.web_block(qt_n)
-                table = websheet.positions(texts[n] if n < len(texts) else "", block.text())
-                return block.position() + table[min(pos, len(table) - 1)]
+                block, web = self.web_block(qt_n), texts[n] if n < len(texts) else ""
+                table = websheet.positions(web, block.text())
+                return block.position() + qtk.u16(block.text(), table[min(qtk.from_u16(web, pos), len(table) - 1)])
 
             def flushed():
                 if 0 <= i < len(texts):
@@ -578,7 +578,8 @@ class WebMixin:
                     if n >= len(texts):
                         self.web_settled()
                         return
-                    spots.append((n, websheet.web_position(websheet.positions(texts[n], qt), pos)))
+                    at = websheet.web_position(websheet.positions(texts[n], qt), qtk.from_u16(qt, pos))
+                    spots.append((n, qtk.u16(texts[n], at)))
                 (i, a), (j, z) = spots
                 self.web.call("select", i, a, z, j, done=lambda _: self.web_settled())
             self.web.call("texts", done=got)

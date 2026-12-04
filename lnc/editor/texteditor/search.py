@@ -146,6 +146,8 @@ class SearchMixin:
             texts, (i, s, e) = info.get("texts", []), info.get("at") or (-1, 0, 0)
             if fresh or count is not None:
                 i, s, e = (-1, 0, 0) if delta > 0 else (len(texts), 0, 0)
+            elif 0 <= i < len(texts):  # Chromium cuenta en UTF-16: un emoji vale dos
+                s, e = qtk.from_u16(texts[i], s), qtk.from_u16(texts[i], e)
             hits = [(n, m.start(), m.end()) for n, t in enumerate(texts) for m in pattern.finditer(t) if m.end() > m.start()]
             if count is not None:
                 hit = hits[count] if count < len(hits) else None
@@ -154,7 +156,8 @@ class SearchMixin:
             else:
                 hit = next((h for h in reversed(hits) if (h[0], h[2]) <= (i, s)), None)
             if hit:
-                self.web.call("select", *hit)
+                n, a, z = hit
+                self.web.call("select", n, qtk.u16(texts[n], a), qtk.u16(texts[n], z))
                 self.find_info.setText("")
                 return
             if not fresh and count is None and self.web_other_chapter(delta, pattern):
@@ -198,6 +201,8 @@ class SearchMixin:
         def got(data):
             info = json.loads(data or "{}")
             texts, (i, s, e) = info.get("texts", []), info.get("at") or (-1, 0, 0)
+            if 0 <= i < len(texts):
+                s, e = qtk.from_u16(texts[i], s), qtk.from_u16(texts[i], e)
             m = pattern.match(texts[i], s) if 0 <= i < len(texts) and e > s else None
             if m and m.end() == e:
                 self.web.call("replaceSel", m.expand(new) if self.regex_box.isChecked() else new)
