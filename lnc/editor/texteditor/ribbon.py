@@ -749,6 +749,7 @@ class RibbonMixin:
         self.set_text_zoom(self.text_zoom.value())  # el ancho elegido en pantalla completa, solo en ella
         if not self.focused:
             self.desk.unsetCursor()
+        self.show_chapter(next((n for n, s in enumerate(self.sections) if s[1:3] == self.current), None))
         if self.focused:  # tras los avisos, que tienen su sitio fijo: no se mueven al cambiar el texto
             self.status_row.insertWidget(2, self.chapter_btn)
             self.status_row.insertWidget(3, self.review_btn)

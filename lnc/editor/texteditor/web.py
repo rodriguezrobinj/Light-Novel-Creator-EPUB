@@ -402,7 +402,7 @@ class WebMixin:
                         start, end = (start, end) if end > start else (0, len(text))
                         piece = text[start:end].replace(editor.VOID_CHAR, "").replace(editor.LINE_BREAK, "")
                         self.web_issues[len(self.web_issues)] = issue
-                        issues.append({"id": len(self.web_issues) - 1, "i": n, "text": piece, "at": start,
+                        issues.append({"id": len(self.web_issues) - 1, "i": n, "text": piece, "at": qtk.u16(text, start),
                                        "level": levels.index(issue.level) if issue.level in levels else 0})
                 n += 1
             block = block.next()

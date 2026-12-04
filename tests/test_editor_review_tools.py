@@ -409,12 +409,18 @@ def test_editor_side_panel_and_focus_buttons():
     [focus] = [b for b in editor.ribbon_pages.findChildren(type(editor.side_btn)) if b.text() == "Concentración"]
     focus.click()
     focused = editor.focused
+    # en la barra de abajo, capítulo y Revisado cortos: el aviso «Modo concentración…» salía cortado
+    from lnc.editor import texteditor
+    short = editor.review_btn.text(), editor.chapter_btn.width()
     editor.toggle_focus()
+    back = editor.review_btn.text()
     editor.win.done(0)
     window.close()
     assert hidden == (True, False) and shown == (False, True), (hidden, shown)
     assert unfolded == (True, True), unfolded
     assert focused, "Concentración no entró en el modo concentración"
+    assert short == ("✓", texteditor.CHAPTER_WIDTHS[2]), short
+    assert back.startswith("✓ Revisado"), back
 
 
 def test_editor_light_novel_symbols():

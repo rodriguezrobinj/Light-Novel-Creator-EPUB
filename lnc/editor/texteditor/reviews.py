@@ -470,7 +470,8 @@ class ReviewsMixin:
             return
         done, total = self.app.update_reviewed()
         item = str(self.current[0]) if self.current else ""
-        self.review_btn.setText("✓" if self.ribbon_level >= 3 else f"✓ Revisado · {done}/{total}")
+        short = self.ribbon_level >= 3 or getattr(self, "focused", False)  # en la barra de abajo, solo la marca
+        self.review_btn.setText("✓" if short else f"✓ Revisado · {done}/{total}")
         self.review_btn.setToolTip(f"Capítulos revisados: {done} de {total}. Marca este como revisado y pasa al "
                                    "siguiente sin revisar (Ctrl+Intro)")
         self.review_btn.setChecked(bool(item and self.app.tree.exists(item) and self.app.tree.set(item, "ok")))

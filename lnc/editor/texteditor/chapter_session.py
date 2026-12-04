@@ -352,7 +352,8 @@ class ChapterSessionMixin:
         where = title if special else f"Capítulo {number} de {chapters}"
         text = f"☰  {where}" if special else f"☰  {where} · {title}"
         # Ancho fijo con «…»: un título largo ensanchaba la cinta más que la pantalla (1366 px)
-        width = CHAPTER_WIDTHS[self.ribbon_level]
+        # en pantalla completa va en la barra de abajo: más corto, para que quepa lo que dice la barra
+        width = CHAPTER_WIDTHS[max(self.ribbon_level, 2) if getattr(self, "focused", False) else self.ribbon_level]
         # ▾ del QSS (botón «menu»): el texto deja sitio a sus márgenes (12 + 28 px)
         self.chapter_btn.setText(self.chapter_btn.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight,
                                                                            width - 44))
