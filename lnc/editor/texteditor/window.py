@@ -115,10 +115,7 @@ class TextEditor(
         self.renamed = {}  # {bloque: título} renombrado en una hoja: las demás lo toman al abrirse (enter_titles)
         self.stepping = False  # deshacer de todo el libro abriendo otro capítulo: no se le añade nada
         # Avisos del informe por bloque, tomados al abrir: la hoja los marca en los párrafos sin cambiar
-        self.issues = {}
-        for issue in app.quality_report():
-            if issue.block is not None and _issue_key(issue) not in app.ignored:
-                self.issues.setdefault(issue.block, []).append(issue)
+        self.load_issues()
         self.shown_issue, self.issue_kinds = None, None  # issue_kinds: los tipos que recorre F8 (None: todos)
         # Ortografía en vivo: palabras ya enviadas al proceso, las que no están, ignoradas y sugerencias
         self.unknown, self.checked, self.ignored_words, self.suggestions = set(app.unknown), set(), set(), {}
@@ -751,9 +748,16 @@ class TextEditor(
         self.status.setText(f"Página {page} {source} · {where} · "
                             f"{words:,} palabra{'' if words == 1 else 's'}".replace(",", "."))
 
+    def load_issues(self):
+        """Avisos del informe por bloque: la hoja los marca en los párrafos sin cambiar."""
+        self.issues = {}
+        for issue in self.app.quality_report():
+            if issue.block is not None and _issue_key(issue) not in self.app.ignored:
+                self.issues.setdefault(issue.block, []).append(issue)
+
     def new_page(self):
         """Insertar → «Página nueva…» (créditos, nota del traductor): se guarda lo editado, se crea la página tras
-        este capítulo, antes del primero o al final, y el editor se abre en ella."""
+        este capítulo, antes del primero o al final, y el editor pasa a ella sin cerrarse."""
         blocks, (start, end) = self.app.book.blocks, self.current
         follows = blocks[end] if start >= 0 and end < len(blocks) else None  # el bloque que va tras este capítulo
 
@@ -768,7 +772,7 @@ class TextEditor(
                     at = None if where.startswith("Antes") else len(book.blocks)
                 k = app.insert_page(name, lines, at=at)
                 app.tree.selection_set(str(k))
-                TextEditor(app, str(k), *app.section_bounds(k))
-            self.save(after_save)
+                self.reload_book(str(k))
+            self.save(after_save, stay=True)
         self.app.add_page(parent=self.win, choices=["Tras este capítulo", "Antes del primer capítulo",
                                                      "Al final del libro"] if start >= 0 else None, done=create)

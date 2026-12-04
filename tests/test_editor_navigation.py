@@ -1042,7 +1042,7 @@ def test_editor_file_explorer_image_actions():
 
 def test_editor_new_page_after_this_chapter():
     """Insertar → «Página nueva…» en el editor: guarda lo escrito, pone la página tras el capítulo abierto (o al
-    final), abre el editor en ella y Ctrl+Z en la ventana la quita."""
+    final) y el mismo editor, sin cerrarse, pasa a ella; Ctrl+Z en la ventana la quita."""
     from lnc.ventana import app
 
     B = convert.Block
@@ -1057,11 +1057,17 @@ def test_editor_new_page_after_this_chapter():
     dialog.parts["body"].setPlainText("Gracias por leer.")
     choices = dialog.parts["choices"]
     dialog.parts["save"]()
+    root.update()
     titles = [window.tree.set(i, "title") for i in window.tree.get_children() if window.book.blocks[int(i)].kind ==
               "heading"]
     edited = window.book.blocks[1].html
     opened = window.text_editor
+    same = opened is ed and not ed.closed and ed.win.isVisible()
     page = opened.win.windowTitle() if opened else ""
+    sheet_text = ed.sheet.content()
+    chapters = [s[0] for s in ed.sections if s[1] >= 0]
+    ed.step_section(1)  # el capítulo de después, con sus bloques ya movidos
+    following = ed.sheet.content()
     opened.win.done(0)
     window.undo()
     undone = [window.tree.set(i, "title") for i in window.tree.get_children()
@@ -1070,6 +1076,10 @@ def test_editor_new_page_after_this_chapter():
     assert choices[0] == "Tras este capítulo", choices
     assert titles == ["Capítulo 1", "Nota del traductor", "Capítulo 2"], titles
     assert edited == "Editado. Uno." and "Nota del traductor" in page, (edited, page)
+    assert same, "el editor se cerró y se abrió otro"
+    assert "Gracias por leer." in sheet_text, sheet_text
+    assert chapters == ["Capítulo 1", "Nota del traductor", "Capítulo 2"], chapters
+    assert "Dos." in following and "Gracias" not in following, following
     assert undone == ["Capítulo 1", "Capítulo 2"], undone
 
 
