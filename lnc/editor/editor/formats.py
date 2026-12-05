@@ -32,6 +32,7 @@ VOID = _USER + 12    # letra invisible (VOID_CHAR): una etiqueta vacía del libr
 OPENING = _USER + 13  # párrafo: su etiqueta de apertura (convert.Block.opening), con el estilo puesto en la cinta
 USER_STYLE = _USER + 14  # letra: tamaño, color o letra puestos en la cinta, en CSS: vuelven como <span style>
 TABLE_ROW = _USER + 17  # fila de tabla («Nivel | 5»): "table" o "table-head" (cabecera)
+TABLE_PAD = 8           # píxeles entre el borde de una celda y su texto (arriba y abajo, la mitad)
 BREAK_TAG = _USER + 18  # carácter de salto: etiqueta original con sus atributos
 FRAME_KIND = _USER + 16  # párrafo en recuadro: su tipo (convert.BOX_KINDS), "" el de siempre
 BOOK_LOOK = _USER + 15  # párrafo con el aspecto del libro (su etiqueta y su CSS): sin el título azul de la hoja

@@ -139,6 +139,7 @@ from .formats import (
     STACK,
     STACK_SEP,
     SUB,
+    TABLE_PAD,
     TABLE_ROW,
     TAG,
     THUMB,

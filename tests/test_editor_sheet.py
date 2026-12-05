@@ -646,6 +646,27 @@ def test_editor_frame_kinds_reach_the_epub():
     assert "div.marco.carta" in css and not convert.check_epub(out), convert.check_epub(out)
 
 
+def test_editor_table_columns_line_up_like_the_epub():
+    """Las filas de una tabla en la hoja van en columnas iguales, como en el EPUB: la raya entre celdas cae en el
+    mismo sitio en todas (en la mitad con dos columnas) aunque sus textos midan distinto."""
+    sheet = visual_sheet([(0, "<tabla cabecera>Atributo | Valor"), (1, "<tabla>Nombre |"), (2, "<tabla>HP / MP | 100 / 50")])
+    sheet.resize(700, 500)
+    sheet.show()
+    doc = sheet.document()
+    sheet.settle_shown()
+    middle = doc.textWidth() / 2
+    bars, block = [], doc.firstBlock()
+    while block.isValid():
+        layout, at = block.layout(), block.text().index("|")
+        line = layout.lineForTextPosition(at)
+        bars.append(layout.position().x() + (line.cursorToX(at)[0] + line.cursorToX(at + 1)[0]) / 2)
+        block = block.next()
+    content = sheet.content()
+    sheet.close()
+    assert all(abs(x - middle) < 3 for x in bars), (bars, middle)
+    assert content == "<tabla cabecera>Atributo | Valor\n\n<tabla>Nombre |\n\n<tabla>HP / MP | 100 / 50", content
+
+
 def test_editor_table_and_chapter_link_reach_the_epub():
     """«Tabla…»: una fila por línea («<tabla>Nivel | 5») que en el EPUB es una tabla de verdad, con su cabecera.
     «Enlace» a otro capítulo: se guarda por su título (lnc:cap:…) y en el EPUB lleva a su archivo, también en el

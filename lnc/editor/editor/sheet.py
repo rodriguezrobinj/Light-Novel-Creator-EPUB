@@ -6,10 +6,11 @@ from pathlib import Path
 
 import re
 
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetricsF,
     QImage,
     QPainter,
     QPalette,
@@ -67,6 +68,8 @@ from .formats import (
     NOTE,
     OPENING,
     ORIGINAL,
+    TABLE_PAD,
+    TABLE_ROW,
     VOID,
     VOID_CHAR,
     WHOLE,
@@ -261,6 +264,41 @@ class Look(QSyntaxHighlighter):
             block.userData().pieces = ([], [])
         if isinstance(block.userData(), Changes):
             block.userData().deleted = self.deleted.get(block.blockNumber()) if self.changes else None
+        if block.blockFormat().property(TABLE_ROW):
+            table_columns(self, text, at, block.blockFormat().property(TABLE_ROW) == "table-head")
+
+
+def table_columns(look, text, at, head):
+    """Fila de tabla en columnas iguales, como en el EPUB: lo de antes de cada « | » se ensancha hasta que la raya
+    cae en el borde de su columna, y la raya se esconde (su borde lo dibuja Sheet.paint_tables). La cabecera, en
+    negrita. Solo se pinta: el texto sigue con sus « | »."""
+    doc = look.document()
+    font = QFont(doc.defaultFont())
+    if head:
+        font.setBold(True)
+        bold = QTextCharFormat()
+        bold.setFontWeight(QFont.Weight.Bold)
+        look.setFormat(0, at(len(text)), bold)
+    row = doc.textWidth() - 2 * doc.documentMargin()  # la fila entera, con el hueco de sus bordes
+    bars = [m.start() + m.group().index("|") for m in convert.TABLE_CELL.finditer(text)]
+    if row <= 0 or not bars:
+        return
+    # shortcut: mide con la letra de la fila, sin la negrita o cursiva puesta en la celda; desvía la raya unos píxeles
+    metrics, pushed = QFontMetricsF(font), 0.0
+    for k, bar in enumerate(bars, 1):
+        if bar == 0:  # primera celda vacía: no hay letra que ensanchar
+            continue
+        edge = k * row / (len(bars) + 1) - TABLE_PAD  # en coordenadas del texto de la fila
+        extra = edge - metrics.horizontalAdvance(text[:bar]) - metrics.horizontalAdvance("|") / 2 - pushed
+        if extra > 0:  # celda más ancha que su columna: la raya va donde caiga
+            f = QTextCharFormat(look.format(at(bar - 1)))
+            f.setFontLetterSpacingType(QFont.SpacingType.AbsoluteSpacing)
+            f.setFontLetterSpacing(extra)
+            look.setFormat(at(bar - 1), at(bar) - at(bar - 1), f)
+            pushed += extra
+        f = QTextCharFormat(look.format(at(bar)))
+        f.setForeground(Qt.GlobalColor.transparent)
+        look.setFormat(at(bar), 1, f)
 
 
 class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingMixin, QTextEdit):
@@ -466,8 +504,22 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         """settle, solo con la hoja a la vista: al crear el editor llegaban 34 cambios de estilo y de tamaño y cada uno
         maquetaba el capítulo entero (0,1 s de la apertura); al mostrarse se maqueta una vez con su ancho de verdad."""
         if self.isVisible():
+            self.relay_tables()
             settle(self.document())
             self.viewport().update()
+
+    def relay_tables(self):
+        """Las columnas de las tablas (Look) dependen del ancho y de la letra de la hoja: si cambian, se recolocan."""
+        doc = self.document()
+        key = (doc.textWidth(), doc.defaultFont().toString())
+        if key == getattr(self, "table_key", None):
+            return
+        self.table_key = key
+        block = doc.firstBlock()
+        while block.isValid():
+            if block.blockFormat().property(TABLE_ROW):
+                self.look.rehighlightBlock(block)
+            block = block.next()
 
     def content(self):
         return dump(self.document())
@@ -539,6 +591,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         layout, doc = self.document().documentLayout(), self.document()
         dx, dy = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
         self.paint_frames(painter, layout, doc, dx, dy, event.rect())
+        self.paint_tables(painter, doc, dx, dy, event.rect())
         if self.marks:
             self.paint_anchors(painter, event.rect())
         if self.look.changes and self.look.removed:
@@ -592,6 +645,34 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
             block = block.next()
         if top is not None:
             draw(top, bottom if not block.isValid() else max(bottom, area.bottom() + dy + 10))
+
+    def paint_tables(self, painter, doc, dx, dy, area):
+        """Bordes de las tablas, como en el EPUB: una caja por fila y una raya donde cada « | » (que Look esconde)."""
+        pen = QColor(self.palette().color(self.foregroundRole()))
+        pen.setAlpha(150)
+        painter.setPen(pen)
+        width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
+        left, right = doc.documentMargin() - dx, width - doc.documentMargin() - dx
+        block = doc.firstBlock()
+        while block.isValid():
+            f, text = block.blockFormat(), block.layout()
+            top = text.position().y() - f.topMargin() - dy
+            if top > area.bottom():
+                break
+            if f.property(TABLE_ROW):
+                bottom = text.position().y() + text.boundingRect().height() + TABLE_PAD / 2 - dy  # sin el espacio de la última
+                painter.drawLine(QPointF(left, top), QPointF(right, top))
+                if not block.next().blockFormat().property(TABLE_ROW):
+                    painter.drawLine(QPointF(left, bottom), QPointF(right, bottom))
+                xs = [left, right]
+                for m in convert.TABLE_CELL.finditer(block.text()):
+                    bar = u16(block.text(), m.start() + m.group().index("|"))
+                    line = text.lineForTextPosition(bar)
+                    if line.isValid():
+                        xs.append(text.position().x() - dx + (line.cursorToX(bar)[0] + line.cursorToX(bar + 1)[0]) / 2)
+                for x in xs:
+                    painter.drawLine(QPointF(x, top), QPointF(x, bottom))
+            block = block.next()
 
     def set_zoom(self, percent):
         # En la hoja de estilo: la QSS de la ventana (9 pt para todo) pisaría un setFont o la fuente del documento
