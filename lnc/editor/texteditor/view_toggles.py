@@ -1,7 +1,6 @@
 """Controles de vista y concentración del editor."""
 
-import shiboken6
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QWidget
 
 from lnc.qt import qtk
@@ -25,9 +24,7 @@ class ViewTogglesMixin:
         if not self.focused:
             self.desk.unsetCursor()
         self.show_chapter(next((n for n, s in enumerate(self.sections) if s[1:3] == self.current), None))
-        row = self.status_row if self.focused else self.tabs_row
-        for n, widget in enumerate((self.back_btn, self.forward_btn, self.chapter_btn, self.review_btn), 2):
-            row.insertWidget(n, widget)
+        self.place_chapter_buttons()
         if self.focused:
             self.before_focus = [w for w in (self.ribbon_bar, self.side, self.nav_box, self.files, self.css_panel,
                                              self.view_tabs, self.find_frame,
@@ -42,9 +39,62 @@ class ViewTogglesMixin:
                 widget.show()
             # De pantalla completa a maximizada de golpe, Windows la dejaba más ancha que la pantalla
             self.win.showNormal()
-            qtk.after(0, lambda: shiboken6.isValid(self.win) and self.win.showMaximized())
+            self.later("maximize", 0, self.win.showMaximized)
             self.note.setText("")
         self.focus_page()
+
+    def place_chapter_buttons(self):
+        row = self.status_row if self.focused else self.tabs_row
+        for n, widget in enumerate((self.back_btn, self.forward_btn, self.chapter_btn, self.review_btn), 2):
+            row.insertWidget(n, widget)
+
+    def reset_view(self):
+        """Devuelve los controles a la vista de entrada con las preferencias de esta apertura."""
+        self.win.setWindowState(Qt.WindowState.WindowNoState)
+        if self.focused:
+            self.focused = False
+            self.place_chapter_buttons()
+        self.ribbon_pinned, self.pinned_at = True, 0.0
+        self.drop_ribbon()
+        self.ribbon_bar.show()
+        self.ribbon_tabs.setCurrentIndex(0)
+        self.family_box.setCurrentIndex(-1)
+        self.focus_prev.hide()
+        self.focus_next.hide()
+        self.desk.unsetCursor()
+        self.side.show()
+        self.side_btn.setChecked(True)
+        self.side_dark = bool(self.app.dark_var.get() or self.app.settings.get("editor_dark", False))
+        with QSignalBlocker(self.dark_box):
+            self.dark_box.setChecked(self.side_dark)
+        self.view_tabs.show()
+        with QSignalBlocker(self.view_tabs), QSignalBlocker(self.side_tabs):
+            self.view_tabs.setCurrentIndex(0)
+            self.side_tabs.setCurrentIndex(0)
+        self.sheet.show()
+        self.code.hide()
+        self.code_bar.hide()
+        self.disarm_painter()
+        self.read_btn.setChecked(False)
+        self.hide_bars()
+        self.reset_find_bar()
+        for entry in (self.link_entry, self.split_entry, self.glossary_filter, self.chapter_filter):
+            entry.clear()
+        for label in (self.link_info, self.split_info, self.resume_label, self.issue_title, self.issue_text,
+                      self.note, self.page_label):
+            label.setText("")
+        self.link_chapter.clear()
+        self.chapter_list.clear()
+        self.nav.clear()
+        self.glossary_tree.clear()
+        self.notes_tree.clear()
+        self.files.clear()
+        self.nav_box.setVisible(bool(self.app.settings.get("editor_nav")))
+        self.sync_nav_tab()
+        self.files.setVisible(bool(self.app.settings.get("editor_files")))
+        self.source_note.hide()
+        with QSignalBlocker(self.text_zoom):
+            self.text_zoom.setValue(self.option("editor_zoom"))
 
     def fit_ribbon_to_view(self):
         """La cinta, solo con lo que vale: con el código a la vista, Vista y Deshacer (el deshacer del código: con la

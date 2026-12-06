@@ -85,10 +85,11 @@ class EpubDeviceMixin:
         """Busca elementos que se salen a lo ancho en la pestaña EPUB y actualiza el aviso de la fila."""
         if self.closed or not self.web_shown() or self.overflow_btn is None:
             return
-        loads = self.side_web.loads
+        view = self.side_web
+        loads = view.loads
 
         def show(count):
-            if self.closed or not self.web_shown() or self.side_web.loads != loads:
+            if self.closed or view is not self.side_web or not self.web_shown() or view.loads != loads:
                 return
             self.epub_overflows = count
             if count > 0:
@@ -98,7 +99,7 @@ class EpubDeviceMixin:
             else:
                 self.overflow_btn.hide()
 
-        self.side_web.overflows(show, color=theme.colors(self.side_dark)["warn"])
+        view.overflows(show, color=theme.colors(self.side_dark)["warn"])
 
     def goto_epub_overflow(self):
         """Desplaza la vista EPUB hasta el primer elemento que se sale del ancho."""

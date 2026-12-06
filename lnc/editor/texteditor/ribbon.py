@@ -31,12 +31,12 @@ ALIGN_LINES = {theme.ICONS["left"]: [(0, 1), (0, 0.6), (0, 1), (0, 0.6)],
 
 
 class _VoiceBox(QComboBox):
-    voices_ready = Signal(object)
+    voices_ready = Signal(object, object)
 
     def __init__(self, settings):
         super().__init__()
         self.settings = settings
-        self.requested = False
+        self.request = None
         self.setAccessibleName("Voz")
         self.addItem("Automática", "")
         self.setToolTip("Voz de «Leer»: «Automática» elige una del idioma del libro")
@@ -47,19 +47,30 @@ class _VoiceBox(QComboBox):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self.requested:
-            self.requested = True
-            threading.Thread(target=self.load_voices, daemon=True).start()
+        if self.request is None:
+            self.request = object()
+            threading.Thread(target=self.load_voices, args=(self.request,), daemon=True).start()
 
-    def load_voices(self):
+    def reset(self):
+        if self.request is None:
+            return
+        self.request = None
+        while self.count() > 1:
+            self.removeItem(self.count() - 1)
+        self.setCurrentIndex(0)
+        self.view().setMinimumWidth(0)
+
+    def load_voices(self, request):
         voices = speech.installed_voices()
         if shiboken6.isValid(self):
             try:
-                self.voices_ready.emit(voices)
+                self.voices_ready.emit(request, voices)
             except RuntimeError:
                 pass  # la ventana se cerró durante la consulta
 
-    def add_voices(self, voices):
+    def add_voices(self, request, voices):
+        if request is not self.request:  # la consulta puede terminar después de cerrar la sesión
+            return
         popup = self.view().isVisible()
         if popup:
             self.hidePopup()
@@ -132,7 +143,7 @@ class RibbonMixin:
         float_column.setContentsMargins(10, 2, 10, 4)
         self.ribbon_float.hide()
         tabs.tabBarDoubleClicked.connect(lambda _: self.pin_ribbon(not self.ribbon_pinned))
-        tabs.tabBarClicked.connect(lambda _: self.ribbon_pinned or qtk.after(0, self.float_ribbon))
+        tabs.tabBarClicked.connect(lambda _: self.ribbon_pinned or self.later("float_ribbon", 0, self.float_ribbon))
         # Solo mientras flota (float_ribbon): puesto siempre, miraba cada evento de la app, también los miles de
         # crear el editor
         self.ribbon_watch = qtk._Filter(self.win, self.outside_ribbon)

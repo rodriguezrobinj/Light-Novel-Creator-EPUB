@@ -132,16 +132,17 @@ class NavigatorMixin:
         self.notes_tree.itemActivated.connect(self.notes_go)
         column.addWidget(self.notes_tree, 1)
 
-        self._glossary_sig = None
-        self._glossary_counts = {}
-        self._glossary_pat_key = None
-        self._glossary_pat = None
-
         shown = bool(self.app.settings.get("editor_nav"))
         self.nav_box.setVisible(shown)
         self.sync_nav_tab(shown)
         self.nav_btn.setChecked(shown)
         return self.nav_box
+
+    def reset_glossary_cache(self):
+        self._glossary_sig = None
+        self._glossary_counts = {}
+        self._glossary_pat_key = None
+        self._glossary_pat = None
 
     def sync_nav_tab(self, shown=None):
         """Muestra solo la pestaña activa cuando el panel está abierto; cerrado, oculta ambas para que
@@ -488,12 +489,8 @@ class NavigatorMixin:
         self.files.itemClicked.connect(lambda item: self.files_go(item, False))
         self.files.itemActivated.connect(lambda item: self.files_go(item))  # doble clic o Intro (sin la columna)
         self.files_path = os.path.join(tempfile.gettempdir(), f"lnepub-vista-archivos-{os.getpid()}.epub")
-        self.file_sections, self.file_view, self.files_written = {}, None, False
-        self.separator_images = {}  # separator_group
         self.files.setVisible(bool(self.app.settings.get("editor_files")))
         self.files_btn.setChecked(not self.files.isHidden())
-        if not self.files.isHidden():
-            self.fill_files()
         return self.files
 
     def toggle_files(self):

@@ -1,6 +1,7 @@
 """Construcción y ciclo de vida de la ventana de edición."""
 
 import contextlib
+from copy import deepcopy
 import os
 import re
 import tempfile
@@ -8,13 +9,15 @@ import time
 from datetime import datetime
 
 import shiboken6
-from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QFont, QFontDatabase, QFontMetricsF, QKeyEvent, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QFont, QFontDatabase, QFontMetricsF, QKeyEvent, QKeySequence, QShortcut, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
+    QMenu,
     QScrollArea,
     QSizePolicy,
     QSplitter,
@@ -91,13 +94,22 @@ class TextEditor(
     App.apply_edits guarda lo cambiado de todos con convert.edit_section."""
 
     def __init__(self, app, item, start, end):
-        self.app, self.item = app, item
-        LOG.info("Editor: abre la fila %s (bloques %s-%s)", item, start, end)
+        self.app = app
+        self.reuse_key = None
+        self.closed, self.opened = True, None
+        self.focused = False
+        self.source_mtime, self.source_done, self.source_by_tr, self.source_by_loose = None, {}, {}, {}
+        self.colors = theme.colors(app.dark)
+        self._use_book_style()
+        self._build()
+        self.begin(item, start, end)
+
+    def _build(self):
+        app = self.app
         self.win = win = Dialog(app.root)
         # Word se abre a pantalla completa. Al crearla: cambiarlo con las vistas de Chromium ya puestas rehacía la
         # ventana de Windows entera (0,19 s de los ~1,5 que tardaba en abrirse)
         win.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
-        win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         # Esc desarma primero la brocha; la X de la ventana (win.closing) siempre cierra el editor
         # En modo concentración, Esc vuelve a la vista normal antes que nada
         win.on_reject = lambda: (
@@ -106,38 +118,16 @@ class TextEditor(
             else self.toggle_focus() if self.focused
             else self.cancel()
         )
-        self.focused, self.before_focus = False, []
         QShortcut(QKeySequence("F11"), win, self.toggle_focus)  # también con el foco fuera de la hoja
         QShortcut(QKeySequence("Ctrl+Shift+P"), win, self.open_palette)
-        self.reading, self.speaker = None, None  # párrafo que se lee en voz alta (QTextBlock) y la voz (Speaker)
-        self.assistant_window = None  # cuadro del asistente IA, si está abierto
-        self.painter_format, self.painter_mode = None, None  # formato copiado y modo de brocha ('once' | 'locked')
-        self.colors = theme.colors(app.dark)
-        editor.objects.IMAGES = _images()
-        editor.formats.LINK_COLOR = self.colors["acc"]  # el azul fijo apenas se leía sobre la hoja oscura (3:1)
-        # Un EPUB se ve con su CSS y sus fuentes (las clases de sus párrafos); un PDF, con la hoja de siempre
-        origin = app.book.origin
-        stamp = (os.path.getmtime(origin), os.path.getsize(origin)) if origin and os.path.exists(origin) else None
-        editor.use_css(faithful.book_style(origin, stamp) if stamp else None)
         self.sheet = sheet = editor.Sheet()
         sheet.route_undo = True  # Ctrl+Z y Ctrl+Y por do(): con «Todo el libro», también lo de otros capítulos
-        sheet.tags, sheet.unknown = theme.editor_tags(app.dark), set(app.unknown)  # y la última ortografía
+        sheet.tags = theme.editor_tags(app.dark)
         sheet.mark_current = True
         # Una ilustración o un separador dibujado pegados desde otro capítulo llegan con su imagen (Sheet.adopt)
         sheet.foreign = lambda k: (
             (app.book.blocks[k].kind, app.book.blocks[k].image) if self.current and 0 <= k < len(app.book.blocks)
             and not self.current[0] <= k < self.current[1] and app.book.blocks[k].image else None)
-        self.pages = {}  # (inicio, fin) -> {"doc", "look", "lines"} de cada sección visitada
-        self.renamed = {}  # {bloque: título} renombrado en una hoja: las demás lo toman al abrirse (enter_titles)
-        self.stepping = False  # deshacer de todo el libro abriendo otro capítulo: no se le añade nada
-        # Avisos del informe por bloque, tomados al abrir: la hoja los marca en los párrafos sin cambiar
-        self.load_issues()
-        self.shown_issue, self.issue_kinds = None, None  # issue_kinds: los tipos que recorre F8 (None: todos)
-        # Ortografía en vivo: palabras ya enviadas al proceso, las que no están, ignoradas y sugerencias
-        self.unknown, self.checked, self.ignored_words, self.suggestions = set(app.unknown), set(), set(), {}
-        self.sections = self.outline()
-        self.current = None
-        self.init_navigation_history()
         column = QVBoxLayout(win)
         column.setContentsMargins(0, 0, 0, 8)
         column.setSpacing(0)
@@ -177,67 +167,14 @@ class TextEditor(
                                       and self.later("codelive", 30, self.apply_code_live))
         self.code.textChanged.connect(lambda: self.code.isVisible()
                                       and self.later("codeval", 180, self.validate_code))
-        self.applying_code = False  # la hoja cambia por el código: el código no se vuelve a escribir
-        self.shells = {}  # (inicio, fin) -> cabecera editada en «Código HTML» sin guardar aún
-        self.code_shell, self.code_frame = None, ([], [])  # la cabecera que enseña el código y sus líneas
         self.code.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
         self.code.hide()
         desk_row.addWidget(self.code, 20)
         # Pestaña «Hoja web» del panel derecho: el capítulo en Chromium, editable, con el aspecto del libro. web_on: el
         # cursor está en ella (la cinta y lo escrito van a ella); si no, enseña lo de la hoja de la izquierda
-        self.web, self.web_on, self.web_state = None, False, {}
-        self.leaving = None  # [acciones de la cinta] pulsadas tras un clic en la hoja, antes de que llegue lo de la web
-        # ¿cambios sin volcar en la hoja web?, qué hacer al cargarla, y el párrafo de su cursor (su sitio en la de Qt)
-        self.web_dirty, self.web_then, self.web_home = False, None, None
-        self.web_busy, self.web_queue = False, []  # on_sheet en curso y lo pulsado mientras tanto
-        # Lo que la web volcó al cargar (sin tocar), su capítulo y la versión de la hoja que enseña
-        self.web_base, self.web_section, self.web_rev, self.web_gen = None, None, None, 0
-        self.web_lines, self.web_objects, self.web_page = None, {}, ""  # lo que enseña la hoja web (sync_web_live)
-        self.epub_lines, self.epub_drawn = None, None  # la pestaña EPUB: lo que tiene puesto; lo que se dibujó
-        self.epub_stale = False  # algo que patch_epub no pudo poner: draw_web lo rehará
-        from lnc.editor import webview
-        if webview.available():
-            self.web = webview.WebSheet()
-            # Vista → Vistas en oscuro, el ajuste de la ventana o el tema oscuro: la hoja web es una hoja
-            self.web.dark = bool(app.dark_var.get() or app.settings.get("editor_dark", False)) or app.dark
-            self.web.hide()
-            self.web_poll = QTimer(win)  # la cinta sigue al cursor de la hoja web (negrita, estilo, alineación)
-            self.web_poll.timeout.connect(self.poll_web)
-            self.web_issues = {}  # id -> Issue de los avisos pintados en la hoja web
-            self.web.ready.connect(self.web_ready)
-            self.web.failed.connect(self.web_failed)
-            self.web.menu_at.connect(self.web_menu)
-            self.web.died.connect(self.web_died)
-            for key, action in (("F7", lambda: self.next_change()), ("F8", lambda: self.next_issue()),
-                                ("Alt+F7", lambda: self.next_misspelling()),
-                                ("Ctrl+Shift+P", lambda: self.open_palette()),
-                                ("Ctrl+F", lambda: self.show_find_bar(False)),
-                                ("Ctrl+H", lambda: self.show_find_bar(True)), ("F9", lambda: self.toggle_nav()),
-                                # Chromium se quedaba con Esc: el editor no se cerraba (en la hoja pregunta y cierra)
-                                ("Escape", lambda: self.win.reject()),
-                                # los de la hoja (Sheet.keyPressEvent) que Chromium no tiene
-                                ("Ctrl+T", lambda: self.do("toggle_heading")), ("Ctrl+J", lambda: self.do("join_next")),
-                                ("Ctrl+D", lambda: self.do("toggle_right")),
-                                ("Ctrl+E", lambda: self.do("toggle_center")),
-                                ("Shift+F3", lambda: self.do("change_case")),
-                                ("Ctrl+Alt+K", lambda: self.show_link_bar()),
-                                ("Ctrl+Return", lambda: self.toggle_reviewed()),
-                                ("Ctrl+Alt+-", lambda: self.do("insert_symbol", "—")),
-                                ("Ctrl+Alt+.", lambda: self.do("insert_symbol", "…")),
-                                ("Ctrl+Shift+Space", lambda: self.do("insert_symbol", "\u00a0")),
-                                ("Ctrl+Alt+Q", lambda: self.do("wrap", "«", "»")),
-                                ("Ctrl+Alt+D", lambda: self.do("wrap", "—", "—")),
-                                ("Ctrl+Shift+=", lambda: self.do("toggle_sup")),
-                                ("Ctrl+=", lambda: self.do("toggle_sub")),
-                                ("Ctrl+Shift+>", lambda: self.do("grow_font", 1)),
-                                ("Ctrl+Shift+<", lambda: self.do("grow_font", -1)),
-                                ("Ctrl+Shift+C", lambda: self.copy_format_action()),
-                                ("Ctrl+Shift+V", lambda: self.paste_format_action())):
-                QShortcut(QKeySequence(key), self.web, action, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         desk_row.addStretch(1)
         desk_row.addWidget(self.focus_next, 0, Qt.AlignmentFlag.AlignVCenter)
         # El borde de la hoja se arrastra para estrecharla o ensancharla, hasta el ancho de la página (set_text_zoom)
-        self.page_share, self.dragging = 1.0, None  # parte del ancho máximo que ocupa la hoja
         self.desk = desk
         desk.setMouseTracking(True)
         # La barra de scroll de la hoja heredaba del escritorio la flecha de ensanchar al pasar del borde a ella
@@ -274,55 +211,35 @@ class TextEditor(
         # «Original»: la página de la que sale el párrafo; «EPUB»: el capítulo como saldrá, con lo que se va escribiendo
         self.side_tabs = QTabBar()
         self.side_tabs.addTab("Original")
-        self.side_web = None
+        self.side_web = self.web = None
         self.epub_box = self.epub_stage = self.web_box = None
         self.device_box = self.device_combo = self.overflow_btn = None
-        self.epub_device, self.epub_overflows = None, 0
+        self.epub_device = None
         from lnc.editor import webview
-        if webview.available():
-            self.side_tabs.addTab("EPUB")
-            self.epub_stage = _EpubStage(self.fit_epub_box, lambda: self.app.dark)
-            self.epub_stage.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            self.side_web = webview.EpubView(self.epub_stage)
+        has_web = webview.available()
         self.side_tabs.setDrawBase(False)
         self.side_tabs.currentChanged.connect(self.show_side)
         self.web_path = os.path.join(tempfile.gettempdir(), f"lnepub-vista-editor-{os.getpid()}.epub")
         side_column.addWidget(self.side_tabs, 0, Qt.AlignmentFlag.AlignLeft)
         side_column.addWidget(self.scroll, 1)
-        if self.side_web is not None:
+        if has_web:
+            self.side_tabs.addTab("EPUB")
             self.epub_box = QWidget()
-            row = QHBoxLayout(self.epub_box)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(0)
-            row.addWidget(self.epub_stage, 1)  # centrada a proporción del lector elegido, o entera en «Libre»
-            row.addWidget(self.side_web.bar)
+            self.epub_stage = _EpubStage(self.fit_epub_box, lambda: self.app.dark)
+            self.epub_stage.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            self._web_layout(self.epub_box)
             self.epub_box.hide()
             side_column.addWidget(self.epub_box, 1)
-            self.side_web.moved.connect(lambda: self.web_shown() and self.show_web_page(self.side_web))
-            self.side_web.page().clicked.connect(self.epub_clicked)
-            self.side_web.page().picked.connect(self.epub_picked)
-            self.side_web.page().lined.connect(self.epub_line)
-            # al borrarse la página Chromium aún contesta (como en WebSheet._ready): cerrado, nada que marcar
-            self.side_web.paged.connect(
-                lambda _: self.closed or (self.mark_epub(), self.tag_epub(), self.check_epub_overflows()))
-        if self.web is not None:
+            self._build_epub_view()
             self.side_tabs.addTab("Hoja web")
             self.web_box = QWidget()
-            row = QHBoxLayout(self.web_box)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(0)
-            row.addWidget(self.web, 1)
-            row.addWidget(self.web.bar)
-            self.web.show()
+            self._web_layout(self.web_box)
             self.web_box.hide()
             side_column.addWidget(self.web_box, 1)
-            self.web.moved.connect(lambda: self.web_tab() and self.show_web_page(self.web))
-        self.shown, self.box, self.page, self.pdf_zoom = None, None, 0, 1.0
-        self.epub_zoom, self.web_zoom, self.source_zoom = 100, 100, 100  # zoom del panel, cada pestaña el suyo
+            self.web_poll = QTimer(win)  # la cinta sigue al cursor de la hoja web
+            self.web_poll.timeout.connect(self.poll_web)
+            self._build_web_sheet()
         # Pestaña «Texto original» al final (sin alterar los índices existentes): solo si hay originales guardados
-        self.source_mtime, self.source_done, self.source_by_tr, self.source_by_loose = None, {}, {}, {}
-        self.source_drawn, self.source_fast_key, self.source_blocks = None, None, []
-        self.source_marked, self.source_mark_key = None, None
         self.text_tab, self.source_text_view = None, None
         if self.load_source_texts():
             self.text_tab = self.side_tabs.addTab("Texto original")
@@ -335,7 +252,7 @@ class TextEditor(
         next_btn = qtk.ArrowButton(1, lambda: self.step_section(1), "Capítulo siguiente", double=True)
         self.prev_page = qtk.ArrowButton(-1, lambda: self.step_page(-1), "Página anterior")
         self.next_page = qtk.ArrowButton(1, lambda: self.step_page(1), "Página siguiente")
-        self.side_zoom_bar = _zoom_bar("del panel", 50, 300, 25, round(self.pdf_zoom * 100), self.set_side_zoom,
+        self.side_zoom_bar = _zoom_bar("del panel", 50, 300, 25, 100, self.set_side_zoom,
                                        width=100, min_width=56)
         self.side_zoom, self.zoom_label = self.side_zoom_bar.slider, self.side_zoom_bar.label
         controls = [prev_btn, self.prev_page, self.page_label, self.next_page, next_btn, self.source_note]
@@ -376,7 +293,6 @@ class TextEditor(
         left_column.addWidget(desk, 1)
         # Barra de validación en vivo y formateo bajo «Código HTML» (oculta cuando se ve la hoja)
         self.code_bar = QFrame(objectName="bar")
-        self.code_errors = []
         self.code_status = _button(f"{theme.ICONS['ok']} XHTML válido", self.goto_code_error, "ok")
         self.code_status.setFlat(True)
         self.code_status.setToolTip("Estado del código HTML (pulsa para ir al primer error)")
@@ -426,42 +342,9 @@ class TextEditor(
         status_bar.setLayout(status_row)
         column.setContentsMargins(0, 0, 0, 0)
         column.addWidget(status_bar)
-        self.more, self.below = None, None  # trozo del párrafo en la página siguiente y dónde va esa página
-        self.drawn = None  # source_key() del dibujo actual del panel
-        self.page_cache, self.file_starts = {}, None  # source_page: página de cada bloque de un EPUB
-        self.pending, self.closed = {}, False  # trabajo diferido: nombre -> temporizador
-        self.set_sheet_font(self.app.settings.get("editor_font", "sans"), save=False)  # pone también el zoom
-        # «Todo el libro» (Opciones → Editor): [(inicio, fin)] del capítulo de cada paso de deshacer y de rehacer, en
-        # orden; cada capítulo sigue con su deshacer de Qt (book_step)
-        self.book_undo, self.book_redo, self._batch_undo = [], [], None
-        if self.option("editor_changes"):
-            self.show_changes_action.setChecked(True)
-        self.open_section(start, end, int(item))
-        if not self.nav_box.isHidden() and self.nav_tabs.currentIndex() == 1:
-            self.refresh_glossary()
-        self.recover_draft()
-        if self.option("editor_resume"):
-            self.offer_resume()
-        # Pestaña del panel: la elegida en Opciones o la última usada (la hoja web se recuerda); se escribe en la hoja
-        # hasta que se pulsa en la web
-        side = self.option("editor_side")
-        if side == "EPUB" and self.side_web is not None:
-            self.side_tabs.setCurrentIndex(1)
-        elif side == "Texto original" and self.text_tab is not None:
-            self.side_tabs.setCurrentIndex(self.text_tab)
-        elif self.web is not None and (side == "Hoja web" or side == EDITOR_SIDES[0]
-                                       and app.settings.get("editor_web", False)):
-            self.side_tabs.setCurrentIndex(WEB_TAB)
-        elif self.text_tab is not None and side == EDITOR_SIDES[0] and app.settings.get("editor_source_text", False):
-            self.side_tabs.setCurrentIndex(self.text_tab)
-        self.forwarding, self.side_keys = False, qtk._Filter(self.win, self.side_key)
-        QApplication.instance().installEventFilter(self.side_keys)
-        QApplication.instance().focusChanged.connect(self.navigation_focus_changed)
         if self.web is not None:
-            QApplication.instance().focusChanged.connect(self.on_focus)
             sheet.textChanged.connect(lambda: not self.web_on and self.web_tab()
                                       and self.later("webview", 40, self.sync_web_live))
-        self.opened, self.saved_paragraphs = time.monotonic(), 0  # para «Tu trabajo» de «Cifras»
         sheet.textChanged.connect(lambda: self.later("status", 300, self.update_status))
         # Sin reiniciar la cuenta en cada aviso (la ortografía repinta y avisa sin parar): como mucho 5 s de trabajo perdido
         sheet.textChanged.connect(lambda: "draft" in self.pending or self.later("draft", DRAFT_MS, self.write_draft))
@@ -490,28 +373,175 @@ class TextEditor(
         sheet.released.connect(self.on_sheet_release)
         sheet.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         sheet.customContextMenuRequested.connect(self.context_menu)
-        # el diccionario es de español; en Opciones → Editor se puede no subrayar
-        self.spell = app.spell_process() if app.spanish() and self.option("editor_spell") else None
-        if self.spell:  # todo el libro de una vez; luego, lo que se escriba
-            self.send_words(words=app.spell_candidates())
-            qtk.after(300, self.poll_spelling)
         qtk.watch(self.scroll.viewport(), self.on_panel_event)
         qtk.watch(win, lambda event: event.type() == QEvent.Type.Resize and self.later("ribbon", 60, self.fit_ribbon)
                      and False)
         win.finished.connect(lambda _: self.on_destroy())
-        app.text_editor = self
         win.setModal(True)  # con la lista activa se podía abrir otro PDF u otro editor y aceptar sobre otros bloques
+        self.side_keys = qtk._Filter(win, self.side_key)
+
+    @staticmethod
+    def _file_stamp(path):
+        if path:
+            with contextlib.suppress(OSError):
+                stat = os.stat(path)
+                return stat.st_mtime_ns, stat.st_size
+        return None
+
+    def remember_reuse_key(self):
+        self.reuse_key = self._reuse_key()
+
+    def _reuse_key(self):
+        from lnc.editor import webview
+
+        app, book = self.app, self.app.book
+        options = {key: value for key, value in app.settings.items() if key.startswith("editor_")}
+        return (book, app.pdf, app.dark, app.settings.get("accent"), app.settings.get("ui_font"),
+                app.dark_var.get(), app.device_var.get(), app.settings.get("speech_voice"),
+                app.settings.get("speech_rate"), webview.available(), deepcopy(options), self.source_text_stamp(),
+                book.origin, self._file_stamp(book.origin), deepcopy(book.css_overrides))
+
+    def can_reuse(self):
+        if not self.closed or self.reuse_key is None or not shiboken6.isValid(self.win) or self.app.closed:
+            return False
+        book, pdf, *options = self.reuse_key
+        return (self.app.book is book and self.app.pdf is pdf
+                and tuple(options) == self._reuse_key()[2:])
+
+    def _use_book_style(self):
+        editor.objects.IMAGES = _images()
+        editor.formats.LINK_COLOR = self.colors["acc"]  # el azul fijo apenas se leía sobre la hoja oscura (3:1)
+        # Las fuentes incrustadas del EPUB también aparecen en el selector de letra de la cinta.
+        origin = self.app.book.origin
+        stamp = self._file_stamp(origin)
+        editor.use_css(faithful.book_style(origin, stamp) if stamp else None)
+
+    def begin(self, item, start, end):
+        """Carga una sesión en la ventana, nueva u oculta desde el cierre anterior."""
+        app, win, sheet = self.app, self.win, self.sheet
+        self.item = item
+        LOG.info("Editor: abre la fila %s (bloques %s-%s)", item, start, end)
+        reusing = self.opened is not None
+        if reusing:
+            self._use_book_style()
+            if self.side_web is None and self.epub_box is not None:
+                self._build_epub_view()
+            if self.web is None and self.web_box is not None:
+                self._build_web_sheet()
+            self.reset_view()
+        self.closed = False
+        self.focused, self.before_focus = False, []
+        self.reading, self.speaker = None, None  # párrafo que se lee en voz alta (QTextBlock) y la voz (Speaker)
+        self.assistant_window = None  # cuadro del asistente IA, si está abierto
+        self.painter_format, self.painter_mode = None, None  # formato copiado y modo de brocha ('once' | 'locked')
+        self._painter_dbl = False
+        self.context, self.context_cursor, self.context_wait, self.context_word = None, None, None, None
+        self.link_selection, self.split_cursor = None, None
+        self.matches_popup, self.matches_window, self.saved_window = None, None, None
+        self.changes_window, self.stats_window, self.file_view = None, None, None
+        self.snippets_window, self.table_window = None, None
+        self.plan_kept, self.toc_ignored = 0, False
+        self.pages = {}  # (inicio, fin) -> {"doc", "look", "lines"} de cada sección visitada
+        self.renamed = {}  # {bloque: título} renombrado en una hoja: las demás lo toman al abrirse (enter_titles)
+        self.stepping = False  # deshacer de todo el libro abriendo otro capítulo: no se le añade nada
+        # Avisos del informe por bloque, tomados al abrir: la hoja los marca en los párrafos sin cambiar
+        self.load_issues()
+        self.shown_issue, self.issue_kinds = None, None  # issue_kinds: los tipos que recorre F8 (None: todos)
+        # Ortografía en vivo: palabras ya enviadas al proceso, las que no están, ignoradas y sugerencias
+        self.unknown, self.checked, self.ignored_words, self.suggestions = set(app.unknown), set(), set(), {}
+        self.sections = self.outline()
+        self.current = None
+        self.init_navigation_history()
+        self.applying_code = False  # la hoja cambia por el código: el código no se vuelve a escribir
+        self.shells = {}  # (inicio, fin) -> cabecera editada en «Código HTML» sin guardar aún
+        self.code_shell, self.code_frame = None, ([], [])  # la cabecera que enseña el código y sus líneas
+        self.web_on, self.web_state, self.web_issues = False, {}, {}
+        self.leaving = None  # [acciones de la cinta] pulsadas tras un clic en la hoja, antes de que llegue lo de la web
+        # ¿cambios sin volcar en la hoja web?, qué hacer al cargarla, y el párrafo de su cursor (su sitio en la de Qt)
+        self.web_dirty, self.web_then, self.web_home = False, None, None
+        self.web_busy, self.web_queue = False, []  # on_sheet en curso y lo pulsado mientras tanto
+        # Lo que la web volcó al cargar (sin tocar), su capítulo y la versión de la hoja que enseña
+        self.web_base, self.web_section, self.web_rev, self.web_gen = None, None, None, 0
+        self.web_lines, self.web_objects, self.web_page = None, {}, ""  # lo que enseña la hoja web (sync_web_live)
+        self.epub_lines, self.epub_drawn = None, None  # la pestaña EPUB: lo que tiene puesto; lo que se dibujó
+        self.epub_stale = False  # algo que patch_epub no pudo poner: draw_web lo rehará
+        self.page_share, self.dragging = 1.0, None  # parte del ancho máximo que ocupa la hoja
+        self.shown, self.box, self.page, self.pdf_zoom = None, None, 0, 1.0
+        self.epub_zoom, self.web_zoom, self.source_zoom = 100, 100, 100  # zoom del panel, cada pestaña el suyo
+        self.source_drawn, self.source_fast_key, self.source_blocks = None, None, []
+        self.source_marked, self.source_mark_key = None, None
+        self.more, self.below = None, None  # trozo del párrafo en la página siguiente y dónde va esa página
+        self.drawn = None  # source_key() del dibujo actual del panel
+        self.page_cache, self.file_starts = {}, None  # source_page: página de cada bloque de un EPUB
+        self.pending = {}  # trabajo diferido: nombre -> temporizador
+        self.forwarding, self.spell, self.dirty_toc = False, None, False
+        self.resume_at, self.find_in = None, None
+        self.code_text, self.code_errors = None, []
+        self.epub_overflows, self.turning, self.page_zoom = 0, None, None
+        self.used_epub, self.used_web = False, False
+        if reusing:
+            self.sync_side_controls(0)
+            self.apply_source_zoom()
+            self.fill_snippets_menu()
+            self.fill_saved_searches()
+        self.file_sections, self.separator_images, self.files_written = {}, {}, False
+        self.reset_glossary_cache()
+        if not self.files.isHidden():
+            self.fill_files()
+        if self.web is not None:
+            self.web.closing = False
+            self.web.dark = self.side_dark or app.dark
+        sheet.unknown = set(app.unknown)
+        # «Todo el libro» (Opciones → Editor): [(inicio, fin)] del capítulo de cada paso de deshacer y de rehacer, en
+        # orden; cada capítulo sigue con su deshacer de Qt (book_step)
+        self.book_undo, self.book_redo, self._batch_undo = [], [], None
+        if reusing:
+            self.fit_ribbon_to_view()
+        # Al cargar, los cambios de la hoja aún no cuentan como edición del usuario.
+        sheet.blockSignals(False)
+        with QSignalBlocker(sheet):
+            self.set_sheet_font(app.settings.get("editor_font", "sans"), save=False)  # pone también el zoom
+            self.show_changes_action.setChecked(bool(self.option("editor_changes")))
+            self.open_section(start, end, int(item))
+            if not self.nav_box.isHidden() and self.nav_tabs.currentIndex() == 1:
+                self.refresh_glossary()
+            self.recover_draft()
+            if self.option("editor_resume"):
+                self.offer_resume()
+        # Pestaña del panel: la elegida en Opciones o la última usada (la hoja web se recuerda); se escribe en la hoja
+        # hasta que se pulsa en la web
+        side = self.option("editor_side")
+        if side == "EPUB" and self.side_web is not None:
+            self.side_tabs.setCurrentIndex(1)
+        elif side == "Texto original" and self.text_tab is not None:
+            self.side_tabs.setCurrentIndex(self.text_tab)
+        elif self.web is not None and (side == "Hoja web" or side == EDITOR_SIDES[0]
+                                       and app.settings.get("editor_web", False)):
+            self.side_tabs.setCurrentIndex(WEB_TAB)
+        elif self.text_tab is not None and side == EDITOR_SIDES[0] and app.settings.get("editor_source_text", False):
+            self.side_tabs.setCurrentIndex(self.text_tab)
+        QApplication.instance().installEventFilter(self.side_keys)
+        QApplication.instance().focusChanged.connect(self.navigation_focus_changed)
+        if self.web is not None:
+            QApplication.instance().focusChanged.connect(self.on_focus)
+        # el diccionario es de español; en Opciones → Editor se puede no subrayar
+        self.spell = app.spell_process() if app.spanish() and self.option("editor_spell") else None
+        if self.spell:  # todo el libro de una vez; luego, lo que se escriba
+            self.send_words(words=app.spell_candidates())
+            self.later("spell_poll", 300, self.poll_spelling)
+        self.opened, self.saved_paragraphs = time.monotonic(), 0  # para «Tu trabajo» de «Cifras»
+        app.text_editor = self
         self.fit_ribbon()  # antes de mostrarla: con la cinta ancha, maximizada quedaba más ancha que la pantalla
         # Maximizada al crearla, Windows la dejaba del tamaño de su contenido: se maximiza ya mostrada, y hasta
         # entonces ocupa la pantalla (a su tamaño se veía una ventana pequeña un instante, como si se abriera otra).
         # Transparente no: Chromium no volvía a dibujarla
         win.setGeometry(win.screen().availableGeometry())
         win.show()
-        qtk.after(0, self.maximize)
+        self.later("maximize", 0, self.maximize)
         self.update_tools()
         self.sync_assistant_menu()
         # el original del panel, tras pintarse la ventana: dibujar su página alargaba lo que la ventana no responde
-        qtk.after(0, lambda: not self.closed and shiboken6.isValid(self.win) and self.draw_source())
+        self.later("source", 0, self.draw_source)
         sheet.setFocus()
 
     def focus_page(self):
@@ -585,7 +615,7 @@ class TextEditor(
         """A pantalla completa y la barra divisoria en el medio (con el tamaño ya maximizado)."""
         if shiboken6.isValid(self.win) and self.win.isVisible():
             self.win.showMaximized()
-            qtk.after(0, self.center)
+            self.later("center", 0, self.center)
 
     def center(self):
         """Barra divisoria al medio y el párrafo del cursor a la vista."""
@@ -714,7 +744,7 @@ class TextEditor(
         dos lados (va centrada): desde el ancho de la página hasta poco antes de las flechas de los lados."""
         kind = event.type()
         # con «Ancho cómodo», el ancho es el elegido: arrastrar el borde lo deshacía con la opción marcada
-        if not self.focused or self.app.settings.get("editor_narrow") or kind not in (
+        if self.closed or not self.focused or self.app.settings.get("editor_narrow") or kind not in (
                 QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
             return False
         x = event.position().x()
@@ -744,9 +774,13 @@ class TextEditor(
         self.pending[name] = qtk.after(ms, lambda: (self.pending.pop(name, None), fn()))
 
     def on_destroy(self):
+        if self.closed:
+            return
         LOG.info("Editor: se cierra")
-        if self.app.text_editor is self:
+        active = self.app.text_editor is self
+        if active:
             self.app.text_editor = None
+        self.closed = True
         if shiboken6.isValid(self.sheet):  # al destruirse, la hoja aún avisaría de cambios del cursor
             self.sheet.blockSignals(True)
         for job in self.pending.values():
@@ -755,7 +789,6 @@ class TextEditor(
         self._stop_css_timers()
         self.revert_css_provisional()
         self.close_assistant()
-        self.closed = True
         QApplication.instance().removeEventFilter(self.side_keys)
         QApplication.instance().focusChanged.disconnect(self.navigation_focus_changed)
         if self.web is not None and shiboken6.isValid(self.web):  # lo que Chromium conteste ya no tiene a quién
@@ -779,6 +812,76 @@ class TextEditor(
             self.spell = None
         if self.speaker:
             self.speaker.stop()
+        self.drop_ribbon()
+        if not active or not self.can_reuse():
+            self.win.deleteLater()
+            return
+        self.win.hide()
+        self._release_session_widgets()
+        self.app.discard_spare_editor()
+        self.app.spare_editor = self
+
+    def _release_session_widgets(self):
+        """Libera lo que contiene texto de la sesión, incluso cuando la ventana se guarda oculta."""
+        self.voice_box.reset()
+        direct = Qt.FindChildOption.FindDirectChildrenOnly
+        popups = self.win.findChildren(QDialog, options=direct)
+        popups.append(self.matches_popup)
+        for view in (self.sheet, self.canvas, self.source_text_view, self.web):
+            if view is not None:
+                popups.extend(view.findChildren(QMenu, options=direct))
+        for popup in popups:
+            if popup is not None and shiboken6.isValid(popup):
+                popup.hide()
+                popup.setParent(None)
+                popup.deleteLater()
+        self.context, self.context_cursor, self.context_wait, self.context_word = None, None, None, None
+        self.link_selection, self.split_cursor = None, None
+        self._reset_css_panel()
+
+        sheet = self.sheet
+        documents = list(sheet.origins)
+        sheet.setExtraSelections([])
+        sheet.setDocument(QTextDocument(sheet))
+        sheet.look = editor.Look(sheet.document())
+        sheet.origins.clear()
+        sheet.known.clear()
+        sheet.lines_known.clear()
+        sheet.pictures.clear()
+        sheet.paints.clear()
+        sheet.bars = []
+        sheet.table_key = None
+        self.pages.clear()
+        for document in documents:
+            document.deleteLater()
+        self.code.clear()
+        self.code.show_changes(None, None, [])
+        self.code.set_errors([])
+        self.code.classes, self.code.items, self.code.cut = [], [], 0
+        self.code.completer.popup().hide()
+        self.code.completer.model().clear()
+        self.code.shown = {}
+        self.code_status.setText(f"{theme.ICONS['ok']} XHTML válido")
+        if self.code_status.objectName() != "ok":
+            self.code_status.setObjectName("ok")
+            self.code_status.style().unpolish(self.code_status)
+            self.code_status.style().polish(self.code_status)
+        if self.source_text_view is not None:
+            self.source_text_view.clear()
+            self.source_text_view.setExtraSelections([])
+        self.canvas.clear()
+        self.canvas.image, self.canvas.message, self.canvas.sheet, self.canvas.marks = None, "", False, []
+        self.canvas.size_ = (0, 0)
+        self.scroll.verticalScrollBar().setValue(0)
+        self.scroll.horizontalScrollBar().setValue(0)
+
+        if self.used_web:
+            view, self.web = self.web, None
+            view.waiting.clear()
+            self._discard_web_view(view)
+        if self.used_epub:
+            view, self.side_web = self.side_web, None
+            self._discard_web_view(view)
 
     def update_status(self):
         """«Página 34 del PDF · párrafo 12 de 80 · 3.412 palabras»."""
