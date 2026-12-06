@@ -1,6 +1,5 @@
 """Imágenes y otros objetos de la hoja."""
 
-import hashlib
 import html
 from pathlib import Path
 
@@ -8,6 +7,7 @@ from PySide6.QtCore import QBuffer, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QTextDocument, QTextImageFormat
 
 from lnc.motor import convert
+from lnc.util import sidefiles
 
 from .formats import ICON, OBJECT, THUMB
 
@@ -91,11 +91,7 @@ class PictureMixin:
 
     def store_picture(self, data):
         """Guarda la imagen en IMAGES con el nombre de su contenido; devuelve el nombre de [Imagen nombre]."""
-        name = hashlib.sha1(data).hexdigest()[:16] + ".jpg"
-        path = Path(IMAGES) / name
-        if not path.is_file():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+        name = Path(sidefiles.store_image(data, ".jpg", IMAGES)).name
         self.pictures[name] = QImage.fromData(data)
         return name
 
