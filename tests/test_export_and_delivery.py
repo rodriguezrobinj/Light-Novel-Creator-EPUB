@@ -1,10 +1,11 @@
 import html
 import os
 import sys
+from pathlib import Path
 import pymupdf
 from lnc.motor import convert
 
-from tests.helpers import jpeg, make_novel, versioned_window, visible_window
+from tests.helpers import jpeg, make_novel, time_ns, versioned_window, visible_window
 
 TMP = None
 
@@ -592,3 +593,31 @@ def test_window_result_dialog_elides_folder_and_groups_more_menu():
     assert "Añadir a Calibre" in actions and "Validar con EPUBCheck" in actions, list(actions)
     assert "Añadir a Calibre" not in push_texts and "Validar con EPUBCheck" not in push_texts, push_texts
     assert validated == [str(out)], validated
+
+
+def test_copy_to_reader_replaces_the_old_epub_only_when_finished():
+    """«Copiar al lector» escribe a un .tmp y renombra: si la copia falla a mitad (lector desconectado), el EPUB que
+    ya estaba en el lector sigue entero y no queda el .tmp."""
+    from lnc.ventana.app import delivery
+
+    folder = TMP / f"lector-{time_ns()}"
+    folder.mkdir()
+    src = TMP / f"nuevo-{time_ns()}.epub"
+    src.write_bytes(b"PK nuevo")
+    old = folder / src.name
+    old.write_bytes(b"PK viejo")
+    dest = delivery._copy_into(str(src), str(folder))
+    copied = Path(dest).read_bytes(), list(folder.iterdir())
+    def cut(a, b):  # el lector se desconecta a mitad de la copia
+        Path(b).write_bytes(b"PK a me")
+        raise OSError(5, "Acceso denegado")
+    real, delivery.shutil.copy2 = delivery.shutil.copy2, cut
+    try:
+        delivery._copy_into(str(src), str(folder))
+        failed = False
+    except OSError:
+        failed = True
+    finally:
+        delivery.shutil.copy2 = real
+    assert copied == (b"PK nuevo", [old]), copied
+    assert failed and old.read_bytes() == b"PK nuevo" and list(folder.iterdir()) == [old], list(folder.iterdir())

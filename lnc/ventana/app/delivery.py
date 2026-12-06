@@ -98,6 +98,20 @@ def _serve(path, host):
     return server
 
 
+def _copy_into(src, folder):
+    """Copia src en folder (el lector por USB) a un .tmp y lo renombra al acabar: copiar encima dejaba truncado el EPUB
+    que ya estaba si se cancelaba o se desconectaba el lector a mitad. Devuelve la ruta final."""
+    dest = Path(folder) / Path(src).name
+    part = convert.partial_path(dest)
+    try:
+        shutil.copy2(src, part)
+        os.replace(part, dest)
+    except OSError:
+        Path(part).unlink(missing_ok=True)  # lector lleno o desconectado: que no quede el .tmp en él
+        raise
+    return str(dest)
+
+
 def _calibre():
     """calibre.exe si está instalado: en el PATH o en su carpeta de siempre."""
     found = shutil.which("calibre")
@@ -250,9 +264,9 @@ class DeliveryMixin:
     def copy_to(self, out, root, win):
         """Copia el EPUB al lector, en Books/ si la tiene, en el proceso de trabajo (USB lento)."""
         folder = Path(root) / "Books" if (Path(root) / "Books").is_dir() else Path(root)
-        if self.run(shutil.copy2, (str(out), str(folder)),
+        if self.run(_copy_into, (str(out), str(folder)),
                     lambda dest: (_record_send(out, "USB"), messagebox.showinfo("Copiado", f"EPUB copiado en:\n{dest}")),
-                    busy="Copiando…"):
+                    busy="Copiando…", partial=[convert.partial_path(folder / Path(out).name)]):
             win.close()
 
     def send_to_phone(self, out, ip=None):

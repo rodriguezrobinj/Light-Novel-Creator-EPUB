@@ -702,3 +702,29 @@ def test_runner_solo_takes_names_modules_and_patterns():
     assert select(tests, "test_pdf_*") == (tests[:2], set())
     assert select(tests, "tests/test_web_sheet_editing.py, test_a") == ([tests[0], tests[2]], set())
     assert select(tests, "test_a,test_nada*") == ([tests[0]], {"test_nada*"})
+
+
+def test_cancel_finishes_even_if_the_partial_file_is_locked():
+    """Cancelar con el .tmp aún abierto por el antivirus: borrarlo fallaba antes de finish y la ventana se quedaba
+    ocupada para siempre («Espera a que termine el trabajo en curso»)."""
+    import pathlib
+    import time
+
+    root, window = visible_window()
+    partial = TMP / f"bloqueado-{time_ns()}.epub.tmp"
+    partial.write_bytes(b"PK")
+    window.run(time.sleep, (30,), lambda _: None, partial=[partial])
+    real = pathlib.Path.unlink
+
+    def locked(self, missing_ok=False):
+        if self == partial:
+            raise PermissionError(13, "El archivo está en uso")
+        return real(self, missing_ok=missing_ok)
+    pathlib.Path.unlink = locked
+    try:
+        window.cancel_work()
+    finally:
+        pathlib.Path.unlink = real
+    free = window.done, window.open_btn.isEnabled()
+    window.close()
+    assert free == (None, True), free

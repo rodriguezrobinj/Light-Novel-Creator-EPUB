@@ -830,9 +830,10 @@ def _check_chromium(report):
     view.paged.connect(result.append)
     view.show_file(data.getvalue(), "p.xhtml", (300, 400))
     qtk.after(30000, lambda: result.append(-1))
-    while not result:
-        qtk.app().processEvents()
-        time.sleep(0.02)
+    with registro.waiting():  # la espera es a propósito: no es una congelación (salía en el registro con 9 s)
+        while not result:
+            qtk.app().processEvents()
+            time.sleep(0.02)
     Path(report).write_text(f"ok {result[0]}" if result[0] > 0 else "Chromium no cargó la página", encoding="utf-8")
     return 0 if result[0] > 0 else 1
 

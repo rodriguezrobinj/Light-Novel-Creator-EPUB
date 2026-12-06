@@ -164,9 +164,12 @@ class WorkerMixin:
         if self.proc is not None and self.proc.is_alive():
             _kill_tree(self.proc.pid)
             self.proc.terminate()
-            self.proc.join()
+            self.proc.join(5)
         for path in self.partial or ():
-            Path(path).unlink(missing_ok=True)
+            # El antivirus aún lo tiene abierto: sin suppress, Cancelar fallaba antes de finish y la ventana se quedaba
+            # ocupada para siempre; el .tmp lo barre la próxima escritura
+            with contextlib.suppress(OSError):
+                Path(path).unlink(missing_ok=True)
         if self.args_file:
             with contextlib.suppress(OSError):  # el proceso lo borra al leerlo
                 os.remove(self.args_file)

@@ -1,6 +1,8 @@
 """Lee, migra y aplica las revisiones guardadas junto al libro."""
 
+import contextlib
 import dataclasses
+import glob
 import hashlib
 import json
 import os
@@ -186,8 +188,13 @@ def _set_aside(pdf):
     backup = sidefiles.backup(review)
     try:
         os.replace(review, backup)
-    except OSError:
+    except FileNotFoundError:
         return None  # no había revisión
+    except OSError:  # OneDrive o el antivirus la tienen abierta: al menos una copia antes de que se escriba encima
+        try:
+            shutil.copy2(review, backup)
+        except OSError:
+            return None
     return backup
 
 
@@ -505,7 +512,7 @@ class ReviewMixin:
     def load_review(self, state=None):
         """Recupera la revisión guardada de este PDF, o la de una versión (state). False si no hay o si el PDF
         cambió desde entonces."""
-        moved = False
+        moved, from_disk = False, state is None
         if state is None:
             state = _review_for(self.pdf, self.book) if self.pdf else None
             moved = bool(state) and state["blocks"] != (_read_review(self.pdf) or {}).get("blocks")
@@ -518,6 +525,14 @@ class ReviewMixin:
             except OSError:
                 pass  # se vuelve a trasladar la próxima vez
         self.edits = _replay(self.book, state)
+        if from_disk and not moved and len(self.edits) < len(state.get("edits") or []):
+            # Un cambio que ya no encaja corta la lista: el próximo guardado perdería los de después; quedan en .bak
+            # (una vez: abrir el libro de nuevo sin cambiar nada no llena la carpeta de copias iguales)
+            review = _review_path(self.pdf)
+            with contextlib.suppress(OSError):
+                data = review.read_bytes()
+                if not any(old.read_bytes() == data for old in review.parent.glob(glob.escape(review.name) + "*.bak")):
+                    shutil.copy2(review, sidefiles.backup(review))
         self.fill_tree({})
         for item, row in state["rows"].items():
             if not isinstance(row, list) or len(row) < 2:  # una fila rota (a mano, otra versión) no impide abrir
