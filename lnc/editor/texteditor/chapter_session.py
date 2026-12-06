@@ -512,7 +512,7 @@ class ChapterSessionMixin:
             QApplication.beep()
             self.tell("No hay un capítulo siguiente con que unir este")
             return
-        here, follows = (blocks[start] if start < len(blocks) else None), blocks[end]
+        follows = blocks[end]
 
         def after_save():
             book = self.app.book
@@ -524,8 +524,8 @@ class ChapterSessionMixin:
             self.app.set_kind(str(k), OFF)
             self.app.update_reviewed()
             self.app.update_preview()
-            first = next((i for i, b in enumerate(book.blocks) if b is here), 0)
-            self.reload_book(str(first))
+            # por su posición, no por identidad: guardar lo editado copia los bloques del capítulo (edit_section)
+            self.reload_book(str(self.app.section_bounds(k)[0]))
             # corto: la barra de abajo lo cortaba; cómo separarlos, en la ayuda del menú
             self.tell(f"Unido: «{_title_text(title)}» queda como subtítulo")
         self.save(after_save, stay=True)

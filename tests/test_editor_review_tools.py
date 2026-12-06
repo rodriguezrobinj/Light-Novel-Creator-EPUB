@@ -479,3 +479,25 @@ def test_editor_merge_with_next_chapter():
     assert sections == 3, sections  # «Contenido» y dos capítulos
     assert last == app.ON, last
     assert undone == app.ON, undone
+
+
+def test_editor_merge_after_edit_stays_in_chapter():
+    """«Unir con el capítulo siguiente» en un capítulo que no es el primero, justo tras cambiar su título y un párrafo:
+    el editor sigue en el capítulo unido, no salta al primero del libro (guardar copia los bloques editados)."""
+    from PySide6.QtGui import QTextCursor
+
+    root, window = visible_window()
+    editor_book(window, 3)
+    window.tree.selection_set("3")
+    editor = window.edit_text()
+    cursor = QTextCursor(editor.sheet.document().firstBlock())
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+    cursor.insertText(": la vuelta")
+    QTextCursor(editor.sheet.document().findBlockByNumber(1)).insertText("Editado. ")
+    editor.merge_next()
+    current = editor.current
+    text = editor_dump(editor)
+    editor.win.done(0)
+    window.close()
+    assert current == (3, 9), current
+    assert "Capítulo 2: la vuelta" in text and "Editado. Uno del 2." in text and "Capítulo 3" in text, text
