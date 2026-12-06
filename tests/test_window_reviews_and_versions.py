@@ -891,3 +891,53 @@ def test_epub_next_to_its_pdf_has_its_own_review():
     (folder / "Solo.lnepub.json").write_text("{}", encoding="utf-8")
     assert app._review_path(alone).name == "Solo.lnepub.json"  # la de antes, sin perderla
     assert versions.path(alone).name == "Solo.lnepub.versiones.zip"
+
+
+def test_review_that_cannot_be_moved_aside_is_copied():
+    """OneDrive o el antivirus tienen abierta una revisión que ya no vale: no se puede apartar con un renombrado, así
+    que se copia en .bak antes de que la ventana escriba encima (antes, None y la revisión vieja se perdía)."""
+    from lnc.ventana.app import review as review_module
+
+    pdf = TMP / f"bloqueada-{time_ns()}.pdf"
+    path = review_module._review_path(pdf)
+    path.write_text('{"edits": []}', encoding="utf-8")
+    real = review_module.os.replace
+
+    def locked(src, dst):
+        raise PermissionError(13, "El archivo está en uso")
+    review_module.os.replace = locked
+    try:
+        backup = review_module._set_aside(pdf)
+    finally:
+        review_module.os.replace = real
+    none = review_module._set_aside(TMP / f"sin-revision-{time_ns()}.pdf")
+    assert backup and backup.read_text(encoding="utf-8") == '{"edits": []}', backup
+    assert none is None
+
+
+def test_review_with_an_edit_that_no_longer_fits_keeps_a_copy():
+    """Un cambio de la revisión que ya no encaja en el libro (el .json se tocó a mano) corta la lista al volver a
+    aplicarla: el siguiente guardado perdía los cambios de después. La revisión entera queda en .bak."""
+    import json
+
+    from lnc.ventana import app
+
+    root, window = visible_window()
+    window.pdf = make_novel()
+    review = app._review_path(window.pdf)
+    for old in TMP.glob(review.name + "*"):
+        old.unlink()
+    window.show_book(convert.analyze(window.pdf))
+    window.save_review()
+    window.close()
+    state = json.loads(review.read_text(encoding="utf-8"))
+    state["edits"] = [[10 ** 6, 10 ** 6, "No encaja"], [0, 0, "Tampoco se aplica"]]
+    review.write_text(json.dumps(state), encoding="utf-8")
+    root, window = visible_window()
+    window.pdf = TMP / "novela.pdf"
+    window.show_book(convert.analyze(window.pdf))
+    window.show_book(convert.analyze(window.pdf))  # abrirlo otra vez sin cambios: no otra copia igual
+    window.close()
+    backup = review.with_name(review.name + ".bak")
+    assert backup.is_file() and json.loads(backup.read_text(encoding="utf-8"))["edits"] == state["edits"]
+    assert not review.with_name(review.name + ".2.bak").exists()

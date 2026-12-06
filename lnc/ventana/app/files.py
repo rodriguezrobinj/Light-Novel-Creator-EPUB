@@ -229,8 +229,8 @@ class FilesMixin:
                 # De cuando el EPUB se leía como un PDF: sus datos y opciones eran de aquella lectura (el autor con su
                 # furigana pegado, el estilo de la app). Solo vale lo de la serie
                 self.apply_state({k: v for k, v in stale.items() if k in SERIES_VOCAB + ("replacements",)})
-                text = (f"La revisión guardada era de la lectura anterior de este EPUB: queda en {backup.name}; se "
-                        "conservan el glosario y los reemplazos")
+                text = ("La revisión guardada era de la lectura anterior de este EPUB"
+                        + (f": queda en {backup.name}" if backup else "") + "; se conservan el glosario y los reemplazos")
             elif stale:
                 self.apply_state(stale)
                 self.description = stale.get("description", "")
@@ -239,8 +239,8 @@ class FilesMixin:
                         self.set_cover(stale["cover"])
                     except Exception:
                         pass  # la imagen de portada ya no existe: se queda la del PDF
-                text = (f"La revisión guardada no coincide con este análisis: se conservan los datos del libro; los "
-                        f"cambios de texto y de la lista quedan en {backup.name}")
+                text = ("La revisión guardada no coincide con este análisis: se conservan los datos del libro"
+                        + (f"; los cambios de texto y de la lista quedan en {backup.name}" if backup else ""))
             else:
                 inherited = _inherited(self.pdf, book.series)
                 if book.origin:  # el EPUB trae sus datos y su aspecto: de la serie, solo su vocabulario
