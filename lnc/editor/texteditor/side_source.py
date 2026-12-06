@@ -1,6 +1,5 @@
 """Página y selección del PDF original."""
 
-import copy
 import html
 
 import pymupdf
