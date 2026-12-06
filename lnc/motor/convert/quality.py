@@ -82,7 +82,7 @@ QUALITY_KINDS = [
     ("echo", "Palabra repetida cerca", "Menor"), ("icon", "Icono sin reconocer", "Menor"),
     ("honorific", "Honorífico escrito de varias formas", "Menor"), ("glossary", "Nombre distinto al glosario", "Menor"),
     ("capital", "Minúscula tras un punto", "Menor"), ("end", "Falta el punto final", "Menor"),
-    ("name-variant", "Nombre escrito de dos formas", "Menor"),
+    ("name-variant", "Nombre escrito de dos formas", "Menor"), ("broken-link", "Enlace interno roto", "Revisar"),
     ("title_case", "Mayúsculas de título al estilo inglés", "Menor"),
 ] + [(kind, title, "Menor") for kind, title, _, _, _ in TYPOS]
 
@@ -141,11 +141,12 @@ def _issue_span(issue, blocks):
 
 
 @registro.timed
-def quality_report(book, echoes=False, glossary=(), lang="es"):
+def quality_report(book, echoes=False, glossary=(), lang="es", titles=None):
     """Lo sospechoso del libro, para revisarlo: [Issue], por página. Cada aviso dice el problema, la
     solución y, si se puede arreglar solo, el cambio para edit_section y su vista previa. Con echoes, también
     las palabras repetidas cerca (muchos avisos de estilo); glossary, los nombres de la serie como deben ir.
-    lang: idioma del libro; las erratas, calcos y ecos son del español, y «sin traducir» busca inglés."""
+    lang: idioma del libro; las erratas, calcos y ecos son del español, y «sin traducir» busca inglés.
+    titles: los títulos de capítulo de la lista de la ventana, a los que llegan los enlaces «lnc:cap:»."""
     spanish, in_english = lang.lower().startswith("es"), lang.lower().startswith("en")
     blocks = book.blocks
     unpaired_signs = {}  # bloque -> signo de su aviso «Signo sin pareja»
@@ -360,6 +361,7 @@ def quality_report(book, echoes=False, glossary=(), lang="es"):
             last = n
     if spanish:
         report += _name_variants(blocks)
+    report += _broken_links(book, titles)
     for issue in report:
         if issue.block is not None:
             issue.span = _issue_span(issue, blocks)
@@ -413,6 +415,60 @@ def _name_variants(blocks):
                                "mismo nombre mal escrito.",
                                "Si es el mismo personaje, arréglalo; si son dos distintos, ignora el aviso.",
                                before, word.sub(best, before), (k, k + 1, fixed) if fixed != line else None, text=rare))
+    return found
+
+
+_HREF = re.compile(r'<a\b[^>]*\bhref="([^"]*)"', re.I)
+_ID = re.compile(r'\bid="([^"]+)"')
+_APP_ANCHOR = re.compile(r"titulo|t\d+|lnc-.*")  # anclas que write_epub pone (título, subtítulos, notas)
+
+
+def _origin_ids(origin):
+    """Los id de los archivos de texto del EPUB de entrada: una nota en otro archivo («notas.xhtml#n1») no es un
+    bloque del libro, pero existe."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(origin) as z:
+            return {i for name in z.namelist() if name.lower().endswith((".xhtml", ".html", ".htm"))
+                    for i in _ID.findall(z.read(name).decode("utf-8", "replace"))}
+    except (OSError, zipfile.BadZipFile):
+        return set()
+
+
+def _broken_links(book, titles=None):
+    """Enlaces internos que no llegan: «lnc:cap:Título» de un capítulo que ya no se llama así (renombrado o unido)
+    y «#id» que no está en el libro. En el EPUB salían a «#» o a ninguna parte."""
+    from urllib.parse import unquote
+    blocks = book.blocks
+    hrefs = [(k, h) for k, b in enumerate(blocks) if "href" in b.html for h in _HREF.findall(b.html)]
+    if not hrefs:
+        return []
+    names = set(titles) if titles is not None else {_plain(blocks[k]).strip() for k in book.candidates
+                                                     if k < len(blocks)}
+    ids = {i for b in blocks for i in _ID.findall(b.html + b.opening)}
+    if book.origin and any("#" in h and not h.startswith("lnc:") for _, h in hrefs):
+        ids |= _origin_ids(book.origin)
+    found = []
+    for k, href in hrefs:
+        href = html.unescape(href)
+        if href.startswith("lnc:cap:"):
+            target = unquote(href[8:])
+            if target in names:
+                continue
+            what, shown = f"el capítulo «{target}», que ya no hay con ese título", f"lnc:cap:{target}"
+        elif "#" in href and not re.match(r"[a-z][\w+.-]*:", href, re.I):  # http:, mailto:… no son del libro
+            anchor = unquote(href.partition("#")[2])
+            if not anchor or anchor in ids or _APP_ANCHOR.fullmatch(anchor):
+                continue
+            what, shown = f"«#{anchor}», que no está en el libro", f"#{anchor}"
+        else:
+            continue
+        plain = _plain(blocks[k])
+        found.append(Issue("broken-link", k, blocks[k].page, "Revisar", "Enlace interno roto",
+                           f"El enlace va a {what}: en el EPUB no lleva a ninguna parte. Pasa al renombrar o unir "
+                           "capítulos, o al borrar el párrafo de destino.",
+                           "Ábrelo con «Editar texto…» (tecla E), elige el enlace y, en Insertar → Enlace, ponle "
+                           "otro capítulo de la lista o quítalo.", _cut(plain), text=shown))
     return found
 
 

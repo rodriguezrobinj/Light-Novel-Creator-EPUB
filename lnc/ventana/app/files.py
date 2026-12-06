@@ -139,7 +139,9 @@ class FilesMixin:
         self.glossary, self.tr_glossary, self.snippets, self.comments, self.alts = [], [], [], [], {}
         self.tr_notes, self.editor_at, self.work = "", None, {}
         self.editor_history = {}
-        if report is not None and not self.echoes_var.get() and self.spanish():  # el del proceso: sin opciones, en español
+        # el del proceso: sin opciones, en español y con los enlaces «lnc:cap:» mirados en los títulos del libro
+        if (report is not None and not self.echoes_var.get() and self.spanish()
+                and not any("lnc:cap:" in b.html for b in book.blocks)):
             self.reports[self.report_key()] = report
         if memos:
             convert.seed_report_memos(memos)

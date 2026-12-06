@@ -147,7 +147,7 @@ class QualityMixin:
             if len(self.reports) >= 8:  # los últimos estados: basta para deshacer varias veces
                 del self.reports[next(iter(self.reports))]
             self.reports[key] = convert.quality_report(self.book, self.echoes_var.get(), self.glossary,
-                                                       self.lang_var.get().strip() or "es")
+                                                       self.lang_var.get().strip() or "es", key[-1])
         found = list(self.reports[key]) + self.toc_issues() + self.comment_issues() + self.grammar_issues()
         off, levels = set(self.settings.get("quality_off") or ()), self.settings.get("quality_levels") or {}
         # Opciones → Informe de calidad: los apagados no salen; los de otra gravedad cuentan como ella en la nota
@@ -247,7 +247,9 @@ class QualityMixin:
         b = self.book
         return (b.title, b.cover, tuple(b.candidates), tuple(tuple(s) for s in b.skipped),
                 tuple((x.kind, x.page, x.html, x.image, x.keep, x.layout, x.align) for x in b.blocks),
-                self.echoes_var.get(), tuple(self.glossary), self.lang_var.get().strip())
+                self.echoes_var.get(), tuple(self.glossary), self.lang_var.get().strip(),
+                # los títulos de la lista: a ellos llegan los enlaces «lnc:cap:» (renombrar uno los rompe)
+                tuple(self.tree.set(str(k), "title") for k in self.section_heads()))
 
     def update_quality(self):
         """Botón de la barra inferior con los avisos del informe de calidad: dice qué falta antes de generar,

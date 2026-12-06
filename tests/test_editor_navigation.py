@@ -1309,3 +1309,39 @@ def test_replace_everywhere_preview_skips_unchecked_matches():
     assert first == "# Capítulo 1\n\nEl perro y el gato.", first
     assert second == "# Capítulo 2\n\nOtro perro aquí.", second
     assert counts == [1] and after_saved == "# Capítulo 1\n\nEl perro y el gato.", (counts, after_saved)
+
+
+def test_nav_notes_tab_lists_book_notes_and_broken_links():
+    """F9 → «Notas»: todas las notas al pie del libro por capítulo (también lo escrito en una hoja abierta) y arriba
+    los enlaces internos rotos; un clic elige la nota en su capítulo o va al aviso del enlace."""
+    B = convert.Block
+    root, window, editor = editor_on([
+        B("heading", 1, "Capítulo 1"), B("p", 1, 'Uno<span class="nota">Del traductor.</span> y más.'),
+        B("p", 1, 'Ver <a href="lnc:cap:Capítulo%209">el 9</a>.'),
+        B("heading", 2, "Capítulo 2"), B("p", 2, 'Dos<span class="nota">Un <i>juego</i> de palabras.</span>.')],
+        [0, 3])
+    try:
+        editor.toggle_nav()
+        editor.nav_tabs.setCurrentIndex(2)
+        shown = editor.notes_tree.isVisible() and editor.nav.isHidden()
+        tree = editor.notes_tree
+        tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+        listing = [(t.text(0), [t.child(j).text(0) for j in range(t.childCount())]) for t in tops]
+        tree.itemClicked.emit(tops[2].child(0), 0)
+        picked = editor.current == window.section_bounds(3), editor.sheet.textCursor().selectedText()
+        # lo escrito en la hoja abierta cuenta al volver a la pestaña
+        editor.sheet.textCursor().insertText("[Nota: Cambiada.]")
+        editor.nav_tabs.setCurrentIndex(0)
+        editor.nav_tabs.setCurrentIndex(2)
+        again = [tree.topLevelItem(i).child(0).text(0) for i in range(tree.topLevelItemCount())]
+        tree.itemClicked.emit(tree.topLevelItem(0).child(0), 0)
+        link = editor.current == window.section_bounds(0) and editor.issue_frame.isVisible()
+    finally:
+        editor.win.done(0)
+        window.close()
+    assert shown
+    assert listing == [("Enlaces rotos (1)", ["lnc:cap:Capítulo 9"]), ("Capítulo 1 (1)", ["Del traductor."]),
+                       ("Capítulo 2 (1)", ["Un juego de palabras."])], listing
+    assert picked == (True, "[Nota: Un juego de palabras.]"), picked
+    assert again[-1] == "Cambiada.", again
+    assert link, "clic en el enlace roto"

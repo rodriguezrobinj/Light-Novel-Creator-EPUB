@@ -80,7 +80,7 @@ def test_editor_glossary_tab_filter_and_counts():
     finally:
         window.close()
 
-    assert tabs == ["Capítulo", "Glosario"] and chapter_visible, (tabs, chapter_visible)
+    assert tabs == ["Capítulo", "Glosario", "Notas"] and chapter_visible, (tabs, chapter_visible)
     assert after_open == 1 and after_filter == 1, (after_open, after_filter)
     # Éclair: 3 (título cap 1, texto cap 1, texto cap 2); Subaru: 2 (Subaru y Subaru-kun; Subaruno no)
     assert initial["Nombres (2)"] == [
