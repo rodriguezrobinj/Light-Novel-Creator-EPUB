@@ -730,10 +730,10 @@ def propose(name, sample, src, dst, api_key="", model="", base="", names=(), tex
 
 
 def assist(name, action, text, src="auto", dst="es", api_key="", model="", base="", before=(), after=(), source="",
-           glossary=(), notes=""):
+           glossary=(), notes="", instruction=""):
     """Propuesta de la IA para un párrafo o selección del editor: "retranslate" (desde source), "polish" (español
-    natural sin cambiar sentido ni nombres) o "dialogue" (puntuación de diálogo con raya — según la RAE). Devuelve
-    solo el texto propuesto."""
+    natural sin cambiar sentido ni nombres), "dialogue" (puntuación de diálogo con raya — según la RAE) o "custom"
+    (la instrucción del usuario; source, si hay, solo de referencia). Devuelve solo el texto propuesto."""
     engine = ENGINES.get(name)
     if not engine or "model" not in engine:
         raise TranslateError("Elige un motor de IA (OpenAI, Claude, Gemini…) en Traducir.")
@@ -765,6 +765,17 @@ def assist(name, action, text, src="auto", dst="es", api_key="", model="", base=
             "marks («», \"\", “”) with em dashes where appropriate.",
             "- Do NOT change, add or remove any words, names or meaning; adjust punctuation and capitalization after "
             "dashes only as required by RAE rules.",
+        ]
+    elif action == "custom":
+        instruction = (instruction or "").strip()
+        if not instruction:
+            raise TranslateError("Escribe qué debe hacer la IA con el texto.")
+        rules = [
+            f"You are a literary editor of light novels writing in {target}. Rewrite the given text following "
+            f"the user's instruction.",
+            "- Change only what the instruction asks for; keep everything else (meaning, plot details, names) as is.",
+            f"- The result must stay natural {target} light novel prose.",
+            "User instruction (follow it exactly):\n" + instruction,
         ]
     else:
         raise TranslateError(f"Acción de asistente no reconocida: {action}.")
@@ -800,6 +811,8 @@ def assist(name, action, text, src="auto", dst="es", api_key="", model="", base=
         if (text or "").strip():
             parts.append("Current translation (for reference):\n" + text)
     else:
+        if action == "custom" and source:
+            parts.append("Original text (reference only, do not translate it again):\n" + source)
         parts.append("Text to edit:\n" + text)
     if nxt:
         parts.append("Following paragraphs (context only, do not include them in the reply):\n" + "\n".join(nxt))

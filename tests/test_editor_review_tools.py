@@ -401,6 +401,141 @@ def test_editor_speech_rate():
     assert line == "6\tHola mundo ya\n", ascii(line)
 
 
+def test_editor_voice_combo_remembers_the_selection():
+    import threading
+    from unittest.mock import patch
+    from zipfile import ZipFile
+
+    from lnc.editor import speech
+    from tests.helpers import wait_for
+
+    requested, ready = threading.Event(), threading.Event()
+    callers = []
+
+    def voices():
+        callers.append(threading.get_ident())
+        requested.set()
+        ready.wait(5)
+        return (("Microsoft Helena Desktop", "es-ES"), ("Microsoft Hazel Desktop", "en-GB"))
+
+    def show_voices(ed):
+        tabs = ed.ribbon_tabs
+        tabs.setCurrentIndex(next(n for n in range(tabs.count()) if tabs.tabText(n) == "Revisar"))
+
+    B = convert.Block
+    with patch.object(speech, "installed_voices", voices):
+        _, window, ed = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno.")], [0])
+        try:
+            assert not requested.is_set()
+            show_voices(ed)
+            assert wait_for(requested.is_set)
+            assert len(callers) == 1 and callers[0] != threading.get_ident()
+            box = ed.voice_box
+            assert box.count() == 1 and box.currentText() == "Automática" and box.currentData() == ""
+            ready.set()
+            assert wait_for(lambda: box.count() == 3)
+            assert [box.itemText(n) for n in range(box.count())] == ["Automática", "Helena (es-ES)", "Hazel (en-GB)"]
+            box.setCurrentIndex(2)
+            box.activated.emit(2)
+            assert window.settings["speech_voice"] == "Microsoft Hazel Desktop"
+
+            origin = TMP / "idioma-voz.epub"
+            with ZipFile(origin, "w") as archive:
+                archive.writestr("META-INF/container.xml", '<container><rootfile full-path="libro.opf"/></container>')
+                archive.writestr("libro.opf", '<package xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                                 '<metadata><dc:language>en-GB</dc:language></metadata></package>')
+            window.book.origin = str(origin)
+            assert ed.reading_language() == "en-GB"
+            window.book.origin = ""
+            window.lang_var.set("ja")
+            assert ed.reading_language() == "ja"
+            ed.win.done(0)
+            ed = window.edit_text()
+            show_voices(ed)
+            assert wait_for(lambda: ed.voice_box.currentData() == "Microsoft Hazel Desktop")
+            ed.voice_box.setCurrentIndex(0)
+            ed.voice_box.activated.emit(0)
+            assert window.settings["speech_voice"] == ""
+        finally:
+            ready.set()
+            ed.win.done(0)
+            window.close()
+
+
+def test_speaker_restarts_with_new_preferences_and_reports_missing_voices():
+    import base64
+    import io
+    import json
+    from unittest.mock import patch
+
+    from lnc.editor import speech
+    from lnc.qt import qtk
+
+    qtk.app()
+    processes = []
+
+    class Pipe:
+        def __init__(self, args, **kwargs):
+            self.script = base64.b64decode(args[-1]).decode("utf-16-le")
+            self.stdin, self.stdout = io.BytesIO(), ()
+            self.killed = False
+            processes.append(self)
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout):
+            return 0
+
+    preferred = "Voz de O’Connor 'ñ'\n$(ejemplo)"
+    speaker = speech.Speaker(preferred, "en-GB")
+    failures = []
+    speaker.failed.connect(failures.append)
+    with patch.object(speech.subprocess, "Popen", Pipe):
+        speaker.say("Primero.")
+        speaker.rate = 3
+        speaker.say("Segundo.")
+        speaker.voice = ""
+        assert len(processes) == 1 and not processes[0].killed
+        speaker.say("Tercero.")
+        speaker.language = "ja"
+        speaker.say("Cuarto.")
+        speaker.language = "en"
+        speaker.say("Quinto.")
+        speaker._heard(processes[2], "novoice")  # una respuesta vieja llega después del cambio
+        assert not failures
+        speaker._heard(processes[3], "novoice")
+
+    assert all(proc.killed for proc in processes)
+    payloads = [proc.stdin.getvalue().decode("utf-8").splitlines() for proc in processes]
+    assert [json.loads(lines[0]) for lines in payloads] == [[preferred, "en"], ["", "en"], ["", "ja"], ["", "en"]]
+    assert [lines[1:] for lines in payloads] == [["0\tPrimero.", "3\tSegundo."], ["3\tTercero."], ["3\tCuarto."],
+                                               ["3\tQuinto."]]
+    assert preferred not in processes[0].script and "$preferences = ConvertFrom-Json" in processes[0].script
+    assert len(failures) == 1 and "para el idioma del libro" in failures[0]
+    assert "Configuración → Hora e idioma → Voz → Agregar voces" in failures[0]
+
+
+def test_installed_speech_voices_are_cached_without_empty_entries():
+    from subprocess import CompletedProcess
+    from unittest.mock import patch
+
+    from lnc.editor import speech
+
+    output = b'[{"name":null,"culture":null},{"name":"Microsoft Helena Desktop","culture":"es-ES"}]'
+    speech.installed_voices.cache_clear()
+    try:
+        with patch.object(speech.subprocess, "run", return_value=CompletedProcess([], 0, stdout=output)) as run:
+            assert speech.installed_voices() == (("Microsoft Helena Desktop", "es-ES"),)
+            assert speech.installed_voices() == (("Microsoft Helena Desktop", "es-ES"),)
+            assert run.call_count == 1
+        speech.installed_voices.cache_clear()
+        with patch.object(speech.subprocess, "run", return_value=CompletedProcess([], 0, stdout=b"[]")):
+            assert speech.installed_voices() == ()
+    finally:
+        speech.installed_voices.cache_clear()
+
+
 def test_editor_side_panel_and_focus_buttons():
     """Vista → «Panel lateral» oculta y muestra el panel de la derecha de un clic (también plegado con el divisor);
     «Concentración» entra en el modo concentración como F11."""

@@ -332,6 +332,7 @@ def test_assistant_retranslate_menus_ribbon_and_palette():
             "Retraducir desde el original",
             "Pulir fluidez",
             "Corregir puntuación de diálogo",
+            "Otra instrucción…",
         ]
         assert not ribbon_actions[0].isEnabled() and ribbon_actions[0].toolTip() == NO_ORIGINAL_TIP
 
@@ -492,3 +493,58 @@ def test_assistant_accept_same_text_changes_nothing():
     line, _, steps, note = _accept_proposal("Era muy torpe.", "Era muy torpe.")
     assert (line, steps) == ("Era muy torpe.", 0), (line, steps)
     assert "sin cambios" in note, note
+
+
+def test_assistant_custom_instruction_prompt_history_and_retry():
+    """«Otra instrucción…» manda la instrucción con el mismo glosario y contexto, la recuerda arriba del historial
+    (sin repetir, como mucho 10) y Reintentar la reutiliza sin volver a preguntar."""
+    from lnc.editor.texteditor import assistant
+
+    B = convert.Block
+    blocks = [B("heading", 1, "Capítulo 1"), B("p", 1, "—Hola, Kazuma-sama —dijo ella."), B("p", 1, "Siguiente.")]
+    root, window, ed = editor_on(blocks, [0])
+    _configure_ai(window)
+    window.glossary = ["Kazuma"]
+    window.settings["assistant_instructions"] = ["pasa a trato de usted"] + [f"vieja {n}" for n in range(12)]
+    captured, asked = [], []
+    orig_chat, orig_ask = translate._chat, assistant.QInputDialog.getItem
+    translate._chat = lambda name, engine, system, user, *a, **k: (
+        captured.append((system, user)) or json.dumps({"text": "—Buenas, Kazuma-sama —dijo ella."}, ensure_ascii=False))
+
+    def fake_ask(parent, title, label, items, current, editable):
+        asked.append(list(items))
+        return "  conserva el honorífico -sama ", True
+
+    assistant.QInputDialog.getItem = fake_ask
+    try:
+        ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().findBlockByNumber(1)))
+        win = ed.open_assistant("custom")
+        _wait_assistant(root, win)
+        assert asked and asked[0][0] == "pasa a trato de usted", asked
+        system, user = captured[-1]
+        assert "conserva el honorífico -sama" in system and "Kazuma" in system, system
+        assert "Kazuma-sama" in user and "Siguiente." in user, user
+        assert "conserva el honorífico -sama" in win.windowTitle(), win.windowTitle()
+        recent = window.settings["assistant_instructions"]
+        assert recent[0] == "conserva el honorífico -sama" and recent[1] == "pasa a trato de usted", recent
+        assert len(recent) == assistant.RECENT_INSTRUCTIONS, recent
+        win.retry_btn.click()
+        _wait_assistant(root, win)
+        assert len(asked) == 1 and len(captured) == 2 and "honorífico" in captured[-1][0]
+        win.accept_btn.click()
+        root.update()
+        assert ed.sheet.document().findBlockByNumber(1).text() == "—Buenas, Kazuma-sama —dijo ella."
+
+        # Cancelar la instrucción no abre nada ni toca el historial
+        assistant.QInputDialog.getItem = lambda *a: ("", False)
+        assert ed.open_assistant("custom") is None and window.settings["assistant_instructions"] == recent
+        try:
+            translate.assist("OpenAI (ChatGPT)", "custom", "Texto.", api_key="sk-1", instruction="  ")
+            raise AssertionError("debía pedir la instrucción")
+        except translate.TranslateError as e:
+            assert "Escribe qué debe hacer" in str(e), str(e)
+        ed.win.done(0)
+    finally:
+        translate._chat = orig_chat
+        assistant.QInputDialog.getItem = orig_ask
+        window.close()

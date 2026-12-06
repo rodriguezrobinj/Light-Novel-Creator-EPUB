@@ -289,6 +289,87 @@ class FormattingMixin:
                        block_look(cursor.block())[0])
         cursor.endEditBlock()
 
+    @staticmethod
+    def _ruby_tag(f):
+        return next((t for t in _stack_of(f) if _name(t) == "ruby"), "")
+
+    def _ruby_pieces(self, position):
+        """Trozos [(inicio, fin, nombres de etiquetas, formato)] del <ruby> que contiene position, o []. Un trozo de
+        texto base tras uno de lectura (rt/rp) empieza otro ruby: dos seguidos tienen las mismas etiquetas."""
+        block, runs = self.document().findBlock(position), []
+        it = block.begin()
+        while not it.atEnd():
+            fragment = it.fragment()
+            it += 1
+            f = fragment.charFormat()
+            stack = _stack_of(f)
+            names = [_name(t) for t in stack]
+            start, end = fragment.position(), fragment.position() + fragment.length()
+            if "ruby" not in names:
+                continue
+            annot = "rt" in names or "rp" in names
+            last = runs[-1] if runs else None
+            if (last and last[-1][1] == start and stack[names.index("ruby")] == self._ruby_tag(last[-1][3])
+                    and (annot or not ("rt" in last[-1][2] or "rp" in last[-1][2]))):  # otro <ruby id> es otro
+                last.append((start, end, names, f))
+            else:
+                runs.append([(start, end, names, f)])
+        # entre dos seguidos, el de la letra siguiente; al final de uno, ese
+        return (next((run for run in runs if run[0][0] <= position < run[-1][1]), None)
+                or next((run for run in runs if run[-1][1] == position), []))
+
+    def ruby_at(self, position):
+        """(inicio, fin, base, lectura) del furigana que contiene position, o None."""
+        pieces = self._ruby_pieces(position)
+        if not pieces:
+            return None
+        doc = self.document()
+
+        def text(a, b):
+            c = QTextCursor(doc)
+            c.setPosition(a)
+            c.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
+            return c.selectedText()
+        base = "".join(text(a, b) for a, b, names, _ in pieces if "rt" not in names and "rp" not in names)
+        reading = "".join(text(a, b) for a, b, names, _ in pieces if "rt" in names and "rp" not in names)
+        return pieces[0][0], pieces[-1][1], base, reading
+
+    def set_ruby(self, position, reading):
+        """Cambia la lectura del furigana en position (su formato se queda) o, vacía, lo quita y deja el texto base
+        con su formato. Un paso de deshacer."""
+        pieces = self._ruby_pieces(position)
+        if not pieces:
+            return
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        first_rt = next((p for p in pieces if "rt" in p[2] and "rp" not in p[2]), None)
+        for a, b, names, f in reversed(pieces):  # del final al principio: las posiciones de antes no se mueven
+            cursor.setPosition(a)
+            cursor.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
+            if reading and "rt" in names and "rp" not in names:  # la lectura nueva en el primer <rt>; los demás, fuera
+                if (a, b) == first_rt[:2]:
+                    cursor.insertText(reading, f)
+                else:
+                    cursor.removeSelectedText()
+            elif not reading and ("rt" in names or "rp" in names):
+                cursor.removeSelectedText()
+            elif not reading:  # el texto base, igual pero fuera del <ruby> (y de sus <rb>)
+                g = QTextCharFormat(f)
+                keep = tuple(t for t in _stack_of(f) if _name(t) not in ("ruby", "rb"))
+                if keep:
+                    g.setProperty(STACK, STACK_SEP.join(keep))
+                else:
+                    g.clearProperty(STACK)
+                cursor.setCharFormat(g)
+        if reading and first_rt is None:  # un <ruby> sin <rt>: se le pone al final, dentro del mismo <ruby>
+            stack = _stack_of(pieces[-1][3])
+            stack = stack[:[_name(t) for t in stack].index("ruby") + 1] + ("<rt>",)
+            g = look_format(visual(stack, block_look(cursor.block())[0]))
+            g.setProperty(STACK, STACK_SEP.join(stack))
+            cursor.setPosition(pieces[-1][1])
+            cursor.insertText(reading, g)
+        cursor.endEditBlock()
+
     # Estilo de párrafo con su etiqueta: Título 3, Cita, justificado, sin sangría
     def paragraph_style(self):
         """«Normal», «Capítulo», «Subtítulo», «Título 3», «Título 4» o «Cita» del párrafo del cursor."""

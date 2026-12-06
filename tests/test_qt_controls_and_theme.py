@@ -509,8 +509,8 @@ def test_speaker_reads_every_paragraph_with_powershell():
     if os.name != "nt":
         return
     original = speech.SPEECH_SCRIPT
-    speech.SPEECH_SCRIPT = ("[Console]::InputEncoding = [Text.Encoding]::UTF8\n"
-                         "while ($null -ne ($line = [Console]::In.ReadLine())) { [Console]::Out.WriteLine('ok') }")
+    # Speaker ya pone InputEncoding y lee la línea de la voz antes: volver a ponerlo tiraba lo ya leído
+    speech.SPEECH_SCRIPT = "while ($null -ne ($line = [Console]::In.ReadLine())) { [Console]::Out.WriteLine('ok') }"
     try:
         speaker, heard = speech.Speaker(), []
         speaker.done.connect(lambda: heard.append(1))

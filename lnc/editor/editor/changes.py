@@ -2,6 +2,7 @@
 
 import difflib
 
+import shiboken6
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSizeF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
@@ -440,6 +441,8 @@ def watch_groups(look, group_of):
     """Al tocar un párrafo de un grupo (original_group, code_group), los demás del grupo se repintan también: lo
     quitado y lo puesto se reparten entre todos."""
     def changed(pos, removed, added):
+        if not shiboken6.isValid(look):  # el CodeLook que CssEdit cambia por CssLook sigue conectado al borrarse
+            return
         doc = look.document()
         if not look.changes or doc is None:  # setPlainText suelta los colores mientras carga: nada que repintar
             return

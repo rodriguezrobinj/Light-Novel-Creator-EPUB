@@ -1,6 +1,5 @@
 """Acciones y diálogos de edición del texto."""
 
-import html
 import json
 import re
 import urllib.parse
@@ -452,22 +451,31 @@ class CommandsMixin:
                 self.sheet.insert_hidden_title(" ".join(name.split()))
         self.on_sheet(run)
 
-    def add_ruby(self):
-        """Furigana: la lectura encima del texto elegido (o de lo que se escriba), en la hoja a la vista."""
-        if self.web_on:
-            base = self.web.page().selectedText().strip()  # lo elegido en la hoja web
-        else:
+    def add_ruby(self, position=None):
+        """Furigana: la lectura encima del texto elegido (o de lo que se escriba). Con el cursor en uno (o en
+        position), cambia su lectura o, vacía, lo quita y deja el texto base, como Nota… y Tabla…."""
+        def run():
             cursor = self.sheet.textCursor()
-            base = cursor.selectedText().strip() if cursor.hasSelection() else ""
-        if not base:
-            base, ok = QInputDialog.getText(self.win, "Furigana", "Texto (el nombre o la palabra):")
-            if not ok or not base.strip():
+            at = cursor.selectionStart() if position is None else position
+            here = self.sheet.ruby_at(at)
+            if here and cursor.selectionEnd() > here[1] and position is None:  # elegido más que ese furigana
+                here = None
+            if here:
+                reading, ok = QInputDialog.getText(
+                    self.win, "Furigana", f"Lectura de «{here[2]}» (vacía quita el furigana y deja el texto):",
+                    text=here[3])
+                if ok and reading.strip() != here[3]:
+                    self.sheet.set_ruby(at, reading.strip())
                 return
-        reading, ok = QInputDialog.getText(self.win, "Furigana", f"Lectura de «{base}» (sale pequeña encima):")
-        if ok and reading.strip() and self.web_on:
-            self.web.call("ruby", html.escape(base.strip(), quote=False), html.escape(reading.strip(), quote=False))
-        elif ok and reading.strip():
-            self.sheet.insert_ruby(base.strip(), reading.strip())
+            base = cursor.selectedText().strip() if cursor.hasSelection() else ""
+            if not base:
+                base, ok = QInputDialog.getText(self.win, "Furigana", "Texto (el nombre o la palabra):")
+                if not ok or not base.strip():
+                    return
+            reading, ok = QInputDialog.getText(self.win, "Furigana", f"Lectura de «{base}» (sale pequeña encima):")
+            if ok and reading.strip():
+                self.sheet.insert_ruby(base.strip(), reading.strip())
+        self.on_sheet(run)  # con la hoja web, sobre su selección llevada a la hoja de Qt
 
     # Copiar formato (brocha, Ctrl+Mayús+C / Ctrl+Mayús+V)
     def arm_painter(self, mode):

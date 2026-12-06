@@ -1,4 +1,5 @@
-"""Asistente IA en el editor: retraducir desde el original, pulir fluidez y corregir puntuación de diálogo."""
+"""Asistente IA en el editor: retraducir desde el original, pulir fluidez, corregir puntuación de diálogo u otra
+instrucción del usuario."""
 
 import difflib
 import html
@@ -11,6 +12,7 @@ import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
+    QInputDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -36,7 +38,11 @@ ASSISTANT_ACTIONS = (
      "Mejora la naturalidad y fluidez en español sin cambiar el sentido ni los nombres"),
     ("dialogue", "Corregir puntuación de diálogo",
      "Ajusta rayas (—), incisos y signos de diálogo según la RAE sin cambiar las palabras"),
+    ("custom", "Otra instrucción…",
+     "Un encargo a tu medida sobre el párrafo o la selección: «pasa a trato de usted», «tono más arcaico», "
+     "«conserva el honorífico -sama»…"),
 )
+RECENT_INSTRUCTIONS = 10  # las últimas instrucciones, en settings["assistant_instructions"]
 NO_ORIGINAL_TIP = "No hay texto original guardado para este párrafo"
 POLL_MS = 40
 
@@ -305,12 +311,26 @@ class AssistantMixin:
             win.done(0)
         self.assistant_window = None
 
-    def open_assistant(self, action):
-        """Abre el cuadro Antes / Propuesta con diff y pide la propuesta en un hilo sin congelar el editor."""
+    def ask_instruction(self):
+        """«Otra instrucción…»: lo que debe hacer la IA, con las últimas usadas a mano; None si se cancela."""
+        recent = [str(x) for x in self.app.settings.get("assistant_instructions") or () if str(x).strip()]
+        text, ok = QInputDialog.getItem(self.win, "Otra instrucción",
+                                        "Qué debe hacer la IA con el párrafo o la selección:", recent, 0, True)
+        text = str(text).strip()
+        if not ok or not text:
+            return None
+        self.app.settings["assistant_instructions"] = [text] + [x for x in recent if x != text][
+            :RECENT_INSTRUCTIONS - 1]
+        self.app.save_settings()
+        return text
+
+    def open_assistant(self, action, instruction=None):
+        """Abre el cuadro Antes / Propuesta con diff y pide la propuesta en un hilo sin congelar el editor.
+        action "custom" pide antes la instrucción (o usa instruction)."""
         meta = next((item for item in ASSISTANT_ACTIONS if item[0] == action), None)
         if meta is None:
             return None
-        _, action_label, _ = meta
+        action_label = meta[1].rstrip("…")
         target = self._assistant_target()
         if target is None:
             return None
@@ -320,13 +340,18 @@ class AssistantMixin:
         config = self.assistant_config()
         if config is None:
             return None
+        if action == "custom":
+            instruction = str(instruction or "").strip() or self.ask_instruction()
+            if not instruction:
+                return None
         engine_name, api_key, model, base, src, dst = config
         glossary = self.assistant_glossary()
         notes = str(getattr(self.app, "tr_notes", "") or "").strip()
 
         self.close_assistant()
         win = Dialog(self.win)
-        win.setWindowTitle(f"Asistente IA · {action_label}")
+        shown = instruction if len(instruction or "") <= 60 else instruction[:59] + "…"
+        win.setWindowTitle(f"Asistente IA · {shown if action == 'custom' else action_label}")
         win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         win.resize(*theme.DIALOG["m"])
 
@@ -473,9 +498,10 @@ class AssistantMixin:
                         base=base,
                         before=target["before"],
                         after=target["after"],
-                        source=target["source"] if action == "retranslate" else "",
+                        source=target["source"] if action in ("retranslate", "custom") else "",
                         glossary=glossary,
                         notes=notes,
+                        instruction=instruction or "",
                     )
                     state["queue"].put((rid, "ok", proposed))
                 except translate.TranslateError as e:

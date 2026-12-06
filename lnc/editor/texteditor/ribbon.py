@@ -1,9 +1,10 @@
 """Cinta de herramientas y selector de capítulos."""
 
+import threading
 import time
 
 import shiboken6
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLayout,
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from lnc.motor import convert
-from lnc.editor import editor
+from lnc.editor import editor, speech
 from lnc.editor.speech import RATES
 from lnc.ventana import palette
 from lnc.qt import qtk
@@ -27,6 +28,52 @@ ALIGN_LINES = {theme.ICONS["left"]: [(0, 1), (0, 0.6), (0, 1), (0, 0.6)],
                theme.ICONS["center"]: [(0, 1), (0.2, 0.6), (0, 1), (0.2, 0.6)],
                theme.ICONS["right"]: [(0, 1), (0.4, 0.6), (0, 1), (0.4, 0.6)],
                theme.ICONS["justify"]: [(0, 1), (0, 1), (0, 1), (0, 1)]}
+
+
+class _VoiceBox(QComboBox):
+    voices_ready = Signal(object)
+
+    def __init__(self, settings):
+        super().__init__()
+        self.settings = settings
+        self.requested = False
+        self.setAccessibleName("Voz")
+        self.addItem("Automática", "")
+        self.setToolTip("Voz de «Leer»: «Automática» elige una del idioma del libro")
+        self.setItemData(0, self.toolTip(), Qt.ItemDataRole.ToolTipRole)
+        self.setMinimumWidth(self.sizeHint().width())
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.voices_ready.connect(self.add_voices)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.requested:
+            self.requested = True
+            threading.Thread(target=self.load_voices, daemon=True).start()
+
+    def load_voices(self):
+        voices = speech.installed_voices()
+        if shiboken6.isValid(self):
+            try:
+                self.voices_ready.emit(voices)
+            except RuntimeError:
+                pass  # la ventana se cerró durante la consulta
+
+    def add_voices(self, voices):
+        popup = self.view().isVisible()
+        if popup:
+            self.hidePopup()
+        for name, culture in voices:
+            short = name.removeprefix("Microsoft ").removesuffix(" Desktop")
+            label = f"{short} ({culture})" if culture else short
+            self.addItem(label, name)
+            self.setItemData(self.count() - 1, label, Qt.ItemDataRole.ToolTipRole)
+        if voices:
+            labels = (self.itemText(n) for n in range(self.count()))
+            self.view().setMinimumWidth(max(self.fontMetrics().horizontalAdvance(label) for label in labels) + 24)
+        self.setCurrentIndex(max(0, self.findData(self.settings.get("speech_voice", ""))))
+        if popup:
+            self.showPopup()
 
 
 def _glyph_icon(glyph, color, size=GLYPH):
@@ -338,7 +385,8 @@ class RibbonMixin:
                                                          lambda: self.do("insert_line_break"), icon="newline",
                                                          short="Salto")])
         group("Japonés", [tool("Furigana", "Lectura pequeña encima de un nombre o una palabra japonesa (<ruby>): "
-                                           "elige el texto y escribe su lectura", self.add_ruby, icon="ruby")])
+                                           "elige el texto y escribe su lectura. Con el cursor en uno, cambia su "
+                                           "lectura o, vacía, lo quita", lambda: self.add_ruby(), icon="ruby")])
         openings = self.book_openings()
         if openings:  # EPUB de entrada: sus clases de párrafo, para no escribir <p class="…"> en el código
             classes, _ = menu_tool("Estilo del\noriginal ▾", "Clases de párrafo que usa el libro (sin sangría, "
@@ -454,14 +502,18 @@ class RibbonMixin:
         saved = self.app.settings.get("speech_rate")
         self.rate_box.setCurrentText(saved if saved in RATES else "Normal")
         self.rate_box.activated.connect(lambda n: (self.set_speech_rate(self.rate_box.itemText(n)), sheet.setFocus()))
-        rate_col = QVBoxLayout()
-        rate_col.setContentsMargins(0, 0, 0, 0)
-        rate_col.setSpacing(2)
-        rate_col.addStretch(1)
-        rate_col.addWidget(_label("Velocidad", "muted"))
-        rate_col.addWidget(self.rate_box)
-        rate_col.addStretch(1)
-        group("Voz", [self.read_btn, rate_col])
+        self.voice_box = _VoiceBox(self.app.settings)
+        self.voice_box.activated.connect(lambda n: (self.set_speech_voice(self.voice_box.itemData(n)), self.focus_page()))
+
+        # en columna, sin rótulos al lado: con ellos la cinta no cabía en 800 px (el grupo ya se llama «Voz»)
+        speech_controls = QVBoxLayout()
+        speech_controls.setContentsMargins(0, 0, 0, 0)
+        speech_controls.setSpacing(2)
+        speech_controls.addStretch(1)
+        speech_controls.addWidget(self.rate_box)
+        speech_controls.addWidget(self.voice_box)
+        speech_controls.addStretch(1)
+        group("Voz", [self.read_btn, speech_controls])
 
         page("Vista")
         self.nav_btn = tool("Navegación", "Panel con la navegación del capítulo y el glosario de la serie (F9)",

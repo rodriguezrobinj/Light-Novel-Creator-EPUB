@@ -1697,3 +1697,81 @@ def test_editor_regex_replace_sees_lookarounds():
     assert sheet.replace_all(r"(?<=foo)ba", "Y", regex=True) == 2 and sheet.dumped() == "fooYr fooYz", sheet.dumped()
     sheet.set_content([(1, "ab ab")], {})
     assert sheet.replace_all(r"(\w)(\w)", r"\2\1", regex=True) == 2 and sheet.dumped() == "ba ba", sheet.dumped()
+
+
+def test_editor_ruby_at_cursor_edits_and_removes():
+    """Furigana como Nota… y Tabla…: con el cursor en un <ruby> se encuentra (dos seguidos, cada uno el suyo), se
+    cambia su lectura sin perder la cursiva de la base y, vacía, se quita dejando el texto base; desde el botón y
+    desde el clic derecho, cada cambio en un paso de deshacer."""
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtWidgets import QInputDialog
+
+    line = "Mira <ruby><i>漢字</i><rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby><ruby>全<rt>すべ</rt></ruby>て y fin."
+    root, window, ed = editor_on([convert.Block("heading", 1, "Capítulo 1"), convert.Block("p", 1, line)], [0])
+    orig_get = QInputDialog.getText
+    try:
+        sheet = ed.sheet
+        block = sheet.document().findBlockByNumber(1)
+        kanji, zen = (block.position() + block.text().index(c) for c in "漢全")
+        assert sheet.ruby_at(kanji)[2:] == ("漢字", "かんじ"), sheet.ruby_at(kanji)
+        assert sheet.ruby_at(zen)[2:] == ("全", "すべ"), sheet.ruby_at(zen)
+        assert sheet.ruby_at(block.position() + 1) is None
+
+        def para():
+            return sheet.dumped().split("\n\n")[1]
+
+        # Botón «Furigana» con el cursor en uno: pide la lectura con la de ahora y la cambia
+        asked = []
+        QInputDialog.getText = lambda parent, title, label, text="": asked.append(text) or ("kanji", True)
+        sheet.setTextCursor(QTextCursor(sheet.document().findBlock(kanji)))
+        cursor = sheet.textCursor()
+        cursor.setPosition(kanji + 1)
+        sheet.setTextCursor(cursor)
+        ed.add_ruby()
+        assert asked == ["かんじ"], asked
+        block = sheet.document().findBlockByNumber(1)
+        zen = block.position() + block.text().index("全")
+        # al rehacer las etiquetas, dos <ruby> seguidos salen como uno con dos pares base/lectura: se ve igual
+        assert para() == ("Mira <ruby><i>漢字</i><rp>(</rp><rt>kanji</rt><rp>)</rp>全<rt>すべ</rt></ruby>"
+                          "て y fin."), para()
+        assert sheet.ruby_at(zen)[2:] == ("全", "すべ"), sheet.ruby_at(zen)
+
+        # Clic derecho en el segundo: «Quitar furigana» deja solo «全»
+        cursor = QTextCursor(sheet.document())
+        cursor.setPosition(zen + 1)
+        menu = ed.mark_menu(sheet.cursorRect(cursor).center())
+        texts = [a.text() for a in menu.actions()]
+        assert "Editar furigana…" in texts and "Quitar furigana" in texts, texts
+        next(a for a in menu.actions() if a.text() == "Quitar furigana").trigger()
+        root.update()
+        assert para().endswith("</ruby>全て y fin."), para()
+
+        # Lectura vacía en el cuadro: quita el primero y la cursiva se queda
+        QInputDialog.getText = lambda *a, **k: ("", True)
+        ed.add_ruby(kanji)
+        assert para() == "Mira <i>漢字</i>全て y fin.", para()
+        for _ in range(3):
+            sheet.undo()
+        assert para() == line, para()
+        ed.win.done(0)
+    finally:
+        QInputDialog.getText = orig_get
+        window.close()
+
+
+def test_editor_ruby_keeps_neighbours_apart_and_adds_missing_reading():
+    """Dos <ruby> seguidos con atributos distintos son dos: quitar uno no quita el otro. Uno sin <rt> recibe la
+    lectura dentro de sí, sin perder su id ni la cursiva de la base."""
+    from PySide6.QtWidgets import QApplication
+
+    from lnc.editor import editor
+    QApplication.instance() or QApplication([])
+    sheet = editor.Sheet()
+    sheet.set_content([(1, '<ruby id="a">甲</ruby><ruby id="b">乙<rt>おつ</rt></ruby>.')], {})
+    assert sheet.ruby_at(0)[2:] == ("甲", ""), sheet.ruby_at(0)
+    sheet.set_ruby(0, "")
+    assert sheet.dumped() == '甲<ruby id="b">乙<rt>おつ</rt></ruby>.', sheet.dumped()
+    sheet.set_content([(1, '<ruby id="r"><i>漢</i></ruby> fin')], {})
+    sheet.set_ruby(0, "kan")
+    assert sheet.dumped() == '<ruby id="r"><i>漢</i><rt>kan</rt></ruby> fin', sheet.dumped()
+    assert sheet.ruby_at(0)[2:] == ("漢", "kan"), sheet.ruby_at(0)

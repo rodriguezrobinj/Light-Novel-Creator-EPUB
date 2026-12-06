@@ -706,6 +706,12 @@ class ReviewsMixin:
             menu.addAction("Editar nota…", lambda: self.note_dialog(note))
             menu.addAction("Quitar nota", lambda: self.on_sheet(lambda: self.sheet.set_note("", note[:2])))
             menu.addSeparator()
+        ruby = sheet.ruby_at(here.position())
+        if ruby:  # furigana: cambiar su lectura o quitarlo dejando el texto base
+            at = here.position()
+            menu.addAction("Editar furigana…", lambda: self.add_ruby(at))
+            menu.addAction("Quitar furigana", lambda: self.on_sheet(lambda: self.sheet.set_ruby(at, "")))
+            menu.addSeparator()
         tbl = sheet.table_at(here.block())
         if tbl:  # tabla de la hoja: editarla visualmente o quitarla entera
             menu.addAction("Editar tabla…", lambda t=tbl: self.table_dialog(t))

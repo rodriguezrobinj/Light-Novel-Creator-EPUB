@@ -1110,11 +1110,129 @@ def test_code_view_live_html_validation_and_format():
         window.close()
 
 
+def test_code_editors_toggle_comments_and_undo():
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+    from lnc.editor import editor
+    from lnc.qt import qtk, theme
+
+    qtk.app()
+    ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+    keypad = Qt.KeyboardModifier.KeypadModifier
+    for widget, lines, (opening, closing) in (
+        (editor.CodeEdit, ["<p>Uno.</p>", "<p>Dos.</p>", "<p>Tres.</p>"], ("<!--", "-->")),
+        (editor.CssEdit, ["p {", "  color: red; }", "i { color: blue; }"], ("/*", "*/")),
+    ):
+        code = widget(theme.code_colors(False))
+        source = "  " + "\n".join(lines)
+        code.setPlainText(source)
+        doc = code.document()
+        QTest.keyClick(code, Qt.Key.Key_Slash, ctrl | keypad)
+        one = f"  {opening} {lines[0]} {closing}\n" + "\n".join(lines[1:])
+        assert code.toPlainText() == one
+        code.undo()
+        assert code.toPlainText() == source and not doc.isUndoAvailable()
+        QTest.keyClick(code, Qt.Key.Key_Slash, ctrl | shift)
+        QTest.keyClick(code, Qt.Key.Key_7, ctrl | shift)
+        assert code.toPlainText() == source
+        code.undo()
+        assert code.toPlainText() == one
+        code.undo()
+        assert code.toPlainText() == source and not doc.isUndoAvailable()
+
+        cursor = QTextCursor(doc.findBlockByNumber(2))
+        cursor.setPosition(3, QTextCursor.MoveMode.KeepAnchor)
+        code.setTextCursor(cursor)
+        QTest.keyClick(code, Qt.Key.Key_Slash, ctrl)
+        two = f"  {opening} {lines[0]}\n{lines[1]} {closing}\n{lines[2]}"
+        assert code.toPlainText() == two
+        QTest.keyClick(code, Qt.Key.Key_Slash, ctrl)
+        assert code.toPlainText() == source
+        code.undo()
+        assert code.toPlainText() == two
+        code.undo()
+        assert code.toPlainText() == source and not doc.isUndoAvailable()
+
+        code.setPlainText(f"  {opening} texto {closing}  ")
+        QTest.keyClick(code, Qt.Key.Key_Slash, ctrl)
+        assert code.toPlainText() == "  texto  "
+
+
+def test_code_comments_leave_the_sheet_and_book():
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+    from lnc.editor import editor
+
+    B = convert.Block
+    root, window, ed = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 1, "Dos."),
+                                 B("p", 1, "Tres.")], [0])
+    try:
+        ed.toggle_code()
+        root.update()
+        assert ed.code.hasFocus()
+        first, last = code_block(ed, 1), code_block(ed, 2)
+        cursor = QTextCursor(first)
+        cursor.setPosition(last.position() + last.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+        ed.code.setTextCursor(cursor)
+        QTest.keyClick(ed.code, Qt.Key.Key_Slash, Qt.KeyboardModifier.ControlModifier)
+        assert "<!-- <p>Uno.</p>\n<p>Dos.</p> -->" in ed.code.code()
+        assert ed.validate_code() == []
+        assert wait_for(lambda: "Uno." not in ed.sheet.content() and "Dos." not in ed.sheet.content())
+        ed.toggle_code()
+        assert ed.sheet.isVisible() and "Tres." in ed.sheet.content()
+        ed.save()
+        html = "\n".join(block.html for block in window.book.blocks)
+        assert "Tres." in html and "Uno." not in html and "Dos." not in html and "<!--" not in html
+        assert editor.from_code("<p>Antes <!-- <i>oculto</i> -->después</p>") == "Antes después"
+        assert editor.validate_html(["<!-- <p>Uno.</p>", "<p>Dos.</p> -->", "<p><b>Roto</p>"])[0][0] == 3
+    finally:
+        if not ed.closed:
+            ed.win.done(0)
+        window.close()
+
+
+def test_code_highlights_matching_tags():
+    from PySide6.QtGui import QTextCursor
+    from lnc.editor import editor
+    from lnc.qt import qtk, theme
+
+    qtk.app()
+    code = editor.CodeEdit(theme.code_colors(False))
+    code.setPlainText('<div class="nota">\n<p>🌙 <span id="outer">A <span title=">">B</span> C</span>'
+                      '<br><img src="x"/><x/></p>\n<!--\n<span>Oculto</span>\n-->\n'
+                      '<?prueba <span>ignorado</span>?>\n</div>')
+
+    def pair(line, needle):
+        block = code.document().findBlockByNumber(line)
+        text = block.text()
+        cursor = QTextCursor(block)
+        cursor.setPosition(block.position() + qtk.u16(text, text.index(needle) + 1))
+        code.setTextCursor(cursor)
+        return [(sel.cursor.blockNumber(), sel.cursor.selectedText()) for sel in code.extraSelections()[1:]]
+
+    assert pair(1, '<span title') == [(1, '<span title=">">'), (1, '</span>')]
+    assert pair(1, '</span> C') == [(1, '<span title=">">'), (1, '</span>')]
+    assert pair(1, '<span id') == [(1, '<span id="outer">'), (1, '</span>')]
+    assert pair(1, '</span><br>') == [(1, '<span id="outer">'), (1, '</span>')]
+    assert pair(6, '</div>') == [(0, '<div class="nota">'), (6, '</div>')]
+    for line, needle in ((1, '<br>'), (1, '<img '), (1, '<x/>'), (3, '<span>'), (5, '<span>')):
+        assert pair(line, needle) == []
+    code.setPlainText("<!--\n" + "a" * 22_000 + "\n<span>Oculto</span>\n-->\n<p>Visible.</p>")
+    qtk.app().processEvents()
+    assert pair(2, '<span>') == []
+    assert pair(4, '<p>') == [(4, '<p>'), (4, '</p>')]
+
+
 def test_css_editor_highlight_validation_format_and_epub_override():
     """CSS en el explorador: CssEdit colorea, autocompleta, valida en vivo, formatea, guarda en book.css_overrides
     (persistido en revisión), actualiza el autocompletado de clases en Código HTML y llega al EPUB generado."""
     from lnc.ventana import app
     from lnc.editor import editor
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
 
     # Validación, formateo y autocompletado CSS
     assert editor.validate_css("body {\n  margin: 0 4%;\n  line-height: 1.5;\n}\n") == []
@@ -1143,7 +1261,20 @@ def test_css_editor_highlight_validation_format_and_epub_override():
         viewer = ed.css_panel
         assert isinstance(viewer.parts["code"], editor.CssEdit)
         assert "CSS válido" in viewer.parts["status"].text()
-        viewer.parts["code"].setPlainText(viewer.parts["code"].toPlainText() + "\n.mi-clase-nueva { color: red; }\n")
+        code = viewer.parts["code"]
+        source = code.toPlainText() + "\n.mi-clase-nueva {\n  color: red;\n}\n"
+        code.setPlainText(source)
+        assert wait_for(lambda: ed._css_applied == source)
+        cursor = QTextCursor(code.document().lastBlock().previous().previous().previous())
+        cursor.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+        code.setTextCursor(cursor)
+        QTest.keyClick(code, Qt.Key.Key_Slash, Qt.KeyboardModifier.ControlModifier)
+        commented = source.replace(".mi-clase-nueva {\n  color: red;\n}", "/* .mi-clase-nueva {\n  color: red;\n} */")
+        path = "OEBPS/Styles/style.css"
+        assert wait_for(lambda: window.book.css_overrides.get(path) == commented)
+        assert not code.errors and "CSS válido" in viewer.parts["status"].text()
+        code.undo()
+        assert wait_for(lambda: window.book.css_overrides.get(path) == source)
         viewer.parts["check"]()
         assert "CSS válido" in viewer.parts["status"].text()
         viewer.parts["save"].click()
@@ -1288,3 +1419,14 @@ def test_find_bar_searches_code_view_and_css_panel():
     assert hits == ["<p", "<p"] and len(lines) > 1 and wrapped and sheet_untouched, (hits, lines, wrapped)
     assert in_css == "Buscar en el CSS" and found_css == "{", (in_css, found_css)
     assert replaced[0].endswith(("reemplazo", "reemplazos")) and replaced[1] == braces and undone, (replaced, braces)
+
+
+def test_code_view_unclosed_comment_is_an_error():
+    """Un «<!--» sin su «-->» en «Código HTML» es un error con su línea: antes se colaba en la hoja como texto."""
+    from lnc.editor import editor
+    try:
+        editor.from_code("<p>Uno.</p>\n<!-- borrador\n<p>Texto privado.</p>")
+        raise AssertionError("debía fallar")
+    except ValueError as e:
+        assert "Línea 2" in str(e) and "-->" in str(e), str(e)
+    assert editor.from_code("<p>Uno.</p>\n<!-- <p>Fuera.</p> -->\n<p>Dos.</p>") == "Uno.\n\nDos."

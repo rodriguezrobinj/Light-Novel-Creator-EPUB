@@ -2,11 +2,13 @@
 
 import json
 import queue
+import xml.etree.ElementTree as ET
+import zipfile
 
 import shiboken6
 from PySide6.QtGui import QAction, QTextCursor
 
-from lnc.motor import convert
+from lnc.motor import convert, faithful
 from lnc.qt import qtk
 from lnc.qt import theme
 from lnc.qt.qtk import messagebox
@@ -95,6 +97,31 @@ class LanguageToolsMixin:
         if self.speaker is not None:
             self.speaker.rate = RATES.get(name, 0)
         self.tell(f"Velocidad de lectura: {name.lower()}")
+
+    def set_speech_voice(self, name):
+        """Recuerda la voz y la aplica al empezar el siguiente párrafo."""
+        self.app.settings["speech_voice"] = name
+        self.app.save_settings()
+        if self.speaker is not None:
+            self.speaker.voice = name
+
+    def reading_language(self):
+        """Idioma del libro para elegir la voz: el de la ventana (Traducir lo pone) o, si sigue en «es» sin haberse
+        traducido, el dc:language del EPUB de entrada (la ventana no lo lee al abrirlo)."""
+        from lnc.ventana.translation import storage
+
+        language = self.app.lang_var.get().strip() or "es"
+        origin = self.app.book.origin
+        pdf = getattr(self.app, "pdf", None)
+        translated = bool(pdf) and storage.path(pdf).exists()  # traducido al español: no leerlo con voz inglesa
+        if origin and language == "es" and not translated:
+            try:
+                with zipfile.ZipFile(origin) as archive:
+                    _, opf, _, _, _ = faithful.package(archive)
+                return opf.findtext(f".//{faithful.DC}language", "").strip() or language
+            except (ET.ParseError, KeyError, StopIteration, ValueError, *faithful.ZIP_ERRORS):
+                pass  # sin metadatos legibles, vale el idioma de la ventana
+        return language
 
     # Ortografía en vivo
     def send_words(self, text="", words=None):
@@ -233,6 +260,8 @@ class LanguageToolsMixin:
             self.speaker.rate = RATES.get(self.app.settings.get("speech_rate"), 0)
             self.speaker.done.connect(self.read_next)
             self.speaker.failed.connect(self.reading_failed)
+        self.speaker.voice = self.app.settings.get("speech_voice") or ""
+        self.speaker.language = self.reading_language()
         if self.web_on:
             self.web_read(-1)
         else:

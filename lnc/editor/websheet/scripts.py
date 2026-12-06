@@ -370,9 +370,6 @@ SHEET_JS = DIFF_JS + r"""
         if (!el.getAttribute('style')) el.removeAttribute('style');
       });
     },
-    ruby: function (base, reading) {
-      lnc.cmd('insertHTML', '<ruby>' + base + '<rp>(</rp><rt>' + reading + '</rt><rp>)</rp></ruby>');
-    },
     // Marcas (ortografía, avisos, cambios): resaltados de CSS, que no tocan el HTML del libro
     marks: {spell: new Set(), issues: [], changed: new Set(), show: false, colors: {}},
     setMarks: function (data) {
