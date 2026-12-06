@@ -34,6 +34,7 @@ from lnc.qt import theme
 from lnc.qt.qtk import attach as _attach, label as _label, row as _row
 
 from .settings import CHAPTER_WIDTHS, GLYPH, SMALL_GLYPH, STYLES, WEB_TAGS
+from .reviews import ECHO_KINDS, NAME_KINDS
 
 
 # Rayas de los iconos de alineación: (inicio, largo) de cada una, en fracción del ancho
@@ -422,7 +423,9 @@ class RibbonMixin:
             icon="changes")
         self.issues_btn, self.issues_menu = menu_tool("Avisos", "Avisos del informe de calidad en este capítulo", [
             ("Aviso siguiente\tF8", self.next_any_issue),
-            ("Diálogos sospechosos (F8 para el siguiente)", self.next_dialog)], icon="warn")
+            ("Diálogos sospechosos (F8 para el siguiente)", self.next_dialog),
+            ("Glosario y nombres (F8 para el siguiente)", lambda: self.next_of(NAME_KINDS)),
+            ("Ecos y repeticiones (F8 para el siguiente)", lambda: self.next_of(ECHO_KINDS))], icon="warn")
         for menu in (self.changes_menu, self.issues_menu):  # primera línea: el recuento, que no se pulsa
             info = QAction("", menu)
             info.setEnabled(False)

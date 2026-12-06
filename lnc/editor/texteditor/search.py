@@ -23,6 +23,8 @@ from lnc.qt import theme
 from lnc.qt.qtk import Dialog, messagebox
 from lnc.qt.qtk import button as _button, label as _label, row as _row
 
+PREVIEW = True  # vista previa con casillas antes de reemplazar en el libro (las pruebas la quitan)
+
 
 class SearchMixin:
     """Busca y reemplaza texto en el libro."""
@@ -210,21 +212,107 @@ class SearchMixin:
         self.web.call("texts", done=got)
 
     def replace_everywhere(self):
-        """Cambia todas las apariciones en todos los capítulos; cada capítulo, un paso de su deshacer."""
+        """Cambia las apariciones de todos los capítulos que se dejen marcadas en la vista previa; cada capítulo, un
+        paso de su deshacer."""
         term, new = self.find_entry.text(), self.replace_entry.text()
         if not term or self.regex_error():
             return
         if self.web_on:  # en las hojas de Qt de cada capítulo, con lo escrito en la web, y luego otra vez la web
             self.flush_web(lambda: (self.web_done(), self.replace_everywhere(), self.load_web()))
             return
+        entry = {"name": "", "find": term, "replace": new, "whole": self.whole_box.isChecked(),
+                 "case": self.case_box.isChecked(), "regex": self.regex_box.isChecked()}
+        skip = self.choose_matches("Reemplazar todo", [entry])
+        if skip is None:
+            return
         here, total = self.current, 0
         for _, start, end, _ in self.sections:
             if self.find_pattern().search(self.searchable(start, end)):
                 self.open_section(start, end)
-                total += self.sheet.replace_all(term, new, *self.find_options())
+                total += self.sheet.replace_all(term, new, *self.find_options(), skip=skip.get((start, 0), ()))
         self.open_section(*here)
         self.find_info.setText(f"{convert.counted(total, 'reemplazo')}")
         self.mark_changed()
+
+    def preview_matches(self, entries):
+        """Las apariciones que cambiarían entries (búsquedas en orden) en el libro: [(capítulo, inicio, n.º de la
+        búsqueda, n.º de la aparición, texto del párrafo, inicio, fin, reemplazo)], sin cambiar nada.
+        shortcut: cada búsqueda mira el texto de ahora, sin lo que cambiarían las anteriores; si encadenadas se pisan,
+        la lista puede no cuadrar (pasaría con hojas clonadas por capítulo)."""
+        here, rows = self.current, []
+        compiled = [self.compile_search(e["find"], e["whole"], e["case"], e["regex"]) for e in entries]
+        for title, start, end, _ in self.sections:
+            if start < 0 or not any(pat.search(self.searchable(start, end)) for pat in compiled):
+                continue
+            self.open_section(start, end)
+            for i, e in enumerate(entries):
+                found = []
+                self.sheet.replace_all(e["find"], e["replace"], e["whole"], e["case"], e["regex"], found=found)
+                rows += [(title, start, i, n, *hit) for n, hit in enumerate(found)]
+        if here is not None and here != self.current:
+            self.open_section(*here)
+        return rows
+
+    def choose_matches(self, title, entries):
+        """Vista previa antes de reemplazar en el libro: cada aparición con su capítulo y lo de alrededor, todas
+        marcadas. Devuelve {(capítulo, n.º de búsqueda): {n.º de las desmarcadas}} o None si se cancela."""
+        if not PREVIEW:
+            return {}
+        rows = self.preview_matches(entries)
+        if not rows:
+            return {}
+        win = self.matches_window = Dialog(self.win)
+        win.setWindowTitle(title)
+        win.resize(theme.DIALOG["m"][0], 460)
+        listing = QListWidget()
+        listing.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        chapters = len({r[1] for r in rows})
+        for chapter, start, i, n, text, a, b, new in rows:
+            a, b = qtk.from_u16(text, a), qtk.from_u16(text, b)
+            before = ("…" if a > 40 else "") + text[max(0, a - 40):a]
+            after = text[b:b + 40] + ("…" if len(text) > b + 40 else "")
+            name = f"{entries[i]['name']} · " if len(entries) > 1 else ""
+            item = QListWidgetItem(f"{chapter} · {name}{before}[{text[a:b]} → {new}]{after}")
+            item.setToolTip(text)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked)
+            item.setData(Qt.ItemDataRole.UserRole, ((start, i), n))
+            listing.addItem(item)
+
+        def count():
+            n = sum(listing.item(r).checkState() == Qt.CheckState.Checked for r in range(listing.count()))
+            ok.setText(f"Reemplazar ({n})")
+            ok.setEnabled(n > 0)
+
+        def mark_all(on):
+            listing.blockSignals(True)  # una cuenta al final, no una por casilla (miles en un libro)
+            for r in range(listing.count()):
+                listing.item(r).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+            listing.blockSignals(False)
+            count()
+
+        ok = _button("", win.accept, "primary")
+        listing.itemChanged.connect(lambda _: count())
+        count()
+        win.parts = {"list": listing, "ok": ok}
+        column = QVBoxLayout(win)
+        m = theme.SPACE["pad"]
+        column.setContentsMargins(m, m, m, m)
+        column.setSpacing(theme.SPACE["gap"])
+        column.addWidget(_label(f"{convert.counted(len(rows), 'aparición', 'apariciones')} en "
+                                f"{convert.counted(chapters, 'capítulo')}. Desmarca las que no quieras cambiar.",
+                                "muted"))
+        column.addWidget(listing, 1)
+        column.addLayout(_row(_button("Marcar todas", lambda: mark_all(True)),
+                              _button("Ninguna", lambda: mark_all(False)), 1, ok, _button("Cancelar", win.reject)))
+        if not win.exec():
+            return None
+        skip = {}
+        for r in range(listing.count()):
+            if listing.item(r).checkState() != Qt.CheckState.Checked:
+                key, n = listing.item(r).data(Qt.ItemDataRole.UserRole)
+                skip.setdefault(tuple(key), set()).add(n)
+        return skip
 
     # Buscar: opciones, búsquedas guardadas y todos los resultados
     def find_options(self):
@@ -356,6 +444,9 @@ class SearchMixin:
                 messagebox.showwarning("Búsquedas guardadas", f"«{entry['name']}»: {err}", parent=self.win)
                 return []
             compiled.append((entry, self.compile_search(entry["find"], entry["whole"], entry["case"], entry["regex"])))
+        skip = self.choose_matches("Búsquedas guardadas", entries)
+        if skip is None:
+            return []
         here, counts, batch = self.current, [0] * len(compiled), []
         for _, start, end, _ in self.sections:
             if start < 0:  # «Contenido» refleja títulos que ya están en sus capítulos
@@ -370,8 +461,8 @@ class SearchMixin:
             edit.beginEditBlock()
             try:
                 for i, (entry, _) in enumerate(compiled):
-                    counts[i] += self.sheet.replace_all(entry["find"], entry["replace"],
-                                                        entry["whole"], entry["case"], entry["regex"])
+                    counts[i] += self.sheet.replace_all(entry["find"], entry["replace"], entry["whole"],
+                                                        entry["case"], entry["regex"], skip=skip.get((start, i), ()))
             finally:
                 try:
                     edit.endEditBlock()

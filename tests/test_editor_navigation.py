@@ -1260,3 +1260,52 @@ def test_editor_saves_pre_trailing_spaces_as_the_only_change():
         assert window.book.blocks[1].html == "Línea  "
     finally:
         window.close()
+
+
+def test_replace_everywhere_preview_skips_unchecked_matches():
+    """«Reemplazar todo» y las búsquedas guardadas enseñan antes cada aparición del libro con su capítulo, todas
+    marcadas: lo desmarcado se queda como estaba, Cancelar no cambia nada y cada capítulo sigue en un Ctrl+Z."""
+    from PySide6.QtCore import Qt, QTimer
+    from lnc.editor.texteditor import search
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "El gato y el gato."),
+                                      B("heading", 2, "Capítulo 2"), B("p", 2, "Otro gato aquí.")], [0, 2])
+    seen = []
+
+    def drive(uncheck=(), cancel=False):
+        def go():
+            win = editor.matches_window
+            items = [win.parts["list"].item(r) for r in range(win.parts["list"].count())]
+            seen.append([i.text() for i in items])
+            for r in uncheck:
+                items[r].setCheckState(Qt.CheckState.Unchecked)
+            seen.append(win.parts["ok"].text())
+            win.reject() if cancel else win.parts["ok"].click()
+        QTimer.singleShot(0, go)
+    search.PREVIEW = True
+    try:
+        editor.find_entry.setText("gato")
+        editor.replace_entry.setText("perro")
+        drive(cancel=True)
+        editor.replace_everywhere()
+        cancelled = editor.find_info.text(), editor.sheet.content()
+        drive(uncheck=[1])
+        editor.replace_everywhere()
+        first = editor.sheet.content()
+        editor.open_section(*window.section_bounds(2))
+        second = editor.sheet.content()
+        drive(uncheck=[0])
+        counts = editor.apply_saved_searches([{"name": "Perro", "find": "perro", "replace": "can", "whole": True,
+                                               "case": False, "regex": False}])
+        editor.open_section(*window.section_bounds(0))
+        after_saved = editor.sheet.content()
+    finally:
+        search.PREVIEW = False
+        editor.win.done(0)
+        window.close()
+    assert cancelled[1] == "# Capítulo 1\n\nEl gato y el gato.", cancelled
+    assert len(seen[0]) == 3 and seen[0][0].startswith("Capítulo 1 · El [gato → perro] y el gato."), seen[0]
+    assert seen[3] == "Reemplazar (2)", seen
+    assert first == "# Capítulo 1\n\nEl perro y el gato.", first
+    assert second == "# Capítulo 2\n\nOtro perro aquí.", second
+    assert counts == [1] and after_saved == "# Capítulo 1\n\nEl perro y el gato.", (counts, after_saved)

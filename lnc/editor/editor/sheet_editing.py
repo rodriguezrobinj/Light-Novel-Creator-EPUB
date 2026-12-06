@@ -333,9 +333,11 @@ class EditingMixin:
         cursor.endEditBlock()
         return True
 
-    def replace_all(self, term, new, whole=False, case=False, regex=False):
-        """Cambia todas las apariciones de term en la hoja, en un solo paso de deshacer. Devuelve cuántas."""
-        doc, count = self.document(), 0
+    def replace_all(self, term, new, whole=False, case=False, regex=False, skip=(), found=None):
+        """Cambia todas las apariciones de term en la hoja, en un solo paso de deshacer. Devuelve cuántas.
+        skip: números (desde 0) de las apariciones que se dejan como están; con found (una lista), no cambia nada y
+        anota (texto del párrafo, inicio, fin, reemplazo) de cada una, en posiciones de Qt: la vista previa."""
+        doc, count, n = self.document(), 0, -1
         cursor = QTextCursor(doc)
         edit = QTextCursor(doc)
         edit.beginEditBlock()
@@ -344,7 +346,14 @@ class EditingMixin:
             if cursor.isNull():
                 break
             text = self._replacement(term, new, cursor, case, regex)
-            if text is not None:
+            if text is None:
+                continue
+            n += 1
+            if found is not None:
+                block = doc.findBlock(cursor.selectionStart())
+                found.append((block.text(), cursor.selectionStart() - block.position(),
+                              cursor.selectionEnd() - block.position(), text))
+            elif n not in skip:
                 cursor.insertText(text, cursor.charFormat())
                 count += 1
         edit.endEditBlock()

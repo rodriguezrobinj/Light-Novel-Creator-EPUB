@@ -39,9 +39,13 @@ from .settings import FRONT
 
 DIALOG_KINDS = frozenset({"dialog", "dialog-quotes", "dialog-case"})  # avisos de convert.TYPOS sobre diálogos
 COMMENT_KINDS = frozenset({"comment"})
+NAME_KINDS = frozenset({"glossary", "name-variant", "honorific"})  # pasada de glosario y nombres
+ECHO_KINDS = frozenset({"echo", "repeated", "duplicate"})  # pasada de ecos y repeticiones
 # Lo que dice F8 al acabar un repaso filtrado (issue_kinds)
 DONE_MESSAGES = {DIALOG_KINDS: "No quedan diálogos sospechosos", COMMENT_KINDS: "No quedan comentarios",
-                 GRAMMAR_KINDS: "No quedan avisos de gramática"}
+                 GRAMMAR_KINDS: "No quedan avisos de gramática",
+                 NAME_KINDS: "No quedan avisos de glosario ni de nombres",
+                 ECHO_KINDS: "No quedan ecos ni repeticiones"}
 
 
 def _ask_note(parent, note):
@@ -161,7 +165,11 @@ class ReviewsMixin:
 
     def next_dialog(self):
         """Revisar → «Diálogos sospechosos»: F8 recorre solo los avisos de diálogos hasta cerrar su barra."""
-        self.issue_kinds = DIALOG_KINDS
+        self.next_of(DIALOG_KINDS)
+
+    def next_of(self, kinds):
+        """Avisos ▾ → una pasada temática (diálogos, glosario y nombres, ecos): F8 solo por esos hasta cerrar su barra."""
+        self.issue_kinds = kinds
         self.next_issue()
 
     def next_any_issue(self):
@@ -327,7 +335,10 @@ class ReviewsMixin:
                 block = block.next()
         self.issue_frame.hide()
         self.issue_kinds = None
-        self.tell(DONE_MESSAGES.get(kinds, "No quedan avisos sin arreglar"))
+        done = DONE_MESSAGES.get(kinds, "No quedan avisos sin arreglar")
+        if kinds == ECHO_KINDS and not self.app.echoes_var.get():  # sin la opción, el informe no busca ecos
+            done += " · Los ecos se buscan con Opciones → Informe de calidad → «Buscar ecos»"
+        self.tell(done)
 
     def goto_issue(self, issue):
         """Va al aviso del informe de calidad: su capítulo, su párrafo y su trozo. Si el párrafo ya se cambió en el

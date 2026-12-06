@@ -1004,6 +1004,38 @@ def test_unknown_words_reports_progress():
     assert all(a <= b for a, b in zip([d for d, _ in seen], [d for d, _ in seen[1:]])), seen
 
 
+def test_text_editor_themed_passes_names_and_echoes():
+    """Avisos ▾ → «Glosario y nombres» y «Ecos y repeticiones»: F8 recorre solo los suyos, como «Diálogos
+    sospechosos»; sin la opción de ecos, al acabar dice dónde se activa."""
+    from PySide6.QtGui import QTextCursor
+    from lnc.editor.texteditor.reviews import ECHO_KINDS, NAME_KINDS
+    B, I = convert.Block, convert.Issue
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Falta el punto"),
+                                      B("p", 1, "Subarú miró."), B("p", 1, "La casa y la casa."),
+                                      B("p", 1, "Emilia-san llegó.")], [0])
+    editor.issues = {1: [I("end", 1, 1, "Menor", "Falta el punto final", "", "")],
+                     2: [I("name-variant", 2, 1, "Menor", "Nombre escrito de dos formas", "", "")],
+                     3: [I("echo", 3, 1, "Menor", "Palabra repetida cerca", "", "")],
+                     4: [I("honorific", 4, 1, "Menor", "Honorífico escrito de varias formas", "", "")]}
+    sheet = editor.sheet
+    sheet.moveCursor(QTextCursor.MoveOperation.Start)
+    names = [editor.next_of(NAME_KINDS) or sheet.textCursor().block().text()]
+    names.append(editor.next_issue() or sheet.textCursor().block().text())
+    sheet.moveCursor(QTextCursor.MoveOperation.Start)
+    told = []
+    editor.tell = told.append
+    echoes = [editor.next_of(ECHO_KINDS) or sheet.textCursor().block().text()]
+    editor.issues = {}  # ya arreglados: F8 acaba la pasada
+    editor.next_issue()
+    actions = [a.text() for a in editor.issues_menu.actions()]
+    editor.win.done(0)
+    window.close()
+    assert names == ["Subarú miró.", "Emilia-san llegó."], names
+    assert echoes == ["La casa y la casa."], echoes
+    assert told and told[-1].startswith("No quedan ecos ni repeticiones") and "Buscar ecos" in told[-1], told
+    assert any(t.startswith("Glosario y nombres") for t in actions) and any(t.startswith("Ecos") for t in actions)
+
+
 def test_text_editor_dialog_review_and_aside_shortcut():
     """Revisar → «Diálogos sospechosos» salta los demás avisos y va al de diálogo, también en otro capítulo; F8
     sigue solo con diálogos hasta cerrar la barra. Ctrl+Alt+D pone «——» con el cursor en medio o envuelve lo
