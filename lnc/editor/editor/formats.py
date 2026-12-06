@@ -1,5 +1,6 @@
 """Formatos de la hoja y aspecto de las etiquetas del libro."""
 
+import hashlib
 import html
 import math
 import re
@@ -73,21 +74,29 @@ MARK_COLOR = HIGHLIGHTS[0][1]  # el amarillo con que los lectores pintan <mark>
 SIZES = (0.7, 0.8, 1.0, 1.2, 1.5, 2.0, 2.4)  # tamaños relativos de Qt: FontSizeAdjustment de -2 a 4
 HEADING_SIZES = {"h1": "1.5em", "h2": "1.3em", "h3": "1.15em", "h4": "1.05em"}
 CSS = None  # hoja del EPUB de entrada (faithful.BookStyle): sus clases y fuentes se ven en la hoja; None con un PDF
-FAMILIES = {}  # familia del CSS del libro -> familia registrada en Qt (sus fuentes incrustadas)
+FAMILIES = {}  # familia del CSS del libro abierto -> familia registrada en Qt (sus fuentes incrustadas)
+_REGISTERED = {}  # sha1 de la fuente -> (id en QFontDatabase, familia en Qt) de las del libro abierto
 
 
 def use_css(style):
     """La hoja se ve con el CSS de un EPUB de entrada (faithful.BookStyle), con sus fuentes incrustadas; None: la de
-    siempre. Las fuentes se registran en Qt una vez por familia."""
+    siempre. FAMILIES es solo del libro de ahora: con un mapa para siempre, otro EPUB con el mismo nombre de familia
+    («body-font») y otra fuente se veía con la del primero. Las fuentes del libro anterior se quitan de Qt: dos con
+    el mismo nombre interno y distinto dibujo hacían que Qt eligiera la que quisiera."""
+    from PySide6.QtCore import QByteArray
+    from PySide6.QtGui import QFontDatabase
     global CSS
     CSS = style
-    for family, data in (style.fonts.items() if style else ()):
-        if family not in FAMILIES:
-            from PySide6.QtCore import QByteArray
-            from PySide6.QtGui import QFontDatabase
+    FAMILIES.clear()  # se vacía y no se reasigna: editor.FAMILIES es el mismo dict
+    fonts = {hashlib.sha1(data).digest(): (family, data) for family, data in (style.fonts.items() if style else ())}
+    for key in [key for key in _REGISTERED if key not in fonts]:
+        QFontDatabase.removeApplicationFont(_REGISTERED.pop(key)[0])
+    for key, (family, data) in fonts.items():
+        if key not in _REGISTERED:
             ident = QFontDatabase.addApplicationFontFromData(QByteArray(data))
             names = QFontDatabase.applicationFontFamilies(ident) if ident >= 0 else []
-            FAMILIES[family] = names[0] if names else family
+            _REGISTERED[key] = ident, (names[0] if names else None)
+        FAMILIES[family] = _REGISTERED[key][1] or family
 
 
 def _name(raw):
