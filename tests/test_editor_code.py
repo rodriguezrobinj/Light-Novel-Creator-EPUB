@@ -563,7 +563,7 @@ def test_editor_shows_html_visually_and_gives_it_back_unchanged():
         dumped = editor.dump(sheet.document())
         title, author, rest = (fragments(sheet, n) for n in range(3))
         title_text = sheet.document().findBlockByNumber(0).text()
-        families = editor.FAMILIES
+        families = dict(editor.FAMILIES)  # use_css(None) lo vacía: es solo del libro abierto
     finally:
         editor.use_css(None)
     assert dumped == "\n\n".join(line for _, line in lines), dumped
@@ -1430,3 +1430,29 @@ def test_code_view_unclosed_comment_is_an_error():
     except ValueError as e:
         assert "Línea 2" in str(e) and "-->" in str(e), str(e)
     assert editor.from_code("<p>Uno.</p>\n<!-- <p>Fuera.</p> -->\n<p>Dos.</p>") == "Uno.\n\nDos."
+
+
+def test_book_fonts_belong_to_the_open_book():
+    """Dos EPUB con el mismo nombre de familia en su CSS («body-font») y fuentes distintas: cada uno se ve con la
+    suya. Antes el primero se quedaba el nombre para siempre y la cinta ofrecía fuentes de libros ya cerrados."""
+    from types import SimpleNamespace
+
+    import lnc
+    from lnc.editor import editor
+    from lnc.qt import qtk
+
+    qtk.app()
+    fonts = lnc.ROOT / "fonts"
+    first = SimpleNamespace(fonts={"body-font": (fonts / "bitter-400-normal.ttf").read_bytes()})
+    second = SimpleNamespace(fonts={"body-font": (fonts / "eaglelake.ttf").read_bytes()})
+    try:
+        editor.use_css(first)
+        one = dict(editor.FAMILIES)
+        editor.use_css(second)
+        two = dict(editor.FAMILIES)
+        editor.use_css(None)
+        none = dict(editor.FAMILIES)
+    finally:
+        editor.use_css(None)
+    assert one["body-font"] != two["body-font"] and "Eagle" in two["body-font"], (one, two)
+    assert list(two) == ["body-font"] and none == {}, (two, none)
