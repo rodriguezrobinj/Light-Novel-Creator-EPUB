@@ -538,3 +538,34 @@ def test_editor_merge_after_editing_next_chapter():
     window.close()
     assert kind == app.OFF and current == (3, 9), (kind, current)
     assert "Capítulo 3: el final" in text and "Editado. Uno del 3." in text, text
+
+
+def test_editor_view_reading_group_zoom_width_and_font():
+    """Vista → «Lectura»: − 100 % + mueven el zoom de la hoja (también la barra de abajo), «Ancho cómodo» deja una
+    columna de unas 75 letras y «Letra» pone Literata en la hoja; los dos se recuerdan al volver a abrir."""
+    from PySide6.QtGui import QFontInfo
+    from lnc.ventana import app
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Texto del capítulo.")], [0])
+    try:
+        wide = editor.sheet.maximumWidth()
+        plus = next(b for b in editor.win.findChildren(type(editor.zoom_reset_btn)) if b.text() == "+")
+        plus.click()
+        zoomed = editor.text_zoom.value(), editor.zoom_reset_btn.text(), editor.text_zoom_label.text()
+        editor.zoom_reset_btn.click()
+        reset = editor.text_zoom.value()
+        editor.narrow_btn.click()
+        narrow = editor.sheet.maximumWidth()
+        editor.font_box.setCurrentIndex(1)
+        editor.font_box.activated.emit(1)
+        family = QFontInfo(editor.sheet.font()).family()
+        editor.win.done(0)
+        again = app.TextEditor(window, "0", *window.section_bounds(0))
+        kept = again.narrow_btn.isChecked(), again.font_box.currentData(), QFontInfo(again.sheet.font()).family()
+        again.win.done(0)
+    finally:
+        window.close()
+    assert zoomed == (110, "110 %", "110 %") and reset == 100, (zoomed, reset)
+    assert 350 < narrow < wide, (narrow, wide)
+    assert family == "Literata", family
+    assert kept == (True, "serif", "Literata"), kept

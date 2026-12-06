@@ -9,7 +9,7 @@ from datetime import datetime
 
 import shiboken6
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QFont, QKeyEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QFont, QFontDatabase, QFontMetricsF, QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from lnc.editor import editor
-from lnc.motor import faithful
+from lnc.motor import convert, faithful
 from lnc.qt import qtk
 from lnc.util import sidefiles
 from lnc.qt import theme
@@ -51,6 +51,9 @@ from .source_text import SourceTextMixin, _SourceTextView
 from .web import WebMixin
 
 
+NARROW_CHARS = 75  # «Ancho cómodo»: letras por línea que se leen sin cansar la vista
+# Vista → «Letra»: clave -> [familia de la hoja, ¿registrada en Qt?] (Literata va en fonts/, la del EPUB)
+SHEET_FONTS = {"sans": ["Segoe UI", True], "serif": ["Literata", False]}
 DRAFT_MS = 5000  # el editor escribe su borrador este tiempo después del primer cambio sin guardar
 
 
@@ -412,7 +415,7 @@ class TextEditor(
         self.drawn = None  # source_key() del dibujo actual del panel
         self.page_cache, self.file_starts = {}, None  # source_page: página de cada bloque de un EPUB
         self.pending, self.closed = {}, False  # trabajo diferido: nombre -> temporizador
-        self.set_text_zoom(self.text_zoom.value())
+        self.set_sheet_font(self.app.settings.get("editor_font", "sans"), save=False)  # pone también el zoom
         # «Todo el libro» (Opciones → Editor): [(inicio, fin)] del capítulo de cada paso de deshacer y de rehacer, en
         # orden; cada capítulo sigue con su deshacer de Qt (book_step)
         self.book_undo, self.book_redo, self._batch_undo = [], [], None
@@ -651,17 +654,42 @@ class TextEditor(
         return self.app.settings.get(key, EDITOR_DEFAULTS[key])
 
     def page_width(self, percent=None):
-        """Ancho máximo de la hoja: crece con la letra, como la página en Word."""
+        """Ancho máximo de la hoja: crece con la letra, como la página en Word. Con «Ancho cómodo», unas 75 letras
+        por línea (lo que se lee sin cansar la vista) con la letra y el zoom de ahora."""
+        if self.app.settings.get("editor_narrow"):
+            room = 2 * self.sheet.document().documentMargin() + self.sheet.verticalScrollBar().sizeHint().width() + 8
+            return int(QFontMetricsF(self.sheet.font()).averageCharWidth() * NARROW_CHARS + room)
         return int(820 * (percent or self.text_zoom.value()) / 100)
 
     def set_text_zoom(self, percent):
         self.sheet.set_zoom(percent)
-        share = self.page_share if self.focused else 1.0  # más ancha solo en pantalla completa
+        # más ancha solo en pantalla completa, y no con «Ancho cómodo»: es el ancho que se quiere
+        share = self.page_share if self.focused and not self.app.settings.get("editor_narrow") else 1.0
         self.sheet.setMaximumWidth(int(self.page_width(percent) * share))
         font = QFont(self.code.font())
         font.setPointSizeF(max(6.0, 9 * percent / 100))  # el código, a la par, conservando monoespaciada
         self.code.setFont(font)
         self.text_zoom_label.setText(f"{percent} %")
+        self.zoom_reset_btn.setText(f"{percent} %")
+
+    def toggle_narrow(self):
+        """Vista → «Ancho cómodo»: la columna de unas 75 letras, centrada; se recuerda."""
+        self.app.settings["editor_narrow"] = self.narrow_btn.isChecked()
+        self.app.save_settings()
+        self.set_text_zoom(self.text_zoom.value())
+
+    def set_sheet_font(self, key, save=True):
+        """Vista → «Letra»: la de la hoja de Qt, sin o con serifa (Literata, la del EPUB); se recuerda. Solo se ve
+        así: no cambia el libro. Un EPUB que trae su letra en el CSS se sigue viendo con la suya."""
+        if key == "serif" and not SHEET_FONTS["serif"][1]:
+            for name in ("literata-400-normal", "literata-400-italic", "literata-700-normal", "literata-700-italic"):
+                QFontDatabase.addApplicationFont(str(convert.FONT_DIR / f"{name}.ttf"))
+            SHEET_FONTS["serif"][1] = True
+        self.sheet.family = SHEET_FONTS.get(key, SHEET_FONTS["sans"])[0]
+        if save:
+            self.app.settings["editor_font"] = key if key in SHEET_FONTS else "sans"
+            self.app.save_settings()
+        self.set_text_zoom(self.text_zoom.value())
 
     def on_desk_event(self, event):
         """En pantalla completa, arrastrar el borde de la hoja la ensancha (o la vuelve a estrechar), igual a los

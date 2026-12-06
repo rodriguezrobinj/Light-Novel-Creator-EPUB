@@ -689,9 +689,12 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
                     painter.drawLine(QPointF(x, top), QPointF(x, bottom))
             block = block.next()
 
+    family = "Segoe UI"  # letra de la hoja (Vista → «Letra»): solo cómo se ve, el EPUB no cambia
+
     def set_zoom(self, percent):
         # En la hoja de estilo: la QSS de la ventana (9 pt para todo) pisaría un setFont o la fuente del documento
-        self.setStyleSheet(f"QTextEdit#sheet {{ font-family: 'Segoe UI'; font-size: {FONT_SIZE * percent / 100:.1f}pt; }}")
+        self.setStyleSheet(f"QTextEdit#sheet {{ font-family: '{self.family}'; "
+                           f"font-size: {FONT_SIZE * percent / 100:.1f}pt; }}")
         self.document().setDefaultFont(self.font())
         self.settle_shown()  # otra letra, otra maquetación: entera
 

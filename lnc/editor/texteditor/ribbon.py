@@ -504,6 +504,22 @@ class RibbonMixin:
         self.side_btn.setChecked(True)
         group("Ventana", [tool("Concentración", "Modo concentración: solo la hoja a pantalla completa (F11)",
                                self.toggle_focus, icon="focus"), self.side_btn])
+        # Lectura: zoom sin la rueda (en un portátil), columna cómoda y letra de la hoja; solo cambian cómo se ve
+        zoom_out = tool("−", "Reducir el zoom de la hoja", lambda: self.text_zoom.setValue(self.text_zoom.value() - 10))
+        self.zoom_reset_btn = tool("100 %", "Zoom de la hoja al 100 %", lambda: self.text_zoom.setValue(100))
+        zoom_in = tool("+", "Aumentar el zoom de la hoja", lambda: self.text_zoom.setValue(self.text_zoom.value() + 10))
+        self.narrow_btn = tool("Ancho cómodo", "Columna de unas 75 letras por línea, centrada: se lee sin cansar la "
+                               "vista en pantallas anchas y en concentración (F11)", self.toggle_narrow, True)
+        self.narrow_btn.setChecked(bool(self.app.settings.get("editor_narrow")))
+        self.font_box = QComboBox()
+        self.font_box.addItem("Sin serifa", "sans")
+        self.font_box.addItem("Con serifa", "serif")
+        self.font_box.setToolTip("Letra de la hoja para leer y corregir: sin serifa (Segoe UI) o con serifa "
+                                 "(Literata, la del EPUB). Solo cambia cómo se ve; el libro no cambia")
+        self.font_box.setCurrentIndex(max(0, self.font_box.findData(self.app.settings.get("editor_font", "sans"))))
+        self.font_box.activated.connect(lambda n: (self.set_sheet_font(self.font_box.itemData(n)), sheet.setFocus()))
+        group("Lectura", [zoom_out, self.zoom_reset_btn, zoom_in], [self.narrow_btn, _label("Letra", "muted"),
+                                                                    self.font_box])
         for row in self.ribbon_rows:
             row.addStretch(1)
 
