@@ -1254,3 +1254,49 @@ def test_websheet_table_dialog_edits_the_table_under_the_web_cursor():
         finally:
             window.close()
     assert seen == ["Editar tabla"], seen
+
+
+def test_websheet_ruby_menu_and_cancel_keeps_the_page():
+    """Hoja web: el clic derecho sobre un furigana ofrece «Editar furigana…» y «Quitar furigana», como la hoja de
+    Qt. Cancelar el cuadro no recarga Chromium (se perdía su rehacer); cambiar la lectura sí la vuelve a cargar."""
+    from PySide6.QtWidgets import QInputDialog, QMenu
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil furigana web.epub")
+        root, window = visible_window()
+        orig_get = QInputDialog.getText
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k = next(k for k, b in enumerate(window.book.blocks) if "<ruby>" in (b.html or ""))
+            item = next(c for c in window.book.candidates if window.section_bounds(c)[0] <= k
+                        < window.section_bounds(c)[1])
+            ed = web_editor(window, item)
+            spot = json.loads(js(ed.web, "var r = document.querySelector('ruby').getBoundingClientRect();"
+                                         "JSON.stringify([r.left + 4, r.bottom - 4])"))
+            got = []
+            ed.web.call("at", *spot, done=got.append)
+            wait_for(lambda: got, 10)
+            info = json.loads(got[0])
+            assert info.get("ruby"), info
+            menu = QMenu(ed.win)
+            ed.web_menu_more(menu, info, info.get("word", ""))
+            texts = [a.text() for a in menu.actions()]
+            assert "Editar furigana…" in texts and "Quitar furigana" in texts, texts
+
+            loads = []
+            load = ed.load_web
+            ed.load_web = lambda *a, **kw: (loads.append(1), load(*a, **kw))[1]
+            asked = []
+            QInputDialog.getText = lambda parent, title, label, text="": asked.append(text) or ("", False)
+            ed.add_ruby()
+            wait_for(lambda: asked and not ed.web_busy, 15)
+            assert asked == ["Koushi Tachibana"] and not loads, (asked, loads)
+
+            QInputDialog.getText = lambda *a, **kw: ("Tachibana Kōshi", True)
+            ed.add_ruby()
+            wait_for(lambda: loads and not ed.web_busy, 15)
+            assert "<rt>Tachibana Kōshi</rt>" in ed.sheet.dumped() and loads, (ed.sheet.dumped(), loads)
+            ed.win.done(0)
+        finally:
+            QInputDialog.getText = orig_get
+            window.close()

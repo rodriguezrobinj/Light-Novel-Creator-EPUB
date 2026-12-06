@@ -429,14 +429,15 @@ class CommandsMixin:
     def note_dialog(self, note=None):
         """Nota al pie en un cuadro: nueva en el cursor o, con el cursor en una (o note), la de ahí. En la hoja va como
         «[Nota: …]»; en el EPUB, nota emergente."""
-        def run():
+        def ask():
             here = note or self.sheet.note_at(self.sheet.textCursor().position())
             text, ok = QInputDialog.getMultiLineText(
                 self.win, "Nota al pie", "Texto de la nota (en el EPUB sale al tocar su llamada; vacío la quita):",
                 here[2] if here else "")
             if ok and (text.strip() or here):
-                self.sheet.set_note(text, here[:2] if here else None)
-        self.on_sheet(run)
+                return lambda: self.sheet.set_note(text, here[:2] if here else None)
+            return None
+        self.ask_on_sheet(ask)
 
     def hidden_title_dialog(self):
         """«Título oculto…»: el nombre del capítulo nuevo (el del de ahora, para empezar) y va antes del cursor."""
@@ -454,7 +455,7 @@ class CommandsMixin:
     def add_ruby(self, position=None):
         """Furigana: la lectura encima del texto elegido (o de lo que se escriba). Con el cursor en uno (o en
         position), cambia su lectura o, vacía, lo quita y deja el texto base, como Nota… y Tabla…."""
-        def run():
+        def ask():
             cursor = self.sheet.textCursor()
             at = cursor.selectionStart() if position is None else position
             here = self.sheet.ruby_at(at)
@@ -465,17 +466,18 @@ class CommandsMixin:
                     self.win, "Furigana", f"Lectura de «{here[2]}» (vacía quita el furigana y deja el texto):",
                     text=here[3])
                 if ok and reading.strip() != here[3]:
-                    self.sheet.set_ruby(at, reading.strip())
-                return
+                    return lambda: self.sheet.set_ruby(at, reading.strip())
+                return None
             base = cursor.selectedText().strip() if cursor.hasSelection() else ""
             if not base:
                 base, ok = QInputDialog.getText(self.win, "Furigana", "Texto (el nombre o la palabra):")
                 if not ok or not base.strip():
-                    return
+                    return None
             reading, ok = QInputDialog.getText(self.win, "Furigana", f"Lectura de «{base}» (sale pequeña encima):")
             if ok and reading.strip():
-                self.sheet.insert_ruby(base.strip(), reading.strip())
-        self.on_sheet(run)  # con la hoja web, sobre su selección llevada a la hoja de Qt
+                return lambda: self.sheet.insert_ruby(base.strip(), reading.strip())
+            return None
+        self.ask_on_sheet(ask)  # con la hoja web, sobre su selección llevada a la hoja de Qt
 
     # Copiar formato (brocha, Ctrl+Mayús+C / Ctrl+Mayús+V)
     def arm_painter(self, mode):

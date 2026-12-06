@@ -534,6 +534,8 @@ SHEET_JS = DIFF_JS + r"""
       (lnc.found || []).forEach(function (f) {
         try { if (f.range.isPointInRange(n, o)) out.issues.push(f.id); } catch (e) {}
       });
+      var el = n.nodeType === 3 ? n.parentElement : n;  // en un furigana: editarlo o quitarlo desde el menú
+      out.ruby = !!(el && el.closest && el.closest('ruby'));
       // el párrafo (su sitio en la hoja de Qt), si cambió y su marca (ilustración); como Word, el clic fuera de lo
       // elegido pone ahí el cursor: lo que se haga desde el menú es sobre ese punto
       var b = block(n), s = getSelection();

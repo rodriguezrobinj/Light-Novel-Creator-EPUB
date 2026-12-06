@@ -505,6 +505,10 @@ class WebMixin:
             has = any(i.kind == "comment" for i in self.block_issues(block))
             menu.addAction("Cambiar comentario…" if has else "Comentario…",
                            lambda: (self.edit_comment(block), self.web_marks()))
+        if info.get("ruby"):  # el cursor ya está en él (lnc.at): como en la hoja de Qt
+            menu.addAction("Editar furigana…", lambda: self.add_ruby())
+            menu.addAction("Quitar furigana", lambda: self.on_sheet(
+                lambda: self.sheet.set_ruby(self.sheet.textCursor().selectionStart(), "")))
         if info.get("edited") or self.sheet.can_restore(block, self.loaded()):
             menu.addAction("Volver al original", lambda: self.on_sheet(self.restore_current))
         if word and word.isalpha() and word.lower() not in {w.lower() for w in self.unknown - self.ignored_words} and self.app.spanish():
@@ -533,6 +537,32 @@ class WebMixin:
         else:
             self.web_busy = True
             self.web_to_sheet(lambda: self.sheet_step(fn))
+
+    def ask_on_sheet(self, ask):
+        """on_sheet para un cuadro: ask() pregunta sobre la hoja de Qt (ya con lo de la web y su cursor) y devuelve el
+        cambio (una función) o None. Solo un cambio recarga la web: cancelar la recargaba y perdía su rehacer."""
+        def run():
+            change = ask()
+            if change:
+                change()
+        if not self.web_on:
+            run()
+        elif self.web_busy:
+            self.web_queue.append(run)
+        else:
+            self.web_busy = True
+
+            def then():
+                try:
+                    change = ask()
+                except Exception:
+                    self.web_settled()
+                    raise
+                if change:
+                    self.sheet_step(change)
+                else:
+                    self.web_settled()
+            self.web_to_sheet(then)
 
     def sheet_step(self, fn):
         try:
