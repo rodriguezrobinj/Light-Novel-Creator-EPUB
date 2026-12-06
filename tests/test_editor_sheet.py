@@ -671,7 +671,8 @@ def test_editor_table_columns_measure_bold_and_italic_cells():
     """Una celda en negrita o cursiva se medía con la letra de la fila y su raya se desviaba unos píxeles: ahora cada
     trozo se mide con su propia letra y todas caen en la mitad."""
     sheet = visual_sheet([(0, "<tabla>Atributo | Valor"), (1, "<tabla><b>MMMMMMMMMMMMMMMM</b> | x"),
-                          (2, "<tabla><i>WWWWWWWWWWWWWWWW</i> | y"), (3, "<tabla cabecera><b>Habilidad</b> | Nivel")])
+                          (2, "<tabla><i>WWWWWWWWWWWWWWWW</i> | y"), (3, "<tabla cabecera><b>Habilidad</b> | Nivel"),
+                          (4, '<tabla><span style="font-size: 2em">MMMMMMMM</span> | z')])  # Codex: a 2em, 128 px
     sheet.resize(900, 500)
     sheet.show()
     doc = sheet.document()

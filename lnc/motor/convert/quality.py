@@ -420,24 +420,26 @@ def _name_variants(blocks):
 
 _HREF = re.compile(r'<a\b[^>]*\bhref="([^"]*)"', re.I)
 _ID = re.compile(r'\bid="([^"]+)"')
-_APP_ANCHOR = re.compile(r"titulo|t\d+|lnc-.*")  # anclas que write_epub pone (título, subtítulos, notas)
+_APP_ANCHOR = re.compile(r"titulo|lnc-.*")  # anclas que write_epub pone siempre (título del capítulo, notas)
 
 
 def _origin_ids(origin):
-    """Los id de los archivos de texto del EPUB de entrada: una nota en otro archivo («notas.xhtml#n1») no es un
+    """{archivo: sus id} de los textos del EPUB de entrada: una nota en otro archivo («notas.xhtml#n1») no es un
     bloque del libro, pero existe."""
     import zipfile
     try:
         with zipfile.ZipFile(origin) as z:
-            return {i for name in z.namelist() if name.lower().endswith((".xhtml", ".html", ".htm"))
-                    for i in _ID.findall(z.read(name).decode("utf-8", "replace"))}
+            return {name: set(_ID.findall(z.read(name).decode("utf-8", "replace"))) for name in z.namelist()
+                    if name.lower().endswith((".xhtml", ".html", ".htm"))}
     except (OSError, zipfile.BadZipFile):
-        return set()
+        return {}
 
 
 def _broken_links(book, titles=None):
     """Enlaces internos que no llegan: «lnc:cap:Título» de un capítulo que ya no se llama así (renombrado o unido)
-    y «#id» que no está en el libro. En el EPUB salían a «#» o a ninguna parte."""
+    y «#id» que no está en su archivo del EPUB. En el EPUB salían a «#» o a ninguna parte."""
+    import bisect
+    import posixpath
     from urllib.parse import unquote
     blocks = book.blocks
     hrefs = [(k, h) for k, b in enumerate(blocks) if "href" in b.html for h in _HREF.findall(b.html)]
@@ -445,9 +447,16 @@ def _broken_links(book, titles=None):
         return []
     names = set(titles) if titles is not None else {_plain(blocks[k]).strip() for k in book.candidates
                                                      if k < len(blocks)}
-    ids = {i for b in blocks for i in _ID.findall(b.html + b.opening)}
-    if book.origin and any("#" in h and not h.startswith("lnc:") for _, h in hrefs):
-        ids |= _origin_ids(book.origin)
+    # El archivo del EPUB de cada bloque: el suyo en un EPUB de entrada; con un PDF, uno por capítulo
+    heads = sorted(book.candidates)
+    file_of = ((lambda k: blocks[k].src[0] if blocks[k].src else "") if book.origin
+               else (lambda k: bisect.bisect_right(heads, k)))
+    ids = collections.defaultdict(set)
+    for k, b in enumerate(blocks):
+        ids[file_of(k)].update(_ID.findall(b.html + b.opening))
+    files = _origin_ids(book.origin) if book.origin and any("#" in h for _, h in hrefs) else {}
+    for name, found_ids in files.items():
+        ids[name] |= found_ids
     found = []
     for k, href in hrefs:
         href = html.unescape(href)
@@ -457,10 +466,23 @@ def _broken_links(book, titles=None):
                 continue
             what, shown = f"el capítulo «{target}», que ya no hay con ese título", f"lnc:cap:{target}"
         elif "#" in href and not re.match(r"[a-z][\w+.-]*:", href, re.I):  # http:, mailto:… no son del libro
-            anchor = unquote(href.partition("#")[2])
-            if not anchor or anchor in ids or _APP_ANCHOR.fullmatch(anchor):
+            path, _, anchor = href.partition("#")
+            anchor = unquote(anchor)
+            if not anchor or _APP_ANCHOR.fullmatch(anchor):
                 continue
-            what, shown = f"«#{anchor}», que no está en el libro", f"#{anchor}"
+            if path:  # otro archivo: solo se sabe en un EPUB de entrada (con un PDF, los nombres los pone write_epub)
+                if not book.origin or not blocks[k].src:
+                    continue
+                where = posixpath.normpath(posixpath.join(posixpath.dirname(blocks[k].src[0]), unquote(path)))
+                if where not in files:
+                    continue  # imagen, archivo sin leer…: lo mira check_epub
+            else:
+                where = file_of(k)
+            sub = re.fullmatch(r"t(\d+)", anchor)  # subtítulo: write_epub le pone t y el número de su bloque
+            if anchor in ids[where] or (sub and int(sub[1]) < len(blocks) and blocks[int(sub[1])].kind == "heading"
+                                        and file_of(int(sub[1])) == where):
+                continue
+            what, shown = f"«#{anchor}», que no está en {'ese archivo' if path else 'su capítulo'}", f"#{anchor}"
         else:
             continue
         plain = _plain(blocks[k])

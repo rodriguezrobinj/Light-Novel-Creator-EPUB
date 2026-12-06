@@ -40,6 +40,7 @@ _VERB_FORMS = (
     ("iendo yendo ido ida idos idas ía ías íamos íais ían í iste ió imos isteis ieron yó yeron iera ieras iéramos "
      "ierais ieran iese ieses iésemos ieseis iesen ís", ("er", "ir")),
     ("o e es en emos éis", ("ar", "er", "ir")),
+    ("a as an amos áis", ("er", "ir")),  # subjuntivo de -er/-ir («vivamos»), igual que el presente de -ar
 )
 _ENDINGS = sorted(((e, infs) for forms, infs in _VERB_FORMS for e in forms.split()), key=lambda x: -len(x[0]))
 _FUTURE = ("é", "ás", "á", "emos", "éis", "án", "ía", "ías", "íamos", "íais", "ían")  # tras el infinitivo: «mirará»
@@ -62,8 +63,12 @@ def verb_lemma(word):
         for end in _FUTURE:
             if base.endswith(end) and base[:-len(end)] in thesaurus and base[:-len(end)].endswith(("ar", "er", "ir")):
                 return base[:-len(end)]
+        # Los de la terminación más larga que casa; si salen dos («vivamos»: vivar o vivir), no se sabe cuál es
+        found, length = set(), 0
         for end, infs in _ENDINGS:
             stem = base[:-len(end)]
+            if found and len(end) < length:
+                break
             if not base.endswith(end) or len(stem) < 2:
                 continue
             # (raíz, infinitivos que admite): e→i y o→u solo pasan en los de -ir («pidió» es «pedir», no «peder»)
@@ -72,10 +77,11 @@ def verb_lemma(word):
                      (re.sub(r"ue(?=[^aeiou]*$)", "o", stem), infs), (re.sub(r"i(?=[^aeiou]*$)", "e", stem), ir),
                      (re.sub(r"u(?=[^aeiou]*$)", "o", stem), ir), (re.sub(r"qu$", "c", stem), infs),
                      (re.sub(r"gu$", "g", stem), infs), (re.sub(r"c$", "z", stem), infs)]
-            for root, allowed in stems:
-                for inf in allowed:
-                    if root + inf in thesaurus:
-                        return root + inf
+            hits = {root + inf for root, allowed in stems for inf in allowed if root + inf in thesaurus}
+            if hits:
+                found, length = found | hits, len(end)
+        if found:
+            return found.pop() if len(found) == 1 else ""
     return ""
 
 

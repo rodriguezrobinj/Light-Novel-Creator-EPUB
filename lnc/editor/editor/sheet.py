@@ -68,6 +68,7 @@ from .formats import (
     NOTE,
     OPENING,
     ORIGINAL,
+    SIZES,
     TABLE_PAD,
     TABLE_ROW,
     VOID,
@@ -286,7 +287,11 @@ def table_columns(look, text, at, head):
     while not it.atEnd():
         fragment = it.fragment()
         it += 1
-        f = fragment.charFormat().font().resolve(doc.defaultFont())
+        cf = fragment.charFormat()
+        f = cf.font().resolve(doc.defaultFont())
+        step = cf.intProperty(QTextFormat.Property.FontSizeAdjustment)  # «2em»: Qt lo agranda al maquetar
+        if step and 0 <= step + 2 < len(SIZES):
+            f.setPointSizeF(f.pointSizeF() * SIZES[step + 2])
         if head:
             f.setBold(True)
         runs.append((fragment.text(), QFontMetricsF(f)))

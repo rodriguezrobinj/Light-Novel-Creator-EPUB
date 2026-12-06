@@ -1,5 +1,6 @@
 """Búsqueda, reemplazo y consultas guardadas."""
 
+import collections
 import json
 
 import shiboken6
@@ -222,52 +223,83 @@ class SearchMixin:
             return
         entry = {"name": "", "find": term, "replace": new, "whole": self.whole_box.isChecked(),
                  "case": self.case_box.isChecked(), "regex": self.regex_box.isChecked()}
-        skip = self.choose_matches("Reemplazar todo", [entry])
-        if skip is None:
+        plan = self.choose_matches("Reemplazar todo", [entry])
+        if plan is False:
             return
-        here, total = self.current, 0
+        here, total, self.plan_kept = self.current, 0, 0
         for _, start, end, _ in self.sections:
-            if self.find_pattern().search(self.searchable(start, end)):
+            # «Contenido» no: refleja los títulos, que ya cambian en sus capítulos (y lo desmarcado volvía por él)
+            if start >= 0 and self.find_pattern().search(self.searchable(start, end)):
                 self.open_section(start, end)
-                total += self.sheet.replace_all(term, new, *self.find_options(), skip=skip.get((start, 0), ()))
+                total += self.sheet.replace_all(term, new, *self.find_options(), choose=self.planned(plan, start, 0))
         self.open_section(*here)
-        self.find_info.setText(f"{convert.counted(total, 'reemplazo')}")
+        self.find_info.setText(f"{convert.counted(total, 'reemplazo')}" + self.kept_note())
         self.mark_changed()
 
     def preview_matches(self, entries):
-        """Las apariciones que cambiarían entries (búsquedas en orden) en el libro: [(capítulo, inicio, n.º de la
-        búsqueda, n.º de la aparición, texto del párrafo, inicio, fin, reemplazo)], sin cambiar nada.
-        shortcut: cada búsqueda mira el texto de ahora, sin lo que cambiarían las anteriores; si encadenadas se pisan,
-        la lista puede no cuadrar (pasaría con hojas clonadas por capítulo)."""
-        here, rows = self.current, []
+        """Lo que cambiarían entries (búsquedas en orden) en el libro, sin cambiar nada: ([(capítulo, inicio, n.º de
+        búsqueda, hit de Sheet.matches)], {(inicio, n.º de búsqueda): hits}). Cada búsqueda mira una copia del
+        capítulo con las anteriores ya hechas, como quedará al aplicarlas."""
+        here, rows, plan = self.current, [], {}
         compiled = [self.compile_search(e["find"], e["whole"], e["case"], e["regex"]) for e in entries]
         for title, start, end, _ in self.sections:
             if start < 0 or not any(pat.search(self.searchable(start, end)) for pat in compiled):
                 continue
             self.open_section(start, end)
+            copy = self.sheet.document().clone()
             for i, e in enumerate(entries):
-                found = []
-                self.sheet.replace_all(e["find"], e["replace"], e["whole"], e["case"], e["regex"], found=found)
-                rows += [(title, start, i, n, *hit) for n, hit in enumerate(found)]
+                hits = self.sheet.matches(e["find"], e["replace"], e["whole"], e["case"], e["regex"], doc=copy)
+                plan[(start, i)] = (hits, set())
+                rows += [(title, start, i, hit) for hit in hits]
+                self.sheet.apply_matches(copy, hits)
         if here is not None and here != self.current:
             self.open_section(*here)
-        return rows
+        return rows, plan
+
+    def planned(self, plan, start, i):
+        """choose de Sheet.replace_all para la búsqueda i en el capítulo start según la vista previa: lo marcado. Un
+        párrafo que ya no está como en la vista previa (cambió porque se desmarcó algo de una búsqueda anterior) no
+        se toca: no se cambia nada que no se haya visto; plan None (sin vista previa): todo."""
+        if plan is None:
+            return None
+        shown, off = plan.get((start, i), ([], set()))
+        before = collections.defaultdict(list)
+        for hit in shown:
+            before[hit[0]].append(hit[1:])
+
+        def choose(hits):
+            now, keep = collections.defaultdict(list), []
+            for hit in hits:
+                now[hit[0]].append(hit)
+            for number, found in now.items():
+                if [h[1:] for h in found] != before.get(number):
+                    self.plan_kept += len(found)
+                    continue
+                keep += [h for h in found if (h[0], h[1]) not in off]
+            return keep
+        return choose
+
+    def kept_note(self):
+        """« · N sin cambiar» si la vista previa dejó párrafos que cambiaron por una búsqueda anterior desmarcada."""
+        n = getattr(self, "plan_kept", 0)
+        return f" · {n} sin cambiar: dependían de otra desmarcada" if n else ""
 
     def choose_matches(self, title, entries):
         """Vista previa antes de reemplazar en el libro: cada aparición con su capítulo y lo de alrededor, todas
-        marcadas. Devuelve {(capítulo, n.º de búsqueda): {n.º de las desmarcadas}} o None si se cancela."""
+        marcadas. Devuelve el plan para planned ({(capítulo, n.º de búsqueda): (hits, {(párrafo, n.º) desmarcados})}),
+        None sin vista previa (se cambia todo) o False si se cancela."""
         if not PREVIEW:
-            return {}
-        rows = self.preview_matches(entries)
+            return None
+        rows, plan = self.preview_matches(entries)
         if not rows:
-            return {}
+            return plan
         win = self.matches_window = Dialog(self.win)
         win.setWindowTitle(title)
         win.resize(theme.DIALOG["m"][0], 460)
         listing = QListWidget()
         listing.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         chapters = len({r[1] for r in rows})
-        for chapter, start, i, n, text, a, b, new in rows:
+        for chapter, start, i, (number, n, text, a, b, new) in rows:
             a, b = qtk.from_u16(text, a), qtk.from_u16(text, b)
             before = ("…" if a > 40 else "") + text[max(0, a - 40):a]
             after = text[b:b + 40] + ("…" if len(text) > b + 40 else "")
@@ -276,7 +308,7 @@ class SearchMixin:
             item.setToolTip(text)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked)
-            item.setData(Qt.ItemDataRole.UserRole, ((start, i), n))
+            item.setData(Qt.ItemDataRole.UserRole, (start, i, number, n))
             listing.addItem(item)
 
         def count():
@@ -306,13 +338,12 @@ class SearchMixin:
         column.addLayout(_row(_button("Marcar todas", lambda: mark_all(True)),
                               _button("Ninguna", lambda: mark_all(False)), 1, ok, _button("Cancelar", win.reject)))
         if not win.exec():
-            return None
-        skip = {}
+            return False
         for r in range(listing.count()):
             if listing.item(r).checkState() != Qt.CheckState.Checked:
-                key, n = listing.item(r).data(Qt.ItemDataRole.UserRole)
-                skip.setdefault(tuple(key), set()).add(n)
-        return skip
+                start, i, number, n = listing.item(r).data(Qt.ItemDataRole.UserRole)
+                plan[(start, i)][1].add((number, n))
+        return plan
 
     # Buscar: opciones, búsquedas guardadas y todos los resultados
     def find_options(self):
@@ -444,10 +475,10 @@ class SearchMixin:
                 messagebox.showwarning("Búsquedas guardadas", f"«{entry['name']}»: {err}", parent=self.win)
                 return []
             compiled.append((entry, self.compile_search(entry["find"], entry["whole"], entry["case"], entry["regex"])))
-        skip = self.choose_matches("Búsquedas guardadas", entries)
-        if skip is None:
+        plan = self.choose_matches("Búsquedas guardadas", entries)
+        if plan is False:
             return []
-        here, counts, batch = self.current, [0] * len(compiled), []
+        here, counts, batch, self.plan_kept = self.current, [0] * len(compiled), [], 0
         for _, start, end, _ in self.sections:
             if start < 0:  # «Contenido» refleja títulos que ya están en sus capítulos
                 continue
@@ -462,7 +493,8 @@ class SearchMixin:
             try:
                 for i, (entry, _) in enumerate(compiled):
                     counts[i] += self.sheet.replace_all(entry["find"], entry["replace"], entry["whole"],
-                                                        entry["case"], entry["regex"], skip=skip.get((start, i), ()))
+                                                        entry["case"], entry["regex"],
+                                                        choose=self.planned(plan, start, i))
             finally:
                 try:
                     edit.endEditBlock()
@@ -476,7 +508,7 @@ class SearchMixin:
         self.sync_undo()
         total = sum(counts)
         details = " · ".join(f"{e['name']}: {n}" for e, n in zip(entries, counts))
-        self.tell(f"Búsquedas aplicadas ({convert.counted(total, 'reemplazo')}): {details}")
+        self.tell(f"Búsquedas aplicadas ({convert.counted(total, 'reemplazo')}): {details}{self.kept_note()}")
         return counts
 
     def manage_saved_searches(self):

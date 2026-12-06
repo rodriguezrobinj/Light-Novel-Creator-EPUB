@@ -421,10 +421,11 @@ class NavigatorMixin:
         chapters = self.book_notes()
         for title, start, end, notes in chapters:
             top = QTreeWidgetItem([f"{title} ({len(notes)})"])
-            for note in notes:
+            for n, note in enumerate(notes):
                 child = QTreeWidgetItem([" ".join(note.split())])
                 child.setToolTip(0, note)
-                child.setData(0, Qt.ItemDataRole.UserRole, ("note", start, end, note))
+                # cuántas iguales van antes: con dos «[Nota: Igual.]», la segunda fila iba a la primera
+                child.setData(0, Qt.ItemDataRole.UserRole, ("note", start, end, note, notes[:n].count(note)))
                 top.addChild(child)
             tree.addTopLevelItem(top)
             top.setExpanded(True)
@@ -445,10 +446,14 @@ class NavigatorMixin:
         if target[0] == "issue":
             self.goto_issue(target[1])
             return
-        _, start, end, note = target
+        _, start, end, note, before = target
         if self.current != (start, end):
             self.open_section(start, end)
-        found = self.sheet.document().find(f"[Nota: {note}]")
+        found = QTextCursor(self.sheet.document())
+        for _ in range(before + 1):
+            found = self.sheet.document().find(f"[Nota: {note}]", found)
+            if found.isNull():
+                break
         if found.isNull():
             self.tell("Esta nota ya no está: vuelve a abrir la pestaña para ver las de ahora")
             return

@@ -246,7 +246,7 @@ class QualityMixin:
         """Lo que mira convert.quality_report del libro: si no cambia, el informe tampoco."""
         b = self.book
         return (b.title, b.cover, tuple(b.candidates), tuple(tuple(s) for s in b.skipped),
-                tuple((x.kind, x.page, x.html, x.image, x.keep, x.layout, x.align) for x in b.blocks),
+                tuple((x.kind, x.page, x.html, x.image, x.keep, x.layout, x.align, x.opening) for x in b.blocks),
                 self.echoes_var.get(), tuple(self.glossary), self.lang_var.get().strip(),
                 # los títulos de la lista: a ellos llegan los enlaces «lnc:cap:» (renombrar uno los rompe)
                 tuple(self.tree.set(str(k), "title") for k in self.section_heads()))

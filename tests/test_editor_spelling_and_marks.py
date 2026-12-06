@@ -546,10 +546,12 @@ def test_synonyms():
     assert ed.synonyms("xyzwq") == []
     # Verbos conjugados: el tesauro solo trae infinitivos; salen los del infinitivo y el menú lo dice
     lemmas = {w: ed.verb_lemma(w) for w in ("corría", "susurraron", "mirando", "mirándola", "pidió", "busqué",
-                                             "mirará", "durmieron", "leyendo", "empecé", "casas", "fue")}
+                                             "mirará", "durmieron", "leyendo", "empecé", "casas", "fue",
+                                             "vivamos")}
     assert lemmas == {"corría": "correr", "susurraron": "susurrar", "mirando": "mirar", "mirándola": "mirar",
                       "pidió": "pedir", "busqué": "buscar", "mirará": "mirar", "durmieron": "dormir",
-                      "leyendo": "leer", "empecé": "empezar", "casas": "casar", "fue": ""}, lemmas
+                      "leyendo": "leer", "empecé": "empezar", "casas": "casar", "fue": "",
+                      "vivamos": ""}, lemmas  # Codex: «vivar» o «vivir», no se sabe cuál: ninguno
     assert ed.synonyms("corría") and ed.synonyms_title("corría") == "Sinónimos de «correr»"
     assert ed.synonyms_title("casas") == "Sinónimos" and "hogares" in ed.synonyms("casas")  # el sustantivo primero
     assert ed.match_case("CASA", "hogar") == "HOGAR" and ed.match_case("Casa", "hogar") == "Hogar"

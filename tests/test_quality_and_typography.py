@@ -1404,12 +1404,14 @@ def test_quality_report_broken_internal_links():
              'Nota <a href="#n1">1</a> y <a href="#nada">otra</a>.',       # n1 existe; nada, no
              '<span id="n1">Aquí</span> y <a href="https://x.org/#a">web</a> y <a href="#titulo">arriba</a>.']
     blocks = [convert.Block("heading", 1, "Capítulo 1")] + [convert.Block("p", 1, t) for t in texts] + \
-        [convert.Block("heading", 2, "Capítulo 2"), convert.Block("p", 2, "Fin.")]
+        [convert.Block("heading", 2, "Capítulo 2"), convert.Block("heading", 2, "Un subtítulo"),
+         # Codex: cada capítulo es su archivo; «#n1» del capítulo 1 no llega desde el 2, ni un subtítulo que no hay
+         convert.Block("p", 2, 'Ver <a href="#n1">1</a>, <a href="#t7">esto</a> y <a href="#t999">otro</a>.')]
     book = convert.Book("Libro", "", b"", blocks, [0, 6])
     found = [(i.block, i.level, i.text) for i in convert.quality_report(book) if i.kind == "broken-link"]
     assert found == [(2, "Revisar", "lnc:cap:Capítulo 9"), (3, "Revisar", "lnc:cap:El viaje"),
-                     (4, "Revisar", "#nada")], found
+                     (4, "Revisar", "#nada"), (8, "Revisar", "#n1"), (8, "Revisar", "#t999")], found
     titled = [i.text for i in convert.quality_report(book, titles=["Capítulo 1", "El viaje"])
               if i.kind == "broken-link"]
     # con los títulos de la lista de la ventana: «El viaje» vale y «Capítulo 2» (renombrado) ya no
-    assert titled == ["lnc:cap:Capítulo 2", "lnc:cap:Capítulo 9", "#nada"], titled
+    assert titled == ["lnc:cap:Capítulo 2", "lnc:cap:Capítulo 9", "#nada", "#n1", "#t999"], titled

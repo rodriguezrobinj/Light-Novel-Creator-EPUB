@@ -508,18 +508,16 @@ class RibbonMixin:
         zoom_out = tool("−", "Reducir el zoom de la hoja", lambda: self.text_zoom.setValue(self.text_zoom.value() - 10))
         self.zoom_reset_btn = tool("100 %", "Zoom de la hoja al 100 %", lambda: self.text_zoom.setValue(100))
         zoom_in = tool("+", "Aumentar el zoom de la hoja", lambda: self.text_zoom.setValue(self.text_zoom.value() + 10))
-        self.narrow_btn = tool("Ancho cómodo", "Columna de unas 75 letras por línea, centrada: se lee sin cansar la "
-                               "vista en pantallas anchas y en concentración (F11)", self.toggle_narrow, True)
+        # pequeños y cortos al estrechar: con nombres largos, «Vista» pasaba a ser la pestaña más ancha
+        self.narrow_btn = tool("Ancho cómodo", "Ancho cómodo: columna de unas 75 letras por línea, centrada; se lee "
+                               "sin cansar la vista en pantallas anchas y en concentración (F11)", self.toggle_narrow,
+                               True, short="Ancho")
         self.narrow_btn.setChecked(bool(self.app.settings.get("editor_narrow")))
-        self.font_box = QComboBox()
-        self.font_box.addItem("Sin serifa", "sans")
-        self.font_box.addItem("Con serifa", "serif")
-        self.font_box.setToolTip("Letra de la hoja para leer y corregir: sin serifa (Segoe UI) o con serifa "
-                                 "(Literata, la del EPUB). Solo cambia cómo se ve; el libro no cambia")
-        self.font_box.setCurrentIndex(max(0, self.font_box.findData(self.app.settings.get("editor_font", "sans"))))
-        self.font_box.activated.connect(lambda n: (self.set_sheet_font(self.font_box.itemData(n)), sheet.setFocus()))
-        group("Lectura", [zoom_out, self.zoom_reset_btn, zoom_in], [self.narrow_btn, _label("Letra", "muted"),
-                                                                    self.font_box])
+        self.serif_btn = tool("Serifa", "Letra con serifa: la hoja en Literata, la del EPUB, en lugar de Segoe UI. "
+                              "Solo cambia cómo se ve; el libro no cambia",
+                              lambda: self.set_sheet_font("serif" if self.serif_btn.isChecked() else "sans"), True)
+        self.serif_btn.setChecked(self.app.settings.get("editor_font") == "serif")
+        group("Lectura", [zoom_out, self.zoom_reset_btn, zoom_in], [self.narrow_btn, self.serif_btn])
         for row in self.ribbon_rows:
             row.addStretch(1)
 

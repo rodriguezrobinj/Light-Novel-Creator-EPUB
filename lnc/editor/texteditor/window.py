@@ -695,8 +695,9 @@ class TextEditor(
         """En pantalla completa, arrastrar el borde de la hoja la ensancha (o la vuelve a estrechar), igual a los
         dos lados (va centrada): desde el ancho de la página hasta poco antes de las flechas de los lados."""
         kind = event.type()
-        if not self.focused or kind not in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress,
-                                            QEvent.Type.MouseButtonRelease):
+        # con «Ancho cómodo», el ancho es el elegido: arrastrar el borde lo deshacía con la opción marcada
+        if not self.focused or self.app.settings.get("editor_narrow") or kind not in (
+                QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
             return False
         x = event.position().x()
         sheet = self.sheet.geometry()
