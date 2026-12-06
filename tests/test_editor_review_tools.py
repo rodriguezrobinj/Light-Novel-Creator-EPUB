@@ -430,8 +430,8 @@ def test_editor_side_panel_and_focus_buttons():
     assert unfolded == (True, True), unfolded
     assert focused, "Concentración no entró en el modo concentración"
     assert short[0] == "✓" and short[1] <= texteditor.CHAPTER_WIDTHS[2], ascii(short)  # corto: nivel 2 o más
-    # la pantalla de pruebas mide 800 px: con la cinta en su nivel más estrecho, también fuera es solo la marca
-    assert back.startswith("✓ Revisado") or (editor.ribbon_level >= 3 and back == "✓"), ascii(back)
+    # 800 px de pantalla de pruebas: la cinta medida antes de mostrarse quedaba en el último nivel (solo «✓»)
+    assert back.startswith("✓ Revisado") and editor.ribbon_level < 3, (ascii(back), editor.ribbon_level)
 
 
 def test_editor_light_novel_symbols():

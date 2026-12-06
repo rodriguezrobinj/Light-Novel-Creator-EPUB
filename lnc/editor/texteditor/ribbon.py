@@ -646,8 +646,11 @@ class RibbonMixin:
                 self.show_counts()
                 # Los botones piden su tamaño nuevo más tarde (LayoutRequest): sin esto se medía el de antes
                 QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest.value)
-                # la cinta oculta no está dentro de ribbon_bar: se mide aparte
-                if max(self.ribbon_bar.sizeHint().width(), self.ribbon_pages.sizeHint().width() + 20) <= room:
+                # Fila de pestañas y cinta por separado (+20 de márgenes): con la ventana aún oculta, Qt no rehacía
+                # la medida de ribbon_bar, todos los niveles medían como el primero y, si este no cabía, quedaba el
+                # último (solo iconos). La cinta oculta tampoco está dentro de ribbon_bar
+                self.tabs_row.invalidate()
+                if max(self.tabs_row.sizeHint().width(), self.ribbon_pages.sizeHint().width()) + 20 <= room:
                     break
             self.fitted = room
         finally:
