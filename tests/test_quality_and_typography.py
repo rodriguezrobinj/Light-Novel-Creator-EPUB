@@ -1406,12 +1406,16 @@ def test_quality_report_broken_internal_links():
     blocks = [convert.Block("heading", 1, "Capítulo 1")] + [convert.Block("p", 1, t) for t in texts] + \
         [convert.Block("heading", 2, "Capítulo 2"), convert.Block("heading", 2, "Un subtítulo"),
          # Codex: cada capítulo es su archivo; «#n1» del capítulo 1 no llega desde el 2, ni un subtítulo que no hay
-         convert.Block("p", 2, 'Ver <a href="#n1">1</a>, <a href="#t7">esto</a> y <a href="#t999">otro</a>.')]
+         convert.Block("p", 2, 'Ver <a href="#n1">1</a>, <a href="#t7">esto</a> y <a href="#t999">otro</a>.'),
+         # comillas simples y xml:id valen en XHTML; data-id no es un ancla
+         convert.Block("p", 2, """<span xml:id="x1">a</span> <span id='s1'>b</span> <a href='#s1'>s</a> """
+                               """<a href="#x1">x</a> <span data-id="d1">c</span> <a href='#d1'>d</a>""")]
     book = convert.Book("Libro", "", b"", blocks, [0, 6])
     found = [(i.block, i.level, i.text) for i in convert.quality_report(book) if i.kind == "broken-link"]
     assert found == [(2, "Revisar", "lnc:cap:Capítulo 9"), (3, "Revisar", "lnc:cap:El viaje"),
-                     (4, "Revisar", "#nada"), (8, "Revisar", "#n1"), (8, "Revisar", "#t999")], found
+                     (4, "Revisar", "#nada"), (8, "Revisar", "#n1"), (8, "Revisar", "#t999"),
+                     (9, "Revisar", "#d1")], found
     titled = [i.text for i in convert.quality_report(book, titles=["Capítulo 1", "El viaje"])
               if i.kind == "broken-link"]
     # con los títulos de la lista de la ventana: «El viaje» vale y «Capítulo 2» (renombrado) ya no
-    assert titled == ["lnc:cap:Capítulo 2", "lnc:cap:Capítulo 9", "#nada", "#n1", "#t999"], titled
+    assert titled == ["lnc:cap:Capítulo 2", "lnc:cap:Capítulo 9", "#nada", "#n1", "#t999", "#d1"], titled

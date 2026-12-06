@@ -1,6 +1,7 @@
 """Búsqueda, reemplazo y consultas guardadas."""
 
 import collections
+import contextlib
 import json
 
 import shiboken6
@@ -25,6 +26,16 @@ from lnc.qt.qtk import Dialog, messagebox
 from lnc.qt.qtk import button as _button, label as _label, row as _row
 
 PREVIEW = True  # vista previa con casillas antes de reemplazar en el libro (las pruebas la quitan)
+
+
+@contextlib.contextmanager
+def _waiting():
+    """Cursor de espera mientras se recorren los capítulos: la ventana no responde ese rato."""
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
 
 
 class SearchMixin:
@@ -227,14 +238,15 @@ class SearchMixin:
         if plan is False:
             return
         here, total, self.plan_kept = self.current, 0, 0
-        for _, start, end, _ in self.sections:
-            # «Contenido» no: refleja los títulos, que ya cambian en sus capítulos (y lo desmarcado volvía por él)
-            if start >= 0 and self.find_pattern().search(self.searchable(start, end)):
-                self.open_section(start, end)
-                total += self.sheet.replace_all(term, new, *self.find_options(), choose=self.planned(plan, start, 0))
-        self.open_section(*here)
-        self.find_info.setText(f"{convert.counted(total, 'reemplazo')}" + self.kept_note())
-        self.mark_changed()
+        with _waiting():  # cargar o cambiar cada capítulo tarda un par de segundos en un libro
+            for _, start, end, _ in self.sections:
+                # «Contenido» no: refleja los títulos, que ya cambian en sus capítulos (y lo desmarcado volvía por él)
+                if start >= 0 and self.find_pattern().search(self.searchable(start, end)):
+                    self.open_section(start, end, quiet=True)
+                    total += self.sheet.replace_all(term, new, *self.find_options(), choose=self.planned(plan, start, 0))
+            self.open_section(*here)
+            self.find_info.setText(f"{convert.counted(total, 'reemplazo')}" + self.kept_note())
+            self.mark_changed()
 
     def preview_matches(self, entries):
         """Lo que cambiarían entries (búsquedas en orden) en el libro, sin cambiar nada: ([(capítulo, inicio, n.º de
@@ -245,8 +257,9 @@ class SearchMixin:
         for title, start, end, _ in self.sections:
             if start < 0 or not any(pat.search(self.searchable(start, end)) for pat in compiled):
                 continue
-            self.open_section(start, end)
-            copy = self.sheet.document().clone()
+            if (start, end) not in self.pages:  # cargado de paso: el reemplazo lo usa sin volver a cargarlo
+                self.open_section(start, end, quiet=True)
+            copy = self.pages[(start, end)]["doc"].clone()
             for i, e in enumerate(entries):
                 hits = self.sheet.matches(e["find"], e["replace"], e["whole"], e["case"], e["regex"], doc=copy)
                 plan[(start, i)] = (hits, set())
@@ -290,7 +303,8 @@ class SearchMixin:
         None sin vista previa (se cambia todo) o False si se cancela."""
         if not PREVIEW:
             return None
-        rows, plan = self.preview_matches(entries)
+        with _waiting():  # cargar o cambiar cada capítulo tarda un par de segundos en un libro
+            rows, plan = self.preview_matches(entries)
         if not rows:
             return plan
         win = self.matches_window = Dialog(self.win)
@@ -480,32 +494,33 @@ class SearchMixin:
         if plan is False:
             return []
         here, counts, batch, self.plan_kept = self.current, [0] * len(compiled), [], 0
-        for _, start, end, _ in self.sections:
-            if start < 0:  # «Contenido» refleja títulos que ya están en sus capítulos
-                continue
-            text = self.searchable(start, end)
-            if not any(pat.search(text) for _, pat in compiled):
-                continue
-            self.open_section(start, end)
-            # Todas las búsquedas del capítulo dentro de un solo bloque de edición: Ctrl+Z las deshace de una vez
-            edit = QTextCursor(self.sheet.document())
-            self._batch_undo = batch
-            edit.beginEditBlock()
-            try:
-                for i, (entry, _) in enumerate(compiled):
-                    counts[i] += self.sheet.replace_all(entry["find"], entry["replace"], entry["whole"],
-                                                        entry["case"], entry["regex"],
-                                                        choose=self.planned(plan, start, i))
-            finally:
+        with _waiting():  # cargar o cambiar cada capítulo tarda un par de segundos en un libro
+            for _, start, end, _ in self.sections:
+                if start < 0:  # «Contenido» refleja títulos que ya están en sus capítulos
+                    continue
+                text = self.searchable(start, end)
+                if not any(pat.search(text) for _, pat in compiled):
+                    continue
+                self.open_section(start, end, quiet=True)
+                # Todas las búsquedas del capítulo dentro de un solo bloque de edición: Ctrl+Z las deshace de una vez
+                edit = QTextCursor(self.sheet.document())
+                self._batch_undo = batch
+                edit.beginEditBlock()
                 try:
-                    edit.endEditBlock()
+                    for i, (entry, _) in enumerate(compiled):
+                        counts[i] += self.sheet.replace_all(entry["find"], entry["replace"], entry["whole"],
+                                                            entry["case"], entry["regex"],
+                                                            choose=self.planned(plan, start, i))
                 finally:
-                    self._batch_undo = None
-        if batch:
-            self.book_undo.append(batch if len(batch) > 1 else batch[0])
-            self.book_redo.clear()
-        self.open_section(*here)
-        self.mark_changed()
+                    try:
+                        edit.endEditBlock()
+                    finally:
+                        self._batch_undo = None
+            if batch:
+                self.book_undo.append(batch if len(batch) > 1 else batch[0])
+                self.book_redo.clear()
+            self.open_section(*here)
+            self.mark_changed()
         self.sync_undo()
         total = sum(counts)
         details = " · ".join(f"{e['name']}: {n}" for e, n in zip(entries, counts))

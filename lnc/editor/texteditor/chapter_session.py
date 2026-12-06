@@ -85,8 +85,10 @@ class ChapterSessionMixin:
             found.append((title, k, end, kind != ON))
         return found
 
-    def open_section(self, start, end, focus=None):
-        """Muestra el capítulo start..end en la hoja (el ya editado si se visitó) y lo dice en la cinta."""
+    def open_section(self, start, end, focus=None, quiet=False):
+        """Muestra el capítulo start..end en la hoja (el ya editado si se visitó) y lo dice en la cinta. quiet: solo
+        lo carga, de paso (Reemplazar todo recorre el libro): sin maquetarlo ni dibujar el original, las marcas o la
+        cinta; el capítulo al que se vuelve lo hace todo."""
         if self.code.isVisible() and self.current and (start, end) != self.current:
             # el código es del capítulo de ahora: lo escrito pasa a él y se vuelve a la hoja (si no, la tecla
             # siguiente lo volcaba sobre el otro); con un error se avisa y se sigue aquí para arreglarlo
@@ -108,6 +110,7 @@ class ChapterSessionMixin:
             # setDocument pone el cursor al principio: al volver (también tras «Reemplazar todo») se sigue donde se dejó
             self.pages[self.current]["at"] = self.sheet.textCursor().position()
         page = self.pages.get((start, end))
+        self.sheet.quiet = quiet
         if page is None:
             lines, levels = self.section_lines(start, end)
             doc, look = self.sheet.set_content(lines, self.pictures(start, end), self.colors["muted"], levels)
@@ -132,6 +135,8 @@ class ChapterSessionMixin:
             cursor = self.sheet.textCursor()
             cursor.setPosition(min(page.pop("at"), self.sheet.document().characterCount() - 1))
             self.sheet.setTextCursor(cursor)
+        if quiet:  # el cursor sí: al salir se guarda donde está, y sin esto el capítulo de vuelta lo perdía
+            return
         row = next((n for n, s in enumerate(self.sections) if s[1:3] == (start, end)), None)
         title = self.sections[row][0] if row is not None else self.app.tree.set(self.item, "title")
         self.win.setWindowTitle(f"Texto · {title}")

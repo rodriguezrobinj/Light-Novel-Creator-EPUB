@@ -349,6 +349,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
     def set_content(self, lines, pictures, color="#888888", levels=None):
         """Hoja nueva con lines; la de antes sigue viva (con su deshacer) para volver con use(). levels: {k:
         tipo de fila} de los títulos. Devuelve (documento, aspecto)."""
+        quiet, self.quiet = self.quiet, False  # vale para esta carga: tras un error no se queda puesto
         self.pictures.update(pictures)
         self.color = color
         document = QTextDocument(self)
@@ -377,7 +378,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         look.set_unknown(self.unknown)
         # Maqueta la hoja entera ya: Qt lo hace a trozos y pintaba con ella a medias. Sin mostrar todavía (el editor
         # que se abre), no: al mostrarse toma su ancho y resizeEvent la maqueta entera otra vez (dos veces, 0,1 s)
-        if self.isVisible():
+        if self.isVisible() and not quiet:
             settle(document)
         # Recién cargados, ningún párrafo ha cambiado: changed_blocks volcaba los 440 de un capítulo al abrirlo para
         # saberlo (0,1 s). Lo que se toque cambia de revisión (o lo olvida forget) y se compara entonces
@@ -444,11 +445,13 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
 
     def use(self, document, look):
         """Muestra otra hoja ya cargada, con el tamaño de letra de ahora."""
+        quiet, self.quiet = self.quiet, False
         self.setDocument(document)
         document.setDefaultFont(self.font())
         self.look = look
         self.apply_marks(document)
-        settle(document)  # maquetada entera, como al cargarla
+        if not quiet:  # de paso por Reemplazar todo, no: se maqueta al volver a verla
+            settle(document)  # maquetada entera, como al cargarla
 
     def show_marks(self, on):
         """Marcas de formato, como ¶ de Word: · cada espacio, ° el espacio duro, ↵ el salto de línea, ¶ el final del
@@ -694,6 +697,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
                     painter.drawLine(QPointF(x, top), QPointF(x, bottom))
             block = block.next()
 
+    quiet = False  # la próxima carga (set_content o use) es de paso, por Reemplazar todo: sin maquetarla
     family = "Segoe UI"  # letra de la hoja (Vista → «Letra»): solo cómo se ve, el EPUB no cambia
 
     def set_zoom(self, percent):

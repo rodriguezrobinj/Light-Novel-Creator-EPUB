@@ -242,6 +242,22 @@ class QualityMixin:
             return
         self.status.setText(f"Informe guardado: {Path(path).name}")
 
+    def broken_links(self):
+        """Los avisos «Enlace interno roto» sin ignorar, para la pestaña «Notas» del editor: los del informe si ya
+        está hecho y, si no, solo esa comprobación (el informe entero de un ómnibus tardaba segundos)."""
+        if not self.book or "broken-link" in (self.settings.get("quality_off") or ()):
+            return []
+        key = self.report_key()
+        if key in self.reports:
+            found = [i for i in self.reports[key] if i.kind == "broken-link"]
+        else:
+            found = convert.broken_links(self.book, key[-1])
+            for issue in found:  # como en el informe: con él, goto_issue elige el enlace y no el párrafo entero
+                issue.span = convert._issue_span(issue, self.book.blocks)
+        level = (self.settings.get("quality_levels") or {}).get("broken-link")
+        return [dataclasses.replace(i, level=level) if level in convert.LEVELS else i
+                for i in found if _issue_key(i) not in self.ignored]
+
     def report_key(self):
         """Lo que mira convert.quality_report del libro: si no cambia, el informe tampoco."""
         b = self.book

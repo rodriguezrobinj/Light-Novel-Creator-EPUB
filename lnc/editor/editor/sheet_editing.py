@@ -1,6 +1,5 @@
 """Edición y búsqueda en el texto de la hoja."""
 
-import collections
 import difflib
 import re
 
@@ -9,6 +8,7 @@ from PySide6.QtGui import QTextBlockFormat, QTextCursor, QTextDocument
 from PySide6.QtWidgets import QApplication
 
 from lnc.motor import convert
+from lnc.qt.qtk import u16
 
 from .document import (
     _is_text,
@@ -337,19 +337,20 @@ class EditingMixin:
 
     def matches(self, term, new, whole=False, case=False, regex=False, doc=None):
         """Las apariciones de term en la hoja (o en doc, una copia), sin cambiar nada: [(n.º de párrafo, n.º de la
-        aparición en él, texto del párrafo, inicio, fin, reemplazo)], en posiciones de Qt dentro del párrafo."""
+        aparición en él, texto del párrafo, inicio, fin, reemplazo)], en posiciones de Qt dentro del párrafo. Con re
+        de Python párrafo a párrafo, como «Ver todos» y la hoja web: document().find una a una tardaba 0,4 s en 600."""
         doc = doc or self.document()
-        hits, cursor, seen = [], QTextCursor(doc), collections.Counter()
-        while True:
-            cursor = self._find(term, cursor, False, whole, case, regex)
-            if cursor.isNull():
-                break
-            text = self._replacement(term, new, cursor, case, regex)
-            if text is not None:
-                block = doc.findBlock(cursor.selectionStart())
-                hits.append((block.blockNumber(), seen[block.blockNumber()], block.text(),
-                             cursor.selectionStart() - block.position(), cursor.selectionEnd() - block.position(), text))
-                seen[block.blockNumber()] += 1
+        raw = term if regex else re.escape(term)
+        pattern = re.compile(rf"(?<!\w)(?:{raw})(?!\w)" if whole else raw, 0 if case else re.I)
+        hits, block = [], doc.firstBlock()
+        while block.isValid():
+            text, n = block.text(), 0
+            for m in pattern.finditer(text):
+                if m.end() > m.start():  # una vacía («a*») no se reemplaza: no avanzaría
+                    hits.append((block.blockNumber(), n, text, u16(text, m.start()), u16(text, m.end()),
+                                 m.expand(new) if regex else new))
+                    n += 1
+            block = block.next()
         return hits
 
     @staticmethod

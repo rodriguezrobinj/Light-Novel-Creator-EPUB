@@ -1336,6 +1336,8 @@ def test_nav_notes_tab_lists_book_notes_and_broken_links():
         again = [tree.topLevelItem(i).child(0).text(0) for i in range(tree.topLevelItemCount())]
         tree.itemClicked.emit(tree.topLevelItem(0).child(0), 0)
         link = editor.current == window.section_bounds(0) and editor.issue_frame.isVisible()
+        window.reports.clear()  # sin el informe hecho: solo la comprobación de enlaces, con su trozo elegible
+        direct = [(i.text, i.span is not None) for i in window.broken_links()]
     finally:
         editor.win.done(0)
         window.close()
@@ -1345,6 +1347,7 @@ def test_nav_notes_tab_lists_book_notes_and_broken_links():
     assert picked == (True, "[Nota: Un juego de palabras.]"), picked
     assert again[-1] == "Cambiada.", again
     assert link, "clic en el enlace roto"
+    assert direct == [("lnc:cap:Capítulo 9", True)], direct
 
 
 def test_replace_preview_regex_and_chained_saved_searches_keep_unchecked():

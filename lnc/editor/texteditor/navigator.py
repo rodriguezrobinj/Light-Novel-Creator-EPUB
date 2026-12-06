@@ -407,7 +407,7 @@ class NavigatorMixin:
         seguidas; un clic va a cada una."""
         tree = self.notes_tree
         tree.clear()
-        broken = [i for i in self.app.quality_report() if i.kind == "broken-link"]
+        broken = self.app.broken_links()
         if broken:
             top = QTreeWidgetItem([f"Enlaces rotos ({len(broken)})"])
             top.setForeground(0, QColor(theme.level_colors(self.app.dark)["Revisar"]))

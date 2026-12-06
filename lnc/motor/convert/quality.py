@@ -361,7 +361,7 @@ def quality_report(book, echoes=False, glossary=(), lang="es", titles=None):
             last = n
     if spanish:
         report += _name_variants(blocks)
-    report += _broken_links(book, titles)
+    report += broken_links(book, titles)
     for issue in report:
         if issue.block is not None:
             issue.span = _issue_span(issue, blocks)
@@ -418,8 +418,14 @@ def _name_variants(blocks):
     return found
 
 
-_HREF = re.compile(r'<a\b[^>]*\bhref="([^"]*)"', re.I)
-_ID = re.compile(r'\bid="([^"]+)"')
+# Con comillas dobles o simples, e id o xml:id (válidos en XHTML): con solo «id="…"» salían enlaces rotos falsos
+_HREF = re.compile(r"""<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
+_ID = re.compile(r"""(?<![\w:-])(?:xml:)?id\s*=\s*(?:"([^"]+)"|'([^']+)')""")
+
+
+def _values(pattern, text):
+    """Los valores de los atributos de pattern (_HREF o _ID) en text, con las comillas que lleven."""
+    return [double or single for double, single in pattern.findall(text)]
 _APP_ANCHOR = re.compile(r"titulo|lnc-.*")  # anclas que write_epub pone siempre (título del capítulo, notas)
 
 
@@ -429,20 +435,20 @@ def _origin_ids(origin):
     import zipfile
     try:
         with zipfile.ZipFile(origin) as z:
-            return {name: set(_ID.findall(z.read(name).decode("utf-8", "replace"))) for name in z.namelist()
+            return {name: set(_values(_ID, z.read(name).decode("utf-8", "replace"))) for name in z.namelist()
                     if name.lower().endswith((".xhtml", ".html", ".htm"))}
     except (OSError, zipfile.BadZipFile):
         return {}
 
 
-def _broken_links(book, titles=None):
+def broken_links(book, titles=None):
     """Enlaces internos que no llegan: «lnc:cap:Título» de un capítulo que ya no se llama así (renombrado o unido)
     y «#id» que no está en su archivo del EPUB. En el EPUB salían a «#» o a ninguna parte."""
     import bisect
     import posixpath
     from urllib.parse import unquote
     blocks = book.blocks
-    hrefs = [(k, h) for k, b in enumerate(blocks) if "href" in b.html for h in _HREF.findall(b.html)]
+    hrefs = [(k, h) for k, b in enumerate(blocks) if "href" in b.html for h in _values(_HREF, b.html)]
     if not hrefs:
         return []
     names = set(titles) if titles is not None else {_plain(blocks[k]).strip() for k in book.candidates
@@ -453,7 +459,7 @@ def _broken_links(book, titles=None):
                else (lambda k: bisect.bisect_right(heads, k)))
     ids = collections.defaultdict(set)
     for k, b in enumerate(blocks):
-        ids[file_of(k)].update(_ID.findall(b.html + b.opening))
+        ids[file_of(k)].update(_values(_ID, b.html + b.opening))
     files = _origin_ids(book.origin) if book.origin and any("#" in h for _, h in hrefs) else {}
     for name, found_ids in files.items():
         ids[name] |= found_ids
