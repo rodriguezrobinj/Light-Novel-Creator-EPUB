@@ -337,7 +337,7 @@ class ReviewsMixin:
         self.issue_kinds = None
         done = DONE_MESSAGES.get(kinds, "No quedan avisos sin arreglar")
         if kinds == ECHO_KINDS and not self.app.echoes_var.get():  # sin la opción, el informe no busca ecos
-            done += " · Los ecos se buscan con Opciones → Informe de calidad → «Buscar ecos»"
+            done += "; los ecos se activan en Opciones"  # corto: entero, «… → «Buscar ecos»» salía cortado
         self.tell(done)
 
     def goto_issue(self, issue):

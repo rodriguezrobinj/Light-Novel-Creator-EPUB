@@ -298,6 +298,7 @@ class SearchMixin:
         win.resize(theme.DIALOG["m"][0], 460)
         listing = QListWidget()
         listing.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        listing.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # con barra, Qt no recorta con «…»
         chapters = len({r[1] for r in rows})
         for chapter, start, i, (number, n, text, a, b, new) in rows:
             a, b = qtk.from_u16(text, a), qtk.from_u16(text, b)

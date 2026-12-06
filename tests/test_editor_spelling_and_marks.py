@@ -1034,7 +1034,7 @@ def test_text_editor_themed_passes_names_and_echoes():
     window.close()
     assert names == ["Subarú miró.", "Emilia-san llegó."], names
     assert echoes == ["La casa y la casa."], echoes
-    assert told and told[-1].startswith("No quedan ecos ni repeticiones") and "Buscar ecos" in told[-1], told
+    assert told and told[-1].startswith("No quedan ecos ni repeticiones") and "Opciones" in told[-1], told
     assert any(t.startswith("Glosario y nombres") for t in actions) and any(t.startswith("Ecos") for t in actions)
 
 
