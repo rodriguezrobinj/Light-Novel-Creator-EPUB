@@ -691,6 +691,15 @@ def test_window_data_panel_date_picker_opens_and_fills_date():
         pop, cal = window.date_popup
         opened_on = (pop.isVisible(), isinstance(cal, QCalendarWidget),
                      cal.selectedDate(), cal.yearShown(), cal.monthShown())
+        # Barra de meses con el fondo de la tarjeta (no el azul de selección) y días de otros meses atenuados
+        from PySide6.QtGui import QPalette
+        from PySide6.QtWidgets import QAbstractItemView, QWidget
+        from lnc.qt import theme
+        bar = cal.findChild(QWidget, "qt_calendar_navigationbar")
+        days = cal.findChild(QAbstractItemView)
+        look = (bar.palette().color(bar.backgroundRole()).name(),
+                days.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text).name())
+        wanted = (theme.colors(window.dark)["card"], theme.colors(window.dark)["hint"])
         # Al elegir un día se escribe AAAA-MM-DD y se cierra el popup
         cal.clicked.emit(QDate(2025, 11, 7))
         root.update()
@@ -706,5 +715,6 @@ def test_window_data_panel_date_picker_opens_and_fills_date():
         window.close()
     assert pick_btn is not None and tip == "Elegir la fecha en un calendario", (pick_btn, tip)
     assert opened_on == (True, True, QDate(2024, 5, 3), 2024, 5), opened_on
+    assert look == wanted, (look, wanted)
     assert after_pick == ("2025-11-07", False), after_pick
     assert year_only == ("2024", True), year_only

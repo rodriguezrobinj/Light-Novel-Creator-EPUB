@@ -151,6 +151,13 @@ QComboBox QAbstractItemView {{ background: {base}; border: 1px solid {edge}; bor
     selection-background-color: {sel}; selection-color: {ink}; }}
 QComboBox QAbstractItemView::item {{ min-height: 24px; padding: 0 6px; }}
 QFrame#card {{ background: {card}; border: 1px solid {line}; border-radius: 8px; }}
+QCalendarWidget #qt_calendar_navigationbar {{ background: {card}; }}
+QCalendarWidget QToolButton {{ border: 1px solid transparent; background: transparent; padding: 4px 8px; }}
+QCalendarWidget QToolButton:hover, QCalendarWidget QToolButton:open {{ background: {hover}; border-color: {line};
+    border-radius: 6px; }}
+QCalendarWidget QAbstractItemView:disabled {{ color: {hint}; }}
+QCalendarWidget #qt_calendar_prevmonth {{ qproperty-icon: url("{chevron_left}"); }}
+QCalendarWidget #qt_calendar_nextmonth {{ qproperty-icon: url("{chevron_right}"); }}
 QFrame#bar {{ background: {card}; border: 0; }}
 QFrame#topBar {{ background: {card}; border: 0; border-bottom: 1px solid {line}; }}
 QFrame#bottomBar {{ background: {card}; border: 0; border-top: 1px solid {line}; }}
@@ -476,10 +483,11 @@ class _Shown(QObject):
 _shown = None
 
 
-def chevron(color, up=False):
-    """PNG de la flecha ▾ de las listas (▴ con up, la de subir de las casillas de números), del color dado: el QSS
-    solo la pone con un archivo de imagen."""
-    path = Path(tempfile.gettempdir()) / "LightNovelCreator" / f"chevron-{'up-' if up else ''}{color.lstrip('#')}.png"
+def chevron(color, up=False, turn=0):
+    """PNG de la flecha ▾ de las listas (▴ con up, la de subir de las casillas de números; ◂/▸ girada 90/-90 grados,
+    la de los meses del calendario), del color dado: el QSS solo la pone con un archivo de imagen."""
+    name = f"chevron-{'up-' if up else ''}{f'{turn}-' if turn else ''}{color.lstrip('#')}.png"
+    path = Path(tempfile.gettempdir()) / "LightNovelCreator" / name
     if not path.exists():
         image = QImage(24, 24, QImage.Format.Format_ARGB32)  # al doble: nítida con zoom de Windows
         image.fill(Qt.GlobalColor.transparent)
@@ -490,6 +498,8 @@ def chevron(color, up=False):
         path_ = QPainterPath(QPointF(5, 9))
         path_.lineTo(12, 16)
         path_.lineTo(19, 9)
+        if turn:  # gira alrededor del centro de la imagen
+            path_ = QTransform().translate(12, 12).rotate(turn).translate(-12, -12).map(path_)
         painter.drawPath(path_ if not up else QTransform(1, 0, 0, -1, 0, 25).map(path_))  # la misma, del revés
         painter.end()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -525,7 +535,9 @@ def apply(app, choice, accent=None, size=None):
     app.setFont(QFont("Segoe UI", _size))
     app.setPalette(palette(dark))
     app.setStyleSheet(QSS.format(**colors(dark), chevron=chevron(colors(dark)["muted"]),
-                                 chevron_up=chevron(colors(dark)["muted"], up=True), size=_size,
+                                 chevron_up=chevron(colors(dark)["muted"], up=True),
+                                 chevron_left=chevron(colors(dark)["ink"], turn=90),
+                                 chevron_right=chevron(colors(dark)["ink"], turn=-90), size=_size,
                                  title_size=_size + 2, big_size=_size + 4, key_sign_size=_size + 4))
     for effect in (Qt.UIEffect.UI_AnimateCombo, Qt.UIEffect.UI_AnimateMenu, Qt.UIEffect.UI_FadeMenu):
         QApplication.setEffectEnabled(effect, False)  # las listas y menús se abren de golpe, sin deslizarse
