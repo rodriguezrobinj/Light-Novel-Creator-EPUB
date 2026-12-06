@@ -520,7 +520,8 @@ def show(owner):
                        f"pasa a {dst.currentText()}. Ctrl+Z en la lista lo deshace."
                        if changed else "Nada que cambiar: lo traducido ya está en el libro.")
 
-    (send_words, stop_spell, add_word, spell_menu, check, notes, run, review, merge, find_models) = bind_jobs(
+    (send_words, stop_spell, add_word, spell_menu, check, notes, run, review, merge, merge_review,
+     find_models) = bind_jobs(
         win, owner, pdf, work, done, rows, index, prefs, sections, spell, warnings,
         src, dst, engine, model, base, api_key, scope, table, look, translation_box,
         progress, status, doubt, fix_box, accept_btn, discard_btn, accept_all_btn,
@@ -557,7 +558,7 @@ def show(owner):
     win.parts = {"summary": summary, "engine_btn": engine_btn, "reload": reload,
                  "table": table, "run": run, "apply": apply, "translation": translation_box, "engine": engine,
                  "scope": scope, "dst": dst, "src": src, "key": api_key, "status": status, "work": work, "done": done,
-                 "glossary": edit_glossary, "close": close, "merge": merge, "pdf": pdf, "book": owner.book,
+                 "glossary": edit_glossary, "close": close, "merge": merge, "merge_review": merge_review, "pdf": pdf, "book": owner.book,
                  "model": model, "models": find_models, "chips": chips, "search": search, "step": step,
                  "doubt": doubt, "progress": progress, "langs": lang_filter, "coherence": coherence,
                  "warnings": warnings, "check": check, "look": look, "spell": spell, "add_word": add_word,

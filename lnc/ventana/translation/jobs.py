@@ -368,15 +368,25 @@ def bind_jobs(win, owner, pdf, work, done, rows, index, prefs, sections, spell, 
         status.setText(f"Revisando con {name}… 0 de {len(seen)} párrafos")
         qtk.after(200, poll)
 
-    def merge_review(found):
+    def merge_review(found, store=True):
         """Pone cada revisión llegada si su traducción sigue siendo la que la IA miró: una corregida a mano o
         traducida otra vez mientras tanto se queda sin revisión."""
+        keep()  # lo que se está escribiendo cuenta como corregido a mano: refresh lo borraba del cuadro
         for k, (text, result) in found.items():
             entry = done.get(k)
             if result is not False and entry and not entry["hand"] and entry["text"] == text:
                 entry["review"] = {"for": translate.key(text)} | (result or {"ok": True})
         refresh(set(found))
-        save()
+        if any(work["shown"] in index.get(k, ()) for k in found):
+            notes()  # la fila a la vista: su fallo y su corrección, sin tener que elegirla otra vez
+        if store:
+            save()
+
+    def twins():
+        """Cerrada a mitad de lote y abierta otra vez sobre el mismo libro: lo que llega va a la nueva, que es la que
+        guarda (si guardaran las dos, una pisaría lo de la otra)."""
+        return [w for w in owner.root.findChildren(qtk.Dialog) if w is not win and shiboken6.isValid(w)
+                and "merge" in getattr(w, "parts", {}) and w.parts["pdf"] == pdf and w.isVisible()]
 
     def poll():
         if not shiboken6.isValid(win):
@@ -393,18 +403,18 @@ def bind_jobs(win, owner, pdf, work, done, rows, index, prefs, sections, spell, 
             elif event[0] == "reviewed":
                 checked.update(event[1])
         if checked:
-            merge_review(checked)
+            others = twins()
+            merge_review(checked, store=not others)
+            for twin in others:
+                twin.parts["merge_review"](checked)
             work["count"] += len(checked)
             progress.setValue(work["count"])
             status.setText(f"Revisando… {work['count']} de {work['total']} párrafos "
                            f"({100 * work['count'] // max(1, work['total'])} %)")
         if arrived:  # todos los lotes llegados, de una vez: con Google llegan muchos y cada guardado escribe todo
-            # Cerrada a mitad de lote y abierta otra vez sobre el mismo libro: lo que llega va a la nueva, que es
-            # la que guarda (si guardaran las dos, una pisaría lo de la otra)
-            twins = [w for w in owner.root.findChildren(qtk.Dialog) if w is not win and shiboken6.isValid(w)
-                     and "merge" in getattr(w, "parts", {}) and w.parts["pdf"] == pdf and w.isVisible()]
-            merge(arrived, work["again"], store=not twins, langs=work["langs"])
-            for twin in twins:
+            others = twins()
+            merge(arrived, work["again"], store=not others, langs=work["langs"])
+            for twin in others:
                 twin.parts["merge"](arrived, work["again"], langs=work["langs"])
             work["count"] += len(arrived)
             progress.setValue(work["count"])
@@ -430,6 +440,7 @@ def bind_jobs(win, owner, pdf, work, done, rows, index, prefs, sections, spell, 
 
     def merge(arrived, again=(), store=True, langs=None):
         """Pone las traducciones llegadas, salvo las corregidas a mano mientras tanto (si no se pidieron otra vez)."""
+        keep()  # lo que se está escribiendo, antes: si no, la traducción llegada lo pisaba en el cuadro
         for k, text in arrived.items():
             if not (done.get(k, {}).get("hand") and k not in again):
                 src_code, dst_code = langs or (src.currentData(), dst.currentData())
@@ -473,4 +484,4 @@ def bind_jobs(win, owner, pdf, work, done, rows, index, prefs, sections, spell, 
 
         qtk.after(200, wait)
 
-    return send_words, stop_spell, add_word, spell_menu, check, notes, run, review, merge, find_models
+    return send_words, stop_spell, add_word, spell_menu, check, notes, run, review, merge, merge_review, find_models
