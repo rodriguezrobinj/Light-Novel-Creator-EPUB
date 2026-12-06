@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 from lnc.motor import convert
 from lnc.qt import qtk
 from lnc.qt.qtk import filedialog
+from lnc.util import sidefiles
 from lnc.ventana import illustrations
 
 
@@ -53,8 +54,6 @@ class PictureActionsMixin:
 
     def transform_picture(self, k, *, rotate):
         """Guarda el resultado con la revisión para deshacerlo desde la ventana principal."""
-        from lnc.ventana.app.paths import _store_bytes
-
         original = self.app.book.blocks[k].image
         image = QImage.fromData(original)
         suffix = ".jpg"
@@ -69,7 +68,7 @@ class PictureActionsMixin:
             self.tell("No hay bordes blancos que recortar")
             QApplication.beep()
             return
-        self.app.replace_images([(k, data, _store_bytes(data, suffix))])
+        self.app.replace_images([(k, data, sidefiles.store_image(data, suffix))])
         alt = self.app.alts.get(convert.image_key(original))
         if alt:
             self.app.alts.setdefault(convert.image_key(data), alt)  # conserva también el texto al deshacer

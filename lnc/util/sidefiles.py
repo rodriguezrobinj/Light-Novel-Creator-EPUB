@@ -91,6 +91,20 @@ def images():
     return SETTINGS.parent / "ilustraciones"
 
 
+def store_image(data, suffix, folder=None):
+    """Guarda una imagen hecha o pegada en la app en folder (images() si no se da), con su contenido por nombre.
+    Devuelve la ruta. Se escribe aparte y se renombra: un corte a medias dejaba un archivo truncado que, por existir
+    ya, nunca se volvía a escribir."""
+    import hashlib
+    dest = Path(folder or images()) / (hashlib.sha1(data).hexdigest()[:16] + suffix)
+    if not dest.is_file():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + f".{os.getpid()}.part")
+        part.write_bytes(data)
+        os.replace(part, dest)
+    return str(dest)
+
+
 def size_text(size):
     """Tamaño en MB decimales, como da Amazon sus límites, con coma decimal."""
     return f"{size / 1e6:.1f} MB".replace(".", ",")

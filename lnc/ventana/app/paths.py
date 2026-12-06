@@ -18,13 +18,7 @@ def _store_image(path):
     return _store_bytes(Path(path).read_bytes(), Path(path).suffix.lower())
 
 
-def _store_bytes(data, suffix):
-    """Guarda una imagen hecha por la app (una mejorada) donde _store_image, por su contenido. Devuelve la ruta."""
-    dest = _images() / (hashlib.sha1(data).hexdigest()[:16] + suffix)
-    if not dest.is_file():
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
-    return str(dest)
+_store_bytes = sidefiles.store_image  # en sidefiles: el editor también lo usa y nunca importa app
 
 
 def _network_path(path):
