@@ -1129,3 +1129,174 @@ def test_websheet_find_and_selection_after_an_emoji():
     assert found, picked
     assert got == ["mundo"], got
     assert back, back_text
+
+
+def _web_select(ed, text, start, end):
+    """Elige en la hoja web las letras start..end del primer texto que contiene text."""
+    js(ed.web, "(function(){var w=document.createTreeWalker(document.getElementById('lnc-sheet'),4),n;"
+               f"while((n=w.nextNode())){{var i=n.data.indexOf({json.dumps(text)});if(i>=0){{"
+               f"var r=document.createRange();r.setStart(n,i+{start});r.setEnd(n,i+{end});"
+               "var g=getSelection();g.removeAllRanges();g.addRange(r);return 1}}return 0})()")
+
+
+def test_websheet_review_tools_from_the_web():
+    """Con el cursor en la hoja web, lo nuevo de la cinta pasa por la hoja: monoespaciado, resaltado, espacio duro
+    (entre dos letras se queda), comentario del párrafo, falta siguiente y ocultar el panel (lo escrito, antes a la
+    hoja)."""
+    from lnc.editor import texteditor
+    original = texteditor.reviews._ask_note
+    texteditor.reviews._ask_note = lambda parent, note: "Revisar en la web"
+    with with_chromium():
+        root, window = visible_window()
+        try:
+            from tests.helpers import editor_book
+            editor_book(window, 2)
+            ed = web_editor(window, 0)
+            _web_select(ed, "Uno del 1.", 0, 3)
+            ed.do("toggle_mono")
+            native = [not ed.web_busy]  # nativo en Chromium: sin recargar la web desde la hoja de Qt
+            wait_for(lambda: "<code>" in (js(ed.web, "document.getElementById('lnc-sheet').innerHTML") or ""), 10)
+            ed.flush_web(lambda: None)
+            mono = wait_for(lambda: not ed.web_busy and "<code>Uno</code> del 1." in editor_dump(ed), 15)
+            _web_select(ed, "Dos del 1.", 4, 7)
+            ed.do("set_highlight", "#c8f7c5")
+            native.append(not ed.web_busy)
+            wait_for(lambda: "background-color" in (js(ed.web, "document.getElementById('lnc-sheet').innerHTML") or ""), 10)
+            ed.flush_web(lambda: None)
+            lit = wait_for(lambda: not ed.web_busy and any(
+                f'<span style="background-color: {c}">del</span>' in editor_dump(ed)
+                for c in ("#c8f7c5", "rgb(200, 247, 197)")), 15)  # Chromium lo escribe en rgb()
+            ed.do("undo")  # Ctrl+Z de Chromium quita el resaltado nativo
+            wait_for(lambda: "background-color" not in (js(ed.web, "document.getElementById('lnc-sheet').innerHTML") or ""), 10)
+            ed.flush_web(lambda: None)
+            undone = wait_for(lambda: not ed.web_busy and "background-color" not in editor_dump(ed), 15)
+            wait_for(lambda: ed.web.loaded and not ed.web_busy, 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            _web_select(ed, " 1.", 0, 1)
+            ed.do("insert_symbol", " ")
+            wait_for(lambda: " " in (js(ed.web, "document.getElementById('lnc-sheet').textContent") or ""), 10)
+            ed.flush_web(lambda: None)
+            hard = wait_for(lambda: "del 1." in editor_dump(ed), 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            _web_select(ed, "Uno del 1.", 4, 4)
+            ed.comment_here()
+            commented = wait_for(lambda: [c["note"] for c in window.comments] == ["Revisar en la web"], 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            ed.unknown = {"Dos"}
+            ed.update_unknown()
+            _web_select(ed, "Uno del 1.", 0, 0)
+            ed.next_misspelling()
+            spelled = wait_for(lambda: ed.sheet.textCursor().selectedText() == "Dos", 15)
+            if getattr(ed, "context", None) is not None:
+                ed.context.close()
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            ed.side_btn.click()
+            hidden = wait_for(lambda: ed.side.isHidden() and not ed.web_on, 15)
+            ed.win.done(0)
+        finally:
+            window.close()
+            texteditor.reviews._ask_note = original
+    assert mono, "monoespaciado desde la web"
+    assert lit, "resaltado desde la web"
+    assert native == [True, True], f"monoespaciado y resaltado recargaban la web: {native}"
+    assert undone, "Ctrl+Z de la web no quitó el resaltado nativo"
+    assert hard, "el espacio duro entre dos letras no llegó a la hoja"
+    assert commented, window.comments
+    assert spelled, "falta siguiente desde la web"
+    assert hidden, "ocultar el panel con la hoja web activa"
+
+
+def test_websheet_mono_marker_becomes_code():
+    """lnc.mono() marca con una letra falsa (insertHTML quitaba el <code>): el volcado la vuelve <code>, con el resto
+    del estilo en su <span> y lo de dentro intacto."""
+    from lnc.editor.websheet import clean
+    assert clean('<span style="font-family: lnc-mono;">Uno</span> del 1.') == "<code>Uno</code> del 1."
+    assert clean('<span style="color: red; font-family: lnc-mono">a <b>b</b> <span style="color: blue">c</span>'
+                 '</span> d') == '<span style="color: red"><code>a <b>b</b> <span style="color: blue">c</span>' \
+                                 '</code></span> d'
+    assert clean('<span style="color: red">x</span>') == '<span style="color: red">x</span>'
+
+
+def test_websheet_table_dialog_edits_the_table_under_the_web_cursor():
+    """Insertar → Tabla… con el cursor de la hoja web en una tabla abría «Tabla» para crear otra: ahora pasa el
+    cursor a la hoja de Qt y edita la del cursor («Editar tabla»)."""
+    from PySide6.QtCore import QTimer
+    with with_chromium():
+        root, window = visible_window()
+        try:
+            from tests.helpers import editor_book
+            editor_book(window, 1)
+            ed = web_editor(window, 0)
+            ed.on_sheet(lambda: ed.sheet.set_table([["Atributo", "Valor"], ["Nivel", "7"]], head=True))
+            wait_for(lambda: not ed.web_busy and "Nivel" in (js(ed.web, "document.body.textContent") or ""), 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            _web_select(ed, "Nivel", 1, 1)
+            seen = []
+
+            def close_dialog():
+                win = getattr(ed, "table_window", None)
+                if win is not None and win.isVisible():
+                    seen.append(win.windowTitle())
+                    win.reject()
+                    poll.stop()
+            poll = QTimer()
+            poll.timeout.connect(close_dialog)
+            poll.start(50)
+            ed.table_dialog()
+            wait_for(lambda: seen, 15)
+            poll.stop()
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert seen == ["Editar tabla"], seen
+
+
+def test_websheet_ruby_menu_and_cancel_keeps_the_page():
+    """Hoja web: el clic derecho sobre un furigana ofrece «Editar furigana…» y «Quitar furigana», como la hoja de
+    Qt. Cancelar el cuadro no recarga Chromium (se perdía su rehacer); cambiar la lectura sí la vuelve a cargar."""
+    from PySide6.QtWidgets import QInputDialog, QMenu
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil furigana web.epub")
+        root, window = visible_window()
+        orig_get = QInputDialog.getText
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k = next(k for k, b in enumerate(window.book.blocks) if "<ruby>" in (b.html or ""))
+            item = next(c for c in window.book.candidates if window.section_bounds(c)[0] <= k
+                        < window.section_bounds(c)[1])
+            ed = web_editor(window, item)
+            spot = json.loads(js(ed.web, "var r = document.querySelector('ruby').getBoundingClientRect();"
+                                         "JSON.stringify([r.left + 4, r.bottom - 4])"))
+            got = []
+            ed.web.call("at", *spot, done=got.append)
+            wait_for(lambda: got, 10)
+            info = json.loads(got[0])
+            assert info.get("ruby"), info
+            menu = QMenu(ed.win)
+            ed.web_menu_more(menu, info, info.get("word", ""))
+            texts = [a.text() for a in menu.actions()]
+            assert "Editar furigana…" in texts and "Quitar furigana" in texts, texts
+
+            loads = []
+            load = ed.load_web
+            ed.load_web = lambda *a, **kw: (loads.append(1), load(*a, **kw))[1]
+            asked = []
+            QInputDialog.getText = lambda parent, title, label, text="": asked.append(text) or ("", False)
+            ed.add_ruby()
+            wait_for(lambda: asked and not ed.web_busy, 15)
+            assert asked == ["Koushi Tachibana"] and not loads, (asked, loads)
+
+            QInputDialog.getText = lambda *a, **kw: ("Tachibana Kōshi", True)
+            ed.add_ruby()
+            wait_for(lambda: loads and not ed.web_busy, 15)
+            assert "<rt>Tachibana Kōshi</rt>" in ed.sheet.dumped() and loads, (ed.sheet.dumped(), loads)
+            ed.win.done(0)
+        finally:
+            QInputDialog.getText = orig_get
+            window.close()

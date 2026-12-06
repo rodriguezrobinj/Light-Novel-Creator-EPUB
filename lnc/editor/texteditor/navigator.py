@@ -1,5 +1,6 @@
 """Navegación por el capítulo y los archivos del libro."""
 
+import html
 import json
 import os
 import re
@@ -77,9 +78,10 @@ class NavigatorMixin:
         self.nav_tabs = QTabBar()
         self.nav_tabs.addTab("Capítulo")
         self.nav_tabs.addTab("Glosario")
+        self.nav_tabs.addTab("Notas")
         self.nav_tabs.setDrawBase(False)
         saved_tab = self.app.settings.get("editor_nav_tab", 0)
-        if saved_tab not in (0, 1):
+        if saved_tab not in (0, 1, 2):
             saved_tab = 0
         self.nav_tabs.setCurrentIndex(saved_tab)
         self.nav_tabs.currentChanged.connect(self.on_nav_tab_changed)
@@ -122,6 +124,14 @@ class NavigatorMixin:
         g_col.addLayout(_row(self.glossary_edit_btn, 1))
         column.addWidget(self.glossary_panel, 1)
 
+        # «Notas»: todas las notas al pie del libro por capítulo, y arriba los enlaces internos rotos
+        self.notes_tree = QTreeWidget()
+        self.notes_tree.setHeaderHidden(True)
+        self.notes_tree.setMinimumWidth(200)
+        self.notes_tree.itemClicked.connect(self.notes_go)
+        self.notes_tree.itemActivated.connect(self.notes_go)
+        column.addWidget(self.notes_tree, 1)
+
         self._glossary_sig = None
         self._glossary_counts = {}
         self._glossary_pat_key = None
@@ -141,9 +151,10 @@ class NavigatorMixin:
         tab = self.nav_tabs.currentIndex()
         self.nav.setVisible(shown and tab == 0)
         self.glossary_panel.setVisible(shown and tab == 1)
+        self.notes_tree.setVisible(shown and tab == 2)
 
     def on_nav_tab_changed(self, index):
-        """Cambia entre «Capítulo» y «Glosario» y recuerda la pestaña elegida."""
+        """Cambia entre «Capítulo», «Glosario» y «Notas» y recuerda la pestaña elegida."""
         self.app.settings["editor_nav_tab"] = index
         self.app.save_settings()
         shown = not self.nav_box.isHidden()
@@ -152,6 +163,8 @@ class NavigatorMixin:
             return
         if index == 1:
             self.refresh_glossary(recount=True)  # lo escrito desde la última vez cambia las cuentas
+        elif index == 2:
+            self.refresh_notes()
         else:
             self.refill_nav()
 
@@ -166,6 +179,8 @@ class NavigatorMixin:
         if show:
             if self.nav_tabs.currentIndex() == 1:
                 self.refresh_glossary(recount=True)
+            elif self.nav_tabs.currentIndex() == 2:
+                self.refresh_notes()
             else:
                 self.refill_nav()
 
@@ -371,6 +386,80 @@ class NavigatorMixin:
                 item.setToolTip(0, text)
                 item.setData(0, Qt.ItemDataRole.UserRole, block if isinstance(block, tuple) else block.blockNumber())
             group.setExpanded(bool(entries))
+
+    def book_notes(self):
+        """[(título del capítulo, inicio, fin, [notas])] del libro, con lo escrito en las hojas ya abiertas."""
+        found = []
+        for title, start, end, _ in self.sections:
+            if start < 0:
+                continue
+            if (start, end) in self.pages:
+                notes = [m[1] for m in convert.NOTE_MARK.finditer(self.pages[(start, end)]["doc"].toPlainText())]
+            else:
+                notes = [html.unescape(convert.TAGS.sub("", n)) for b in self.app.book.blocks[start:end]
+                         for n in convert.NOTE.findall(b.html)]
+            if notes:
+                found.append((title, start, end, notes))
+        return found
+
+    def refresh_notes(self):
+        """Pestaña «Notas»: los enlaces rotos del informe y todas las notas al pie, por capítulo, para repasarlas
+        seguidas; un clic va a cada una."""
+        tree = self.notes_tree
+        tree.clear()
+        broken = self.app.broken_links()
+        if broken:
+            top = QTreeWidgetItem([f"Enlaces rotos ({len(broken)})"])
+            top.setForeground(0, QColor(theme.level_colors(self.app.dark)["Revisar"]))
+            for issue in broken:
+                child = QTreeWidgetItem([issue.text])
+                child.setToolTip(0, issue.problem)
+                child.setData(0, Qt.ItemDataRole.UserRole, ("issue", issue))
+                top.addChild(child)
+            tree.addTopLevelItem(top)
+            top.setExpanded(True)
+        chapters = self.book_notes()
+        for title, start, end, notes in chapters:
+            top = QTreeWidgetItem([f"{title} ({len(notes)})"])
+            for n, note in enumerate(notes):
+                child = QTreeWidgetItem([" ".join(note.split())])
+                child.setToolTip(0, note)
+                # cuántas iguales van antes: con dos «[Nota: Igual.]», la segunda fila iba a la primera
+                child.setData(0, Qt.ItemDataRole.UserRole, ("note", start, end, note, notes[:n].count(note)))
+                top.addChild(child)
+            tree.addTopLevelItem(top)
+            top.setExpanded(True)
+        if not chapters:
+            empty = QTreeWidgetItem(["El libro no tiene notas al pie"])
+            empty.setDisabled(True)
+            tree.addTopLevelItem(empty)
+
+    def notes_go(self, item):
+        """Clic en «Notas»: el enlace roto (su aviso) o la nota en su capítulo, elegida en la hoja."""
+        target = item.data(0, Qt.ItemDataRole.UserRole)
+        if not target:
+            item.setExpanded(not item.isExpanded())
+            return
+        if self.web_on:  # se elige en la hoja de Qt, con lo escrito en la web
+            self.flush_web(lambda: (self.web_done(), self.notes_go(item)))
+            return
+        if target[0] == "issue":
+            self.goto_issue(target[1])
+            return
+        _, start, end, note, before = target
+        if self.current != (start, end):
+            self.open_section(start, end)
+        found = QTextCursor(self.sheet.document())
+        for _ in range(before + 1):
+            found = self.sheet.document().find(f"[Nota: {note}]", found)
+            if found.isNull():
+                break
+        if found.isNull():
+            self.tell("Esta nota ya no está: vuelve a abrir la pestaña para ver las de ahora")
+            return
+        self.sheet.setTextCursor(found)
+        self.sheet.ensureCursorVisible()
+        self.focus_page()
 
     def nav_go(self, item):
         number = item.data(0, Qt.ItemDataRole.UserRole)

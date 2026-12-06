@@ -1260,3 +1260,159 @@ def test_editor_saves_pre_trailing_spaces_as_the_only_change():
         assert window.book.blocks[1].html == "Línea  "
     finally:
         window.close()
+
+
+def test_replace_everywhere_preview_skips_unchecked_matches():
+    """«Reemplazar todo» y las búsquedas guardadas enseñan antes cada aparición del libro con su capítulo, todas
+    marcadas: lo desmarcado se queda como estaba, Cancelar no cambia nada y cada capítulo sigue en un Ctrl+Z."""
+    from PySide6.QtCore import Qt, QTimer
+    from lnc.editor.texteditor import search
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "El gato y el gato."),
+                                      B("heading", 2, "Capítulo 2"), B("p", 2, "Otro gato aquí.")], [0, 2])
+    seen = []
+
+    def drive(uncheck=(), cancel=False):
+        def go():
+            win = editor.matches_window
+            items = [win.parts["list"].item(r) for r in range(win.parts["list"].count())]
+            seen.append([i.text() for i in items])
+            for r in uncheck:
+                items[r].setCheckState(Qt.CheckState.Unchecked)
+            seen.append(win.parts["ok"].text())
+            win.reject() if cancel else win.parts["ok"].click()
+        QTimer.singleShot(0, go)
+    search.PREVIEW = True
+    try:
+        editor.find_entry.setText("gato")
+        editor.replace_entry.setText("perro")
+        drive(cancel=True)
+        editor.replace_everywhere()
+        cancelled = editor.find_info.text(), editor.sheet.content()
+        drive(uncheck=[1])
+        editor.replace_everywhere()
+        first = editor.sheet.content()
+        editor.open_section(*window.section_bounds(2))
+        second = editor.sheet.content()
+        drive(uncheck=[0])
+        counts = editor.apply_saved_searches([{"name": "Perro", "find": "perro", "replace": "can", "whole": True,
+                                               "case": False, "regex": False}])
+        editor.open_section(*window.section_bounds(0))
+        after_saved = editor.sheet.content()
+    finally:
+        search.PREVIEW = False
+        editor.win.done(0)
+        window.close()
+    assert cancelled[1] == "# Capítulo 1\n\nEl gato y el gato.", cancelled
+    assert len(seen[0]) == 3 and seen[0][0].startswith("Capítulo 1 · El [gato → perro] y el gato."), seen[0]
+    assert seen[3] == "Reemplazar (2)", seen
+    assert first == "# Capítulo 1\n\nEl perro y el gato.", first
+    assert second == "# Capítulo 2\n\nOtro perro aquí.", second
+    assert counts == [1] and after_saved == "# Capítulo 1\n\nEl perro y el gato.", (counts, after_saved)
+
+
+def test_nav_notes_tab_lists_book_notes_and_broken_links():
+    """F9 → «Notas»: todas las notas al pie del libro por capítulo (también lo escrito en una hoja abierta) y arriba
+    los enlaces internos rotos; un clic elige la nota en su capítulo o va al aviso del enlace."""
+    B = convert.Block
+    root, window, editor = editor_on([
+        B("heading", 1, "Capítulo 1"), B("p", 1, 'Uno<span class="nota">Del traductor.</span> y más.'),
+        B("p", 1, 'Ver <a href="lnc:cap:Capítulo%209">el 9</a>.'),
+        B("heading", 2, "Capítulo 2"), B("p", 2, 'Dos<span class="nota">Un <i>juego</i> de palabras.</span>.')],
+        [0, 3])
+    try:
+        editor.toggle_nav()
+        editor.nav_tabs.setCurrentIndex(2)
+        shown = editor.notes_tree.isVisible() and editor.nav.isHidden()
+        tree = editor.notes_tree
+        tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+        listing = [(t.text(0), [t.child(j).text(0) for j in range(t.childCount())]) for t in tops]
+        tree.itemClicked.emit(tops[2].child(0), 0)
+        picked = editor.current == window.section_bounds(3), editor.sheet.textCursor().selectedText()
+        # lo escrito en la hoja abierta cuenta al volver a la pestaña
+        editor.sheet.textCursor().insertText("[Nota: Cambiada.]")
+        editor.nav_tabs.setCurrentIndex(0)
+        editor.nav_tabs.setCurrentIndex(2)
+        again = [tree.topLevelItem(i).child(0).text(0) for i in range(tree.topLevelItemCount())]
+        tree.itemClicked.emit(tree.topLevelItem(0).child(0), 0)
+        link = editor.current == window.section_bounds(0) and editor.issue_frame.isVisible()
+        window.reports.clear()  # sin el informe hecho: solo la comprobación de enlaces, con su trozo elegible
+        direct = [(i.text, i.span is not None) for i in window.broken_links()]
+    finally:
+        editor.win.done(0)
+        window.close()
+    assert shown
+    assert listing == [("Enlaces rotos (1)", ["lnc:cap:Capítulo 9"]), ("Capítulo 1 (1)", ["Del traductor."]),
+                       ("Capítulo 2 (1)", ["Un juego de palabras."])], listing
+    assert picked == (True, "[Nota: Un juego de palabras.]"), picked
+    assert again[-1] == "Cambiada.", again
+    assert link, "clic en el enlace roto"
+    assert direct == [("lnc:cap:Capítulo 9", True)], direct
+
+
+def test_replace_preview_regex_and_chained_saved_searches_keep_unchecked():
+    """Codex: lo desmarcado en la vista previa cambiaba igual. Una expresión que deja de casar tras un cambio
+    («(?<!X)foo» en «foofoo») movía las casillas; dos guardadas encadenadas (gato → perro, perro → lobo) se
+    previsualizaban sobre el texto de antes. Ahora se hallan todas antes de cambiar, la segunda se mira con la
+    primera hecha y un párrafo que cambió por algo desmarcado no se toca."""
+    from PySide6.QtCore import Qt, QTimer
+    from lnc.editor.texteditor import search
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "foofoo foo"),
+                                      B("p", 1, "gato y perro")], [0])
+    seen = []
+
+    def drive(uncheck):
+        def go():
+            items = [editor.matches_window.parts["list"].item(r)
+                     for r in range(editor.matches_window.parts["list"].count())]
+            seen.append([i.text() for i in items])
+            for r in uncheck:
+                items[r].setCheckState(Qt.CheckState.Unchecked)
+            editor.matches_window.parts["ok"].click()
+        QTimer.singleShot(0, go)
+    rules = [{"name": "Uno", "find": "gato", "replace": "perro", "whole": True, "case": False, "regex": False},
+             {"name": "Dos", "find": "perro", "replace": "lobo", "whole": True, "case": False, "regex": False}]
+    search.PREVIEW = True
+    try:
+        editor.find_entry.setText("(?<!X)foo")
+        editor.replace_entry.setText("X")
+        editor.regex_box.setChecked(True)
+        drive([2])
+        editor.replace_everywhere()
+        regex = editor.sheet.content().split("\n\n")[1]
+        editor.regex_box.setChecked(False)
+        drive([2])  # Dos sobre «perro y perro»: se deja el perro de antes
+        editor.apply_saved_searches(rules)
+        chained = editor.sheet.content().split("\n\n")[2]
+        editor.sheet.undo()
+        told = []
+        editor.tell = told.append
+        drive([0])  # Uno desmarcado: el párrafo ya no es el de la vista previa de Dos y no se toca
+        editor.apply_saved_searches(rules)
+        upstream = editor.sheet.content().split("\n\n")[2]
+    finally:
+        search.PREVIEW = False
+        editor.win.done(0)
+        window.close()
+    assert regex == "XX foo", regex
+    assert len(seen[1]) == 3 and "Dos" in seen[1][2], seen[1]
+    assert chained == "lobo y perro", chained
+    assert upstream == "gato y perro" and "sin cambiar" in told[-1], (upstream, told)
+
+
+def test_nav_notes_tab_goes_to_the_right_one_of_two_equal_notes():
+    """Codex: con dos «[Nota: Igual.]» en un capítulo, la segunda fila de «Notas» elegía la primera."""
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, 'Uno<span class="nota">Igual.</span>.'),
+                                      B("p", 1, 'Dos<span class="nota">Igual.</span>.')], [0])
+    try:
+        editor.toggle_nav()
+        editor.nav_tabs.setCurrentIndex(2)
+        top = editor.notes_tree.topLevelItem(0)
+        editor.notes_tree.itemClicked.emit(top.child(1), 0)
+        block = editor.sheet.textCursor().block().text()
+    finally:
+        editor.win.done(0)
+        window.close()
+    assert block == "Dos[Nota: Igual.].", block

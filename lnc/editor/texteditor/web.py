@@ -9,7 +9,7 @@ from pathlib import Path
 import shiboken6
 from PySide6.QtCore import QEventLoop, QMimeData, QTimer
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QLabel, QMenu, QWidgetAction
+from PySide6.QtWidgets import QApplication, QLabel, QMenu, QWidgetAction
 
 from lnc.motor import convert
 from lnc.editor import editor
@@ -203,6 +203,7 @@ class WebMixin:
                 pictures[line.strip()] = (Path(editor.objects.IMAGES) / m[2]).read_bytes()
         files, objects, path, head, body = websheet.sources(self.app.book, start, end, lines, pictures,
                                                             self.app.horizontal_var.get())
+        self.version_web_pictures(files, objects)
         if "webview" in self.pending:  # una carga para ver, pendiente: esta la sustituye
             qtk.cancel(self.pending.pop("webview"))
         css = faithful.HORIZONTAL_CSS if self.app.book.vertical and self.app.horizontal_var.get() else ""
@@ -286,6 +287,8 @@ class WebMixin:
             self.web_undo(self.web_state["wants"] == "redo")
         if self.web_state.get("wants") == "paste":  # varios párrafos o una ilustración: los pega la hoja de Qt
             self.web.call("takePasted", done=self.web_paste)
+        elif self.web_state.get("wants") == "paste_plain":
+            self.do("paste_plain")
         wants = str(self.web_state.get("wants") or "").split()
         if len(wants) == 3 and wants[0] == "objeto" and wants[2].isdigit():  # Retroceso o Supr junto a un objeto
             n, back = int(wants[2]), wants[1] == "atrás"
@@ -402,7 +405,7 @@ class WebMixin:
                         start, end = (start, end) if end > start else (0, len(text))
                         piece = text[start:end].replace(editor.VOID_CHAR, "").replace(editor.LINE_BREAK, "")
                         self.web_issues[len(self.web_issues)] = issue
-                        issues.append({"id": len(self.web_issues) - 1, "i": n, "text": piece, "at": start,
+                        issues.append({"id": len(self.web_issues) - 1, "i": n, "text": piece, "at": qtk.u16(text, start),
                                        "level": levels.index(issue.level) if issue.level in levels else 0})
                 n += 1
             block = block.next()
@@ -475,10 +478,13 @@ class WebMixin:
             self.web_menu_more(menu, info, word, page.selectedText())
             for item in (("Deshacer", QWebEnginePage.WebAction.Undo), ("Rehacer", QWebEnginePage.WebAction.Redo),
                          None, ("Cortar", QWebEnginePage.WebAction.Cut), ("Copiar", QWebEnginePage.WebAction.Copy),
-                         ("Pegar", QWebEnginePage.WebAction.Paste), None,
+                         ("Pegar", QWebEnginePage.WebAction.Paste), ("Pegar sin formato\tCtrl+Alt+V", None), None,
                          ("Seleccionar todo", QWebEnginePage.WebAction.SelectAll)):
                 if item is None:
                     menu.addSeparator()
+                elif item[1] is None:
+                    menu.addAction(item[0], lambda: self.do("paste_plain")).setEnabled(
+                        bool(QApplication.clipboard().text().strip()))
                 else:
                     menu.addAction(item[0], lambda a=item[1]: page.triggerAction(a))
             menu.popup(self.web.mapToGlobal(pos))
@@ -490,10 +496,7 @@ class WebMixin:
         con el cursor donde se pulsó (lnc.at lo puso)."""
         token = convert.TOKEN.fullmatch(info.get("token", ""))
         if token and token[1] == "Ilustración":
-            k = int(token[2])
-            menu.addAction("Cambiar ilustración…", lambda: self.on_sheet(lambda: self.change_picture(k))).setToolTip(
-                "Para moverla, córtala (Ctrl+X) y pégala donde vaya")
-            menu.addSeparator()
+            self.picture_menu(menu, int(token[2]), on_web=True)
         if info.get("home") is None:
             return
         block = self.web_block(info["home"])
@@ -502,12 +505,16 @@ class WebMixin:
             has = any(i.kind == "comment" for i in self.block_issues(block))
             menu.addAction("Cambiar comentario…" if has else "Comentario…",
                            lambda: (self.edit_comment(block), self.web_marks()))
+        if info.get("ruby"):  # el cursor ya está en él (lnc.at): como en la hoja de Qt
+            menu.addAction("Editar furigana…", lambda: self.add_ruby())
+            menu.addAction("Quitar furigana", lambda: self.on_sheet(
+                lambda: self.sheet.set_ruby(self.sheet.textCursor().selectionStart(), "")))
         if info.get("edited") or self.sheet.can_restore(block, self.loaded()):
             menu.addAction("Volver al original", lambda: self.on_sheet(self.restore_current))
         if word and word.isalpha() and word.lower() not in {w.lower() for w in self.unknown - self.ignored_words} and self.app.spanish():
             found = editor.synonyms(word)
             if found:
-                sub = menu.addMenu("Sinónimos")
+                sub = menu.addMenu(editor.synonyms_title(word))  # «Sinónimos de «correr»»: verbo conjugado
                 for synonym in found:
                     shown = editor.match_case(word, synonym)
                     sub.addAction(shown, lambda s=shown: self.web.call("replaceWord", s))
@@ -515,6 +522,7 @@ class WebMixin:
         if target:
             menu.addAction("Añadir al glosario de la serie", lambda t=target: self.add_to_glossary(t))
             menu.addAction("Ver todas las apariciones en el libro", lambda t=target: self.find_all_in_book(t))
+        self.assistant_menu(menu, block, on_web=True)
         if menu.actions() and not menu.actions()[-1].isSeparator():
             menu.addSeparator()
 
@@ -529,6 +537,32 @@ class WebMixin:
         else:
             self.web_busy = True
             self.web_to_sheet(lambda: self.sheet_step(fn))
+
+    def ask_on_sheet(self, ask):
+        """on_sheet para un cuadro: ask() pregunta sobre la hoja de Qt (ya con lo de la web y su cursor) y devuelve el
+        cambio (una función) o None. Solo un cambio recarga la web: cancelar la recargaba y perdía su rehacer."""
+        def run():
+            change = ask()
+            if change:
+                change()
+        if not self.web_on:
+            run()
+        elif self.web_busy:
+            self.web_queue.append(run)
+        else:
+            self.web_busy = True
+
+            def then():
+                try:
+                    change = ask()
+                except Exception:
+                    self.web_settled()
+                    raise
+                if change:
+                    self.sheet_step(change)
+                else:
+                    self.web_settled()
+            self.web_to_sheet(then)
 
     def sheet_step(self, fn):
         try:

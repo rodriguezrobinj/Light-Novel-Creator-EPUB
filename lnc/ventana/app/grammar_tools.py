@@ -46,7 +46,8 @@ class GrammarMixin:
         if getattr(self, "spell_memo", (None,))[0] != key:
             skip = convert.spell_skip(self.words)
             text = " ".join(convert._plain(b) for b in blocks)
-            self.spell_memo = (key, {w for w in convert.spell_words(text) if convert.spell_candidate(w, skip)})
+            # cada palabra distinta una vez: con las 78.000 del libro, la primera apertura del editor tardaba 0,2 s
+            self.spell_memo = (key, {w for w in set(convert.spell_words(text)) if convert.spell_candidate(w, skip)})
         return self.spell_memo[1]
 
     def spelling(self):
@@ -352,20 +353,25 @@ class GrammarMixin:
         return (engine, base.strip(), str(data.get("user") or "").strip() if premium else "",
                 translate.unprotect(str(data.get("key") or "")) if premium else "")
 
-    def check_grammar(self, parent=None, then=None):
+    def check_grammar(self, parent=None, then=None, bounds=None):
         """«Revisar gramática»: LanguageTool revisa los párrafos sin revisión (nuevos o editados) en el proceso de
         trabajo y sus avisos entran en el informe. El motor local se descarga una vez si el usuario quiere y su
-        servidor arranca una vez por sesión. then: al acabar bien (el informe abierto se rellena)."""
+        servidor arranca una vez por sesión. then: al acabar bien (el informe abierto se rellena). bounds: (inicio,
+        fin) de los bloques de un capítulo (el editor revisa solo el suyo); si ya está revisado, then sin avisar."""
         if not self.book:
             return
         engine, base, user, key = self.grammar_engine()
         path, lang = _grammar_path(self.pdf), self.lang_var.get().strip() or "es"
         # Lo que sigue en inglés (ya es «Texto sin traducir») revisado como español solo da avisos sin sentido
         english = not lang.lower().startswith("en")
-        texts = [t for t in (convert._plain(b).strip() for b in self.book.blocks if b.kind == "p")
+        start, end = bounds or (0, len(self.book.blocks))
+        texts = [t for t in (convert._plain(b).strip() for b in self.book.blocks[max(0, start):end] if b.kind == "p")
                  if not (english and convert._facts(t)[3])]
         found = grammar.load(path, lang)
         if not any(t and grammar.key(t) not in found for t in texts):
+            if bounds and then:
+                then()
+                return
             messagebox.showinfo("Gramática", "Ya está revisado: no hay párrafos nuevos ni cambiados desde la última "
                                 "revisión.", parent=parent)
             return
@@ -390,7 +396,7 @@ class GrammarMixin:
                 if messagebox.askyesno("Gramática", "Para revisar la gramática en este equipo hay que descargar "
                                        f"LanguageTool una vez (unos {grammar.LT_SIZE}, de languagetool.org). "
                                        "¿Descargarlo ahora?", parent=parent):
-                    self.run(grammar.download, (str(home),), lambda _: self.check_grammar(parent, then), report=True,
+                    self.run(grammar.download, (str(home),), lambda _: self.check_grammar(parent, then, bounds), report=True,
                              busy="Descargando LanguageTool…")
                 return
             if not self.lt_server or self.lt_server[0].poll() is not None:

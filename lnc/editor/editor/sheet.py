@@ -4,7 +4,9 @@ import collections
 import difflib
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QMimeData, QRectF, Qt, QTimer, Signal
+import re
+
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -12,11 +14,9 @@ from PySide6.QtGui import (
     QPainter,
     QPalette,
     QPen,
-    QSyntaxHighlighter,
-    QTextCharFormat,
     QTextCursor,
     QTextDocument,
-    QTextFormat,
+    QTextOption,
     QKeySequence,
 )
 from PySide6.QtWidgets import QApplication, QTextEdit, QToolTip
@@ -25,239 +25,44 @@ from lnc.motor import convert
 from lnc.qt.qtk import u16
 
 from .changes import (
-    Changes,
-    group_changes,
-    mark_changes,
     object_boxes,
-    original_group,
     paint_removed,
-    removed_pieces,
     removed_tip,
     settle,
-    watch_groups,
 )
 from .document import (
     DocumentMixin,
     _canonical,
-    _matches,
-    block_lines,
-    compared,
-    deleted_paragraphs,
     dump,
-    format_spans,
     insert_lines,
     load,
     objects_of,
-    plain_line,
-    removed_text,
 )
 from .formats import (
-    BOOK_LOOK,
     CANON,
     FONT_SIZE,
     FRAMED,
     FRAME_KIND,
     FRAME_PAD,
-    HEADING,
-    LEVEL,
     MIME,
-    NOTE,
+    OPENING,
     ORIGINAL,
+    TABLE_PAD,
+    TABLE_ROW,
+    VOID,
+    VOID_CHAR,
     WHOLE,
 )
 from .objects import PictureMixin, _insert_object
 from .sheet_editing import EditingMixin
 from .sheet_formatting import FormattingMixin
+from .sheet_lists import ListMixin
+from .sheet_links import LinkMixin
+from .sheet_look import Look, REPAINT_BATCH, table_columns
 from .sheet_painter import PainterMixin
 
 
-REPAINT_BATCH = 40  # párrafos subrayados por tanda (Look._repaint)
-
-
-class Look(QSyntaxHighlighter):
-    """Aspecto que no se guarda: títulos grandes, notas en gris, separadores escritos y palabras desconocidas
-    subrayadas. Solo pinta: no cambia el texto ni entra en deshacer."""
-
-    def __init__(self, document):
-        super().__init__(document)
-        self.unknown = set()
-        self.jobs = {"spell": 0, "changes": 0}  # tanda de repintado en curso de cada cosa (_repaint)
-        self.tags = {}
-        self.changes = None  # color con que se subraya lo puesto en cada párrafo cambiado; None: no se marca
-        self.removed = None  # color de lo quitado, tachado en su sitio (theme.mark_colors)
-        self.painting = False  # repintando: el documento avisa de un cambio que no lo es (Sheet.forget)
-        self.firsts = {}  # compared: lo aceptado otras veces se sigue viendo como cambio al reabrir
-        # Párrafos quitados enteros (deleted_paragraphs): baseline, las líneas con que se compara (las cargadas o,
-        # con historial, las del principio); deleted, lo que devuelve deleted_paragraphs
-        self.baseline, self.deleted, self.deleted_due = [], {}, False
-        document.contentsChange.connect(self.deleted_later)
-        watch_groups(self, original_group)
-
-    def rehighlight(self):
-        self.painting = True
-        try:
-            super().rehighlight()
-        finally:
-            self.painting = False
-
-    def rehighlightBlock(self, block):
-        self.painting = True
-        try:
-            super().rehighlightBlock(block)
-        finally:
-            self.painting = False
-
-    def show_changes(self, color, removed=None, blocks=None):
-        """«Mostrar cambios», como GitHub: fondo del color dado (None lo quita) en lo que se puso frente al original,
-        y lo que se quitó tachado sobre fondo removed, donde estaba. blocks: solo esos párrafos (los cambiados, los
-        de la vista primero), por tandas; repintar la hoja entera congelaba la ventana segundos."""
-        self.changes = color
-        self.removed = removed or self.removed
-        old, self.deleted = self.deleted, self.deleted_now()
-        if blocks is None:
-            self.rehighlight()
-            return
-        doc = self.document()  # y los párrafos con quitados delante, los de antes y los de ahora
-        anchors = [doc.findBlockByNumber(n) for n in old.keys() | self.deleted.keys()]
-        self.jobs["changes"] += 1
-        self._repaint("changes", self.jobs["changes"], list(blocks) + [b for b in anchors if b.isValid()])
-
-    def deleted_now(self):
-        return deleted_paragraphs(self.document(), self.baseline, self.firsts) if self.changes else {}
-
-    def deleted_later(self, *_):
-        """Tras cada cambio, una vez: los párrafos quitados se vuelven a buscar al acabar el cambio."""
-        if self.changes and not self.deleted_due:
-            self.deleted_due = True
-            QTimer.singleShot(0, self, self.update_deleted)
-
-    def update_deleted(self):
-        """Repinta los párrafos cuyos quitados de delante cambiaron (borrar uno solo repinta el de al lado). Se mira lo
-        que cada uno tiene pintado (Changes.deleted), no su número: al volver una ilustración con Ctrl+Z los números
-        se corren y el párrafo de al lado seguía con ella tachada."""
-        self.deleted_due = False
-        self.deleted = self.deleted_now()
-        block = self.document().firstBlock()
-        while block.isValid():
-            data = block.userData()
-            painted = data.deleted if isinstance(data, Changes) else None
-            if painted != self.deleted.get(block.blockNumber()):
-                self.rehighlightBlock(block)
-            block = block.next()
-
-    def set_tags(self, tags):
-        """Colores de theme.editor_tags del tema actual."""
-        self.tags = tags
-        self.rehighlight()
-
-    def set_unknown(self, words, changed=None):
-        """Palabras que se subrayan. changed: solo se repintan los párrafos con esas (las nuevas o las que dejan
-        de estarlo); repintar la hoja entera tardaba 1 s en un capítulo largo. Un conjunto, no una expresión con
-        todas: con un libro sin traducir son miles y la ventana se congelaba (Eminence 7)."""
-        self.unknown = {w.lower() for w in words}
-        if changed is None:
-            self.rehighlight()
-            return
-        changed, blocks = {w.lower() for w in changed}, []
-        block = self.document().firstBlock()
-        while changed and block.isValid():
-            if any(True for _ in _matches(block.text(), changed)):
-                blocks.append(block)
-            block = block.next()
-        self.jobs["spell"] += 1
-        self._repaint("spell", self.jobs["spell"], blocks)
-
-    def _repaint(self, kind, job, blocks):
-        """Repinta de REPAINT_BATCH en REPAINT_BATCH párrafos y deja respirar a la ventana entre tandas: los ~600
-        de un capítulo sin traducir, de golpe, la congelaban 1 s. Una llamada nueva de lo mismo (kind) cancela esta."""
-        if job != self.jobs[kind]:
-            return
-        settle(self.document())  # maquetada entera antes de tocar unos párrafos (ver Sheet.changeEvent)
-        for block in blocks[:REPAINT_BATCH]:
-            if block.isValid():  # borrado mientras tanto: ya no hay nada que pintar
-                self.rehighlightBlock(block)
-        if blocks[REPAINT_BATCH:]:
-            QTimer.singleShot(0, self, lambda: self._repaint(kind, job, blocks[REPAINT_BATCH:]))  # sin hoja, no corre
-
-    def matches(self, text):
-        """Las palabras subrayadas de text, como re.Match."""
-        return _matches(text, self.unknown)
-
-    def color(self, tag):
-        return QColor(self.tags.get(tag, {}).get("foreground", "#888888"))
-
-    def highlightBlock(self, text):
-        block = self.currentBlock()
-        # setFormat cuenta en UTF-16 y text en caracteres: tras un emoji (dos posiciones) se subrayaba otra cosa
-        wide = any(ord(c) > 0xFFFF for c in text)
-
-        def at(i):
-            return u16(text, i) if wide else i
-        if block.blockFormat().property(HEADING) and not block.blockFormat().property(BOOK_LOOK):  # el libro manda
-            f = QTextCharFormat()
-            f.setFontWeight(QFont.Weight.DemiBold)  # seminegrita y sin subrayado: azul + subrayado parece enlace
-            f.setFontUnderline(False)
-            # Capítulo grande; subtítulo un punto menor, como Título 1 y Título 2 en Word
-            subtitle = block.blockFormat().property(LEVEL) not in (None, "Capítulo")
-            f.setProperty(QTextFormat.Property.FontSizeAdjustment, 1 if subtitle else 2)
-            f.setForeground(self.color("subheading" if subtitle else "heading"))  # el tamaño solo no los distinguía
-            self.setFormat(0, at(len(text)), f)
-        elif text.strip() and convert.SCENE_BREAK.fullmatch(text.strip()):
-            f = QTextCharFormat()
-            f.setForeground(self.color("scene"))
-            self.setFormat(0, at(len(text)), f)
-        for m in NOTE.finditer(text):
-            f = QTextCharFormat()
-            f.setForeground(self.color("mark"))
-            self.setFormat(at(m.start()), at(m.end()) - at(m.start()), f)
-        broken = self.color("broken")  # fuera del bucle: se pinta letra a letra
-        for m in self.matches(text):
-            # Encima de lo que ya tenga (título, nota), por tramos del mismo formato: letra a letra se perdía el
-            # ajuste entre letras, la palabra se ensanchaba y el párrafo ganaba una línea al llegar el corrector
-            c, end = at(m.start()), at(m.end())
-            while c < end:
-                base, stop = self.format(c), c + 1
-                while stop < end and self.format(stop) == base:
-                    stop += 1
-                f = QTextCharFormat(base)
-                f.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SpellCheckUnderline)
-                f.setUnderlineColor(broken)
-                self.setFormat(c, stop - c, f)
-                c = stop
-        original = compared(block, self.firsts)
-        changed = self.changes and text.strip() and not objects_of(block) and block_lines(block) != [original]
-        # quitados enteros (deleted_paragraphs): tachados delante de este o, tras el último, detrás; los unidos a
-        # este se comparan con él, y solo se marca la unión
-        before, after, joined = (self.deleted.get(block.blockNumber(), ((), (), ())) if self.changes
-                                 else ((), (), ()))
-        def lost(lines):
-            return " ¶ ".join(removed_text(line) for line in lines)
-        pieces = (removed_pieces(before), removed_pieces(after))
-        if (before or after) and (objects_of(block) or not text.strip()):  # una ilustración (o nada): a su lado
-            data = block.userData() if isinstance(block.userData(), Changes) else Changes()
-            data.gone, data.below, data.pieces = [], lost(after), pieces
-            data.above = [(None, "", False, lost(before), self.document().defaultFont(), None)] if before else []
-            self.setCurrentBlockUserData(data)
-        elif (changed or before or after or joined) and not objects_of(block):
-            group, n = original_group(block)
-            base = None if original is None else "\n".join([plain_line(original)] + [plain_line(x) for x in joined])
-            adds, gone = group_changes(base, [b.text() if b != block else text for b in group], n) if changed \
-                else ([], [])
-            if changed and not adds and not gone and len(group) == 1 and original is not None and not joined:
-                adds = format_spans(original, block_lines(block)[0])  # mismo texto: lo que cambió de formato
-            for line in joined:  # el salto de párrafo quitado, tachado donde empieza el unido
-                at_join = text.rfind(plain_line(line).strip())
-                if at_join > 0:
-                    gone.append((at_join, "¶"))
-            mark_changes(self, text, (adds, gone), at, QColor(self.changes), lost(before), lost(after), pieces)
-        elif isinstance(block.userData(), Changes):
-            block.userData().gone, block.userData().above, block.userData().below = [], [], ""
-            block.userData().pieces = ([], [])
-        if isinstance(block.userData(), Changes):
-            block.userData().deleted = self.deleted.get(block.blockNumber()) if self.changes else None
-
-
-class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingMixin, QTextEdit):
+class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, PainterMixin, EditingMixin, QTextEdit):
     """La hoja: un QTextEdit con atajos de Word en español, pegar solo texto de fuera y objetos únicos."""
     command = Signal(str)  # atajos que resuelve la ventana: "link" (Ctrl+Alt+K), "find" (Ctrl+F), "replace" (Ctrl+H)
     released = Signal()    # al soltar el botón izquierdo del ratón en la hoja (brocha de copiar formato)
@@ -279,11 +84,13 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         self.known = {}  # documento -> {párrafo: (revisión, ¿cambiado?)} de changed_blocks, hasta que cambie
         self.lines_known = {}  # documento -> {párrafo: (revisión, [líneas])} de all_lines, hasta que cambie
         self.paints = collections.deque(maxlen=60)  # últimos repintados (zona, desplazamiento), para diagnose
+        self.marks = False  # Vista → «Marcas de formato» (¶): espacios, saltos y anclas a la vista
         self.set_zoom(100)
 
     def set_content(self, lines, pictures, color="#888888", levels=None):
         """Hoja nueva con lines; la de antes sigue viva (con su deshacer) para volver con use(). levels: {k:
         tipo de fila} de los títulos. Devuelve (documento, aspecto)."""
+        quiet, self.quiet = self.quiet, False  # vale para esta carga: tras un error no se queda puesto
         self.pictures.update(pictures)
         self.color = color
         document = QTextDocument(self)
@@ -300,6 +107,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         # Letra y hoja antes del aspecto: con él puesto, cambiarlas volvía a colorear todo (3 veces al abrir)
         self.setDocument(document)
         document.setDefaultFont(self.font())
+        self.apply_marks(document)  # antes de maquetarla: si no, otra vez
         # Strange Grief 1 (432 párrafos): al llegar las palabras del corrector un párrafo de arriba cambiaba de alto,
         # los de abajo se movían y Qt no volvía a pintar lo visible: huecos con el texto «debajo» hasta mover el
         # divisor. Con cada cambio de alto se pinta la hoja entera
@@ -311,7 +119,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         look.set_unknown(self.unknown)
         # Maqueta la hoja entera ya: Qt lo hace a trozos y pintaba con ella a medias. Sin mostrar todavía (el editor
         # que se abre), no: al mostrarse toma su ancho y resizeEvent la maqueta entera otra vez (dos veces, 0,1 s)
-        if self.isVisible():
+        if self.isVisible() and not quiet:
             settle(document)
         # Recién cargados, ningún párrafo ha cambiado: changed_blocks volcaba los 440 de un capítulo al abrirlo para
         # saberlo (0,1 s). Lo que se toque cambia de revisión (o lo olvida forget) y se compara entonces
@@ -378,10 +186,61 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
 
     def use(self, document, look):
         """Muestra otra hoja ya cargada, con el tamaño de letra de ahora."""
+        quiet, self.quiet = self.quiet, False
         self.setDocument(document)
         document.setDefaultFont(self.font())
         self.look = look
-        settle(document)  # maquetada entera, como al cargarla
+        self.apply_marks(document)
+        if not quiet:  # de paso por Reemplazar todo, no: se maqueta al volver a verla
+            settle(document)  # maquetada entera, como al cargarla
+
+    def show_marks(self, on):
+        """Marcas de formato, como ¶ de Word: · cada espacio, ° el espacio duro, ↵ el salto de línea, ¶ el final del
+        párrafo y # las anclas (id) a las que llegan enlaces. Solo se ven en la hoja."""
+        self.marks = bool(on)
+        self.apply_marks(self.document())
+        settle(self.document())
+        self.viewport().update()
+
+    def apply_marks(self, document):
+        option = document.defaultTextOption()
+        marks = QTextOption.Flag.ShowTabsAndSpaces | QTextOption.Flag.ShowLineAndParagraphSeparators
+        flags = option.flags() | marks if self.marks else option.flags() & ~marks
+        if flags != option.flags():
+            option.setFlags(flags)
+            document.setDefaultTextOption(option)
+
+    def paint_anchors(self, painter, area):
+        """# en el margen de cada párrafo con id y junto a cada ancla vacía (<a id="x"></a>) que se ve."""
+        doc = self.document()
+        ink = QColor(self.palette().color(QPalette.ColorRole.PlaceholderText))
+        painter.setPen(ink)
+        font = QFont(self.font())
+        font.setPointSizeF(max(6.0, font.pointSizeF() * 0.7))
+        painter.setFont(font)
+        has_id = re.compile(r"\sid\s*=")
+        x = doc.documentMargin() - 18 - self.horizontalScrollBar().value()
+        block = self.cursorForPosition(QPoint(0, max(0, area.top()))).block()
+        while block.isValid():
+            top = self.cursorRect(QTextCursor(block))
+            if top.top() > area.bottom():
+                break
+            if has_id.search(block.blockFormat().property(OPENING) or ""):
+                painter.drawText(QPoint(round(x), top.bottom() - 2), "#")
+            it = block.begin()
+            while not it.atEnd():
+                fragment = it.fragment()
+                it += 1
+                void = fragment.charFormat().property(VOID)
+                if not void or not has_id.search(void):
+                    continue
+                for n, ch in enumerate(fragment.text()):
+                    if ch == VOID_CHAR:
+                        at = QTextCursor(doc)
+                        at.setPosition(fragment.position() + n)
+                        box = self.cursorRect(at)
+                        painter.drawText(QPoint(box.left() - 3, box.top() + 2), "#")
+            block = block.next()
 
     def scrollContentsBy(self, dx, dy):
         """Al desplazarse Qt mueve lo ya pintado y solo dibuja la franja nueva: si la maquetación cambió entre
@@ -395,13 +254,36 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         Qt da la maquetación por terminada y los que faltaban se quedan sin líneas: huecos con el texto «debajo»
         hasta cambiar el ancho de la hoja (Nageki 1, epílogo: 61 párrafos de 110). Se maqueta entera al momento."""
         super().changeEvent(event)
-        settle(self.document())
-        self.viewport().update()
+        self.settle_shown()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        settle(self.document())  # otro ancho, otra maquetación: entera, no a trozos
-        self.viewport().update()
+        self.settle_shown()  # otro ancho, otra maquetación: entera, no a trozos
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.settle_shown()
+
+    def settle_shown(self):
+        """settle, solo con la hoja a la vista: al crear el editor llegaban 34 cambios de estilo y de tamaño y cada uno
+        maquetaba el capítulo entero (0,1 s de la apertura); al mostrarse se maqueta una vez con su ancho de verdad."""
+        if self.isVisible():
+            self.relay_tables()
+            settle(self.document())
+            self.viewport().update()
+
+    def relay_tables(self):
+        """Las columnas de las tablas (Look) dependen del ancho y de la letra de la hoja: si cambian, se recolocan."""
+        doc = self.document()
+        key = (doc.textWidth(), doc.defaultFont().toString())
+        if key == getattr(self, "table_key", None):
+            return
+        self.table_key = key
+        block = doc.firstBlock()
+        while block.isValid():
+            if block.blockFormat().property(TABLE_ROW):
+                self.look.rehighlightBlock(block)
+            block = block.next()
 
     def content(self):
         return dump(self.document())
@@ -473,6 +355,9 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         layout, doc = self.document().documentLayout(), self.document()
         dx, dy = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
         self.paint_frames(painter, layout, doc, dx, dy, event.rect())
+        self.paint_tables(painter, doc, dx, dy, event.rect())
+        if self.marks:
+            self.paint_anchors(painter, event.rect())
         if self.look.changes and self.look.removed:
             paint_removed(self, painter, self.look.removed)
         if self.look.changes:  # la ilustración o el separador puestos: recuadrados de verde, como lo quitado de rojo
@@ -525,12 +410,43 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
         if top is not None:
             draw(top, bottom if not block.isValid() else max(bottom, area.bottom() + dy + 10))
 
+    def paint_tables(self, painter, doc, dx, dy, area):
+        """Bordes de las tablas, como en el EPUB: una caja por fila y una raya donde cada « | » (que Look esconde)."""
+        pen = QColor(self.palette().color(self.foregroundRole()))
+        pen.setAlpha(150)
+        painter.setPen(pen)
+        width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
+        left, right = doc.documentMargin() - dx, width - doc.documentMargin() - dx
+        block = doc.firstBlock()
+        while block.isValid():
+            f, text = block.blockFormat(), block.layout()
+            top = text.position().y() - f.topMargin() - dy
+            if top > area.bottom():
+                break
+            if f.property(TABLE_ROW):
+                bottom = text.position().y() + text.boundingRect().height() + TABLE_PAD / 2 - dy  # sin el espacio de la última
+                painter.drawLine(QPointF(left, top), QPointF(right, top))
+                if not block.next().blockFormat().property(TABLE_ROW):
+                    painter.drawLine(QPointF(left, bottom), QPointF(right, bottom))
+                xs = [left, right]
+                for m in convert.TABLE_CELL.finditer(block.text()):
+                    bar = u16(block.text(), m.start() + m.group().index("|"))
+                    line = text.lineForTextPosition(bar)
+                    if line.isValid():
+                        xs.append(text.position().x() - dx + (line.cursorToX(bar)[0] + line.cursorToX(bar + 1)[0]) / 2)
+                for x in xs:
+                    painter.drawLine(QPointF(x, top), QPointF(x, bottom))
+            block = block.next()
+
+    quiet = False  # la próxima carga (set_content o use) es de paso, por Reemplazar todo: sin maquetarla
+    family = "Segoe UI"  # letra de la hoja (Vista → «Letra»): solo cómo se ve, el EPUB no cambia
+
     def set_zoom(self, percent):
         # En la hoja de estilo: la QSS de la ventana (9 pt para todo) pisaría un setFont o la fuente del documento
-        self.setStyleSheet(f"QTextEdit#sheet {{ font-family: 'Segoe UI'; font-size: {FONT_SIZE * percent / 100:.1f}pt; }}")
+        self.setStyleSheet(f"QTextEdit#sheet {{ font-family: '{self.family}'; "
+                           f"font-size: {FONT_SIZE * percent / 100:.1f}pt; }}")
         self.document().setDefaultFont(self.font())
-        settle(self.document())  # otra letra, otra maquetación: entera
-        self.viewport().update()
+        self.settle_shown()  # otra letra, otra maquetación: entera
 
     def undo(self):
         self._step(super().undo)
@@ -574,10 +490,16 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
             return
         if ctrl and alt and key == Qt.Key.Key_K:  # como Word en español: Ctrl+K ya es cursiva
             self.command.emit("link")
+        elif ctrl and alt and key == Qt.Key.Key_V and not (typed and typed.isprintable()):
+            self.paste_plain()  # Ctrl+Mayús+V ya es pegar formato
         elif ctrl and alt and key in symbols and not (typed and typed.isprintable()):
             symbols[key]()  # AltGr es Ctrl+Alt: si escribe un carácter (AltGr+2 = @), se deja escribir
         elif ctrl and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.command.emit("reviewed")
+        elif ctrl and not alt and mods & Qt.KeyboardModifier.ShiftModifier and key == Qt.Key.Key_Space:
+            self.insert_symbol("\u00a0")  # espacio duro, como Ctrl+Mayús+Espacio en Word
+        elif key == Qt.Key.Key_F7 and alt:  # como Word: Alt+F7, la siguiente falta de ortografía
+            self.command.emit("next_misspelling")
         elif key == Qt.Key.Key_F7:
             self.command.emit("next_change")
         elif key == Qt.Key.Key_F8:
@@ -608,6 +530,10 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
             self.insert_line_break()  # Mayús+Intro: nueva línea en el mismo párrafo (<br/>)
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.split_here()
+        elif ((not mods and self.joins_blocks(key)) or (event.matches(QKeySequence.StandardKey.Cut)
+                                                         and self.joins_blocks())):
+            with self.lists_joined():  # solo entonces: los Retroceso sueltos siguen juntándose en un deshacer
+                super().keyPressEvent(event)
         else:
             super().keyPressEvent(event)
 
@@ -618,7 +544,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
 
     def cut(self):
         self.keep_objects_apart()
-        super().cut()
+        with self.lists_joined():
+            super().cut()
 
     # Portapapeles
     def createMimeDataFromSelection(self):
@@ -692,5 +619,17 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, PainterMixin, EditingM
             cursor.movePosition(QTextCursor.MoveOperation.NextBlock)
         elif whole:  # en medio de un párrafo: lo que sigue va en el suyo, no pegado al último
             cursor.insertBlock()
+        self.join_lists(self.document(), cursor.position())  # lo pegado encima pudo dejar dos listas pegadas
         cursor.endEditBlock()
         self.setTextCursor(cursor)
+
+    def paste_plain(self):
+        """Pegar sin formato (Ctrl+Alt+V): solo el texto del portapapeles, sin cursiva, colores ni enlaces de
+        Word o la web; cada línea, un párrafo."""
+        text = QApplication.clipboard().text()
+        if not text.strip():
+            QApplication.beep()
+            return
+        mime = QMimeData()
+        mime.setText(text)
+        self.insertFromMimeData(mime)

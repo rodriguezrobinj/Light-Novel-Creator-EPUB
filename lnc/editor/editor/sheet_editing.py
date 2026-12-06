@@ -8,6 +8,7 @@ from PySide6.QtGui import QTextBlockFormat, QTextCursor, QTextDocument
 from PySide6.QtWidgets import QApplication
 
 from lnc.motor import convert
+from lnc.qt.qtk import u16
 
 from .document import (
     _is_text,
@@ -278,18 +279,19 @@ class EditingMixin:
         """document().find de term desde cursor. Con regex, term es una expresión regular (sintaxis de Python, que
         QRegularExpression entiende igual en lo común); una coincidencia vacía («a*») cuenta como no encontrada:
         reemplazarla no avanzaría."""
+        doc = cursor.document() or self.document()  # el de cursor: también una copia (vista previa de Reemplazar)
         if not regex:
-            return self.document().find(term, cursor, self._flags(backward, whole, case))
+            return doc.find(term, cursor, EditingMixin._flags(backward, whole, case))  # también para el código
         # \w y \b con tildes, como re de Python («Ver todos», la hoja web): sin esto «canción» eran dos palabras
         unicode = QRegularExpression.PatternOption.UseUnicodePropertiesOption
         expr = QRegularExpression(rf"(?<!\w)(?:{term})(?!\w)" if whole else term,
                                   unicode if case else unicode | QRegularExpression.PatternOption.CaseInsensitiveOption)
-        found = self.document().find(expr, cursor, self._flags(backward))
+        found = doc.find(expr, cursor, EditingMixin._flags(backward))
         while not found.isNull() and not found.hasSelection():  # vacía: la siguiente («a*» en «baaa» halla «aaa»)
             step = QTextCursor(found)
             if not step.movePosition(QTextCursor.MoveOperation.Left if backward else QTextCursor.MoveOperation.Right):
                 return QTextCursor()
-            found = self.document().find(expr, step, self._flags(backward))
+            found = doc.find(expr, step, EditingMixin._flags(backward))
         return QTextCursor() if found.isNull() else found
 
     @staticmethod
@@ -333,22 +335,45 @@ class EditingMixin:
         cursor.endEditBlock()
         return True
 
-    def replace_all(self, term, new, whole=False, case=False, regex=False):
-        """Cambia todas las apariciones de term en la hoja, en un solo paso de deshacer. Devuelve cuántas."""
-        doc, count = self.document(), 0
-        cursor = QTextCursor(doc)
-        edit = QTextCursor(doc)
+    def matches(self, term, new, whole=False, case=False, regex=False, doc=None):
+        """Las apariciones de term en la hoja (o en doc, una copia), sin cambiar nada: [(n.º de párrafo, n.º de la
+        aparición en él, texto del párrafo, inicio, fin, reemplazo)], en posiciones de Qt dentro del párrafo. Con re
+        de Python párrafo a párrafo, como «Ver todos» y la hoja web: document().find una a una tardaba 0,4 s en 600."""
+        doc = doc or self.document()
+        raw = term if regex else re.escape(term)
+        pattern = re.compile(rf"(?<!\w)(?:{raw})(?!\w)" if whole else raw, 0 if case else re.I)
+        hits, block = [], doc.firstBlock()
+        while block.isValid():
+            text, n = block.text(), 0
+            for m in pattern.finditer(text):
+                if m.end() > m.start():  # una vacía («a*») no se reemplaza: no avanzaría
+                    hits.append((block.blockNumber(), n, text, u16(text, m.start()), u16(text, m.end()),
+                                 m.expand(new) if regex else new))
+                    n += 1
+            block = block.next()
+        return hits
+
+    @staticmethod
+    def apply_matches(doc, hits):
+        """Cambia hits (de matches) en doc, de la última a la primera: un cambio no mueve las que van antes."""
+        for number, _, _, start, end, text in sorted(hits, key=lambda h: (h[0], h[3]), reverse=True):
+            at = doc.findBlockByNumber(number).position()
+            cursor = QTextCursor(doc)
+            cursor.setPosition(at + start)
+            cursor.setPosition(at + end, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(text, cursor.charFormat())
+
+    def replace_all(self, term, new, whole=False, case=False, regex=False, choose=None):
+        """Cambia las apariciones de term en la hoja, en un solo paso de deshacer. Devuelve cuántas. Se hallan todas
+        antes de cambiar ninguna: «(?<!X)foo» en «foofoo» cambia las dos, como las muestra Buscar. choose(hits) ->
+        las que se cambian (la vista previa de Reemplazar todo); sin él, todas."""
+        hits = self.matches(term, new, whole, case, regex)
+        hits = choose(hits) if choose else hits
+        edit = QTextCursor(self.document())
         edit.beginEditBlock()
-        while True:
-            cursor = self._find(term, cursor, False, whole, case, regex)
-            if cursor.isNull():
-                break
-            text = self._replacement(term, new, cursor, case, regex)
-            if text is not None:
-                cursor.insertText(text, cursor.charFormat())
-                count += 1
+        self.apply_matches(self.document(), hits)
         edit.endEditBlock()
-        return count
+        return len(hits)
 
     def join_next(self):
         """Une el párrafo del cursor con el siguiente, con un espacio entre los dos: arregla un párrafo partido

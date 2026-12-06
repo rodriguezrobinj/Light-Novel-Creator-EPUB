@@ -2,21 +2,126 @@
 
 import json
 import queue
+import xml.etree.ElementTree as ET
+import zipfile
 
 import shiboken6
 from PySide6.QtGui import QAction, QTextCursor
 
-from lnc.motor import convert
+from lnc.motor import convert, faithful
 from lnc.qt import qtk
 from lnc.qt import theme
 from lnc.qt.qtk import messagebox
-from lnc.editor.speech import Speaker
+from lnc.editor.speech import RATES, Speaker
+from lnc.editor.editor.document import _matches
 
 from .settings import SUGGEST_AHEAD
 
 
+GRAMMAR_KINDS = frozenset({"grammar", "grammar-style"})  # avisos de LanguageTool (grammar.KINDS)
+
+
 class LanguageToolsMixin:
     """Revisa la ortografía y lee el texto en voz alta."""
+
+    def next_misspelling(self):
+        """Revisar → Ortografía → «Falta siguiente» (Alt+F7, como Word): elige la siguiente palabra subrayada desde el
+        cursor (al final del capítulo vuelve al principio) y abre sus sugerencias."""
+        if self.web_on:  # las faltas se buscan en la hoja: lo escrito en la web, primero a ella
+            self.flush_web(lambda: (self.web_done(), self.next_misspelling()))
+            return
+        words = {w.lower() for w in self.unknown - self.ignored_words}
+        sheet = self.sheet
+        cursor = sheet.textCursor()
+        here, doc = cursor.block(), sheet.document()
+        offset = cursor.selectionEnd() - here.position()
+        block, wrapped = here, False
+        while block.isValid():
+            text = block.text()
+            for m in _matches(text, words):
+                at = qtk.u16(text, m.start())
+                if block == here and not wrapped and at < offset:
+                    continue
+                if block == here and wrapped and at >= offset:
+                    break
+                found = QTextCursor(block)
+                found.setPosition(block.position() + qtk.u16(text, m.end()))
+                found.setPosition(block.position() + at, QTextCursor.MoveMode.KeepAnchor)
+                sheet.setTextCursor(found)
+                sheet.ensureCursorVisible()
+                middle = QTextCursor(block)
+                middle.setPosition(block.position() + at + 1)
+                self.context_menu(sheet.cursorRect(middle).center())
+                return
+            if block == here and wrapped:
+                break
+            block = block.next()
+            if not block.isValid() and not wrapped:
+                block, wrapped = doc.firstBlock(), True
+        self.tell("Sin faltas de ortografía en este capítulo")
+
+    def check_chapter_grammar(self):
+        """Revisar → Gramática → «Revisar este capítulo»: LanguageTool revisa el capítulo abierto (lo que no se había
+        revisado) y F8 pasa por sus avisos con la barra de siempre."""
+        start, end = self.current or (-1, -1)
+        if start < 0:
+            self.tell("La gramática se revisa en los capítulos, no en «Contenido»")
+            return
+        changed = bool(self.sheet.changed_blocks())
+
+        def done():
+            if self.closed or not shiboken6.isValid(self.win):
+                return
+            self.load_issues()
+            self.refresh_marks()
+            count = sum(i.kind in GRAMMAR_KINDS for k, found in self.issues.items() if start <= k < end for i in found)
+            later = " · los párrafos que cambiaste se revisan al aceptar" if changed else ""
+            if count:
+                self.tell(f"Gramática: {convert.counted(count, 'aviso')} en este capítulo{later}")
+                self.next_grammar()
+            else:
+                self.tell(f"Gramática: sin avisos en este capítulo{later}")
+
+        self.tell("Revisando la gramática del capítulo…")
+        self.app.check_grammar(self.win, done, (start, end))
+
+    def next_grammar(self):
+        """F8 solo por los avisos de gramática hasta cerrar su barra, como «Diálogos sospechosos»."""
+        self.issue_kinds = GRAMMAR_KINDS
+        self.next_issue()
+
+    def set_speech_rate(self, name):
+        """Velocidad de «Leer» (speech.RATES), recordada; leyendo, vale desde el párrafo siguiente."""
+        self.app.settings["speech_rate"] = name
+        self.app.save_settings()
+        if self.speaker is not None:
+            self.speaker.rate = RATES.get(name, 0)
+        self.tell(f"Velocidad de lectura: {name.lower()}")
+
+    def set_speech_voice(self, name):
+        """Recuerda la voz y la aplica al empezar el siguiente párrafo."""
+        self.app.settings["speech_voice"] = name
+        self.app.save_settings()
+        if self.speaker is not None:
+            self.speaker.voice = name
+
+    def reading_language(self):
+        """Idioma del libro para elegir la voz: el de la ventana (Traducir lo pone) o, si sigue en «es» sin haberse
+        traducido, el dc:language del EPUB de entrada (la ventana no lo lee al abrirlo)."""
+        from lnc.ventana.translation import storage
+
+        language = self.app.lang_var.get().strip() or "es"
+        origin = self.app.book.origin
+        pdf = getattr(self.app, "pdf", None)
+        translated = bool(pdf) and storage.path(pdf).exists()  # traducido al español: no leerlo con voz inglesa
+        if origin and language == "es" and not translated:
+            try:
+                with zipfile.ZipFile(origin) as archive:
+                    _, opf, _, _, _ = faithful.package(archive)
+                return opf.findtext(f".//{faithful.DC}language", "").strip() or language
+            except (ET.ParseError, KeyError, StopIteration, ValueError, *faithful.ZIP_ERRORS):
+                pass  # sin metadatos legibles, vale el idioma de la ventana
+        return language
 
     # Ortografía en vivo
     def send_words(self, text="", words=None):
@@ -152,8 +257,11 @@ class LanguageToolsMixin:
             return
         if self.speaker is None:
             self.speaker = Speaker()
+            self.speaker.rate = RATES.get(self.app.settings.get("speech_rate"), 0)
             self.speaker.done.connect(self.read_next)
             self.speaker.failed.connect(self.reading_failed)
+        self.speaker.voice = self.app.settings.get("speech_voice") or ""
+        self.speaker.language = self.reading_language()
         if self.web_on:
             self.web_read(-1)
         else:

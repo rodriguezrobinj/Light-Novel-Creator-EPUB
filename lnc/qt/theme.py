@@ -24,7 +24,8 @@ ICONS = {"warn": "▲", "ok": "✓", "close": "✕", "menu": "▾", "menu_open":
          "frame": "▭", "right": "⇥", "join": "⤒", "scene": "❖", "nav": "☰", "search": "⌕", "read": "▷",
          "link": "↗", "doc": "🗎", "dot": "●", "minus": "−", "symbols": "Ω", "changes": "±", "stats": "Σ",
          "show": "◉", "image": "▣", "justify": "≣", "indent": "↦", "ruby": "ふ", "newline": "↵", "code": "</>", "clear": "⌫", "web": "◎",
-         "style": "¶", "table": "▦", "inlink": "⤷", "files": "▤"}
+         "style": "¶", "table": "▦", "inlink": "⤷", "files": "▤", "spell": "abc", "comment": "❝",
+         "focus": "⛶", "side": "◫", "marks": "·¶", "spacing": "↕", "reset": "↺"}
 
 # edge: borde de botones, campos y casillas; line: el de tarjetas y separadores. En claro, con el mismo gris
 # para los dos, los controles se perdían sobre el blanco (en oscuro se veían bien)
@@ -316,6 +317,10 @@ CODE = {False: {"tag": "#800000", "punct": "#800000", "attr": "#e50000", "value"
 # Colores de texto del editor (cinta → Formato → Color), como los de Word: (nombre, color o None = el del libro)
 TEXT_COLORS = [("Automático", None), ("Rojo", "#c00000"), ("Azul", "#1f5fbf"), ("Verde", "#2e7d32"),
                ("Gris", "#6b6b6b"), ("Morado", "#7030a0"), ("Naranja", "#c55a11")]
+# Resaltado (color de fondo) de «Formato → Resaltado»: claros, con la letra oscura encima también en el tema oscuro
+HIGHLIGHT_INK = LIGHT["ink"]  # letra sobre un resaltado sin color propio: oscura, como en los lectores
+HIGHLIGHTS = [("Amarillo", "#fff59d"), ("Verde", "#c8f7c5"), ("Celeste", "#b3e5fc"), ("Rosa", "#f8bbd0"),
+              ("Gris", "#e0e0e0")]
 
 
 def code_colors(dark):

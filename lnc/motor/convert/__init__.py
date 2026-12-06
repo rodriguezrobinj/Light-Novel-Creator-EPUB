@@ -294,6 +294,7 @@ from .quality import (
     _name_variants,
     _one_apart,
     _remojibake,
+    broken_links,
     export_report,
     quality_report,
     quality_score,

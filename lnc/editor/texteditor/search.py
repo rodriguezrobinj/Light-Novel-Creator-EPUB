@@ -1,10 +1,12 @@
 """Búsqueda, reemplazo y consultas guardadas."""
 
+import collections
+import contextlib
 import json
 
 import shiboken6
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -17,11 +19,24 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from lnc.editor.editor.sheet_editing import EditingMixin
 from lnc.motor import convert
 from lnc.qt import qtk
 from lnc.qt import theme
 from lnc.qt.qtk import Dialog, messagebox
 from lnc.qt.qtk import button as _button, label as _label, row as _row
+
+PREVIEW = True  # vista previa con casillas antes de reemplazar en el libro (las pruebas la quitan)
+
+
+@contextlib.contextmanager
+def _waiting():
+    """Cursor de espera mientras se recorren los capítulos: la ventana no responde ese rato."""
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
 
 
 class SearchMixin:
@@ -51,7 +66,7 @@ class SearchMixin:
             (widget.toggled if widget is self.regex_box else widget.textChanged).connect(lambda _: self.regex_error())
         close = _button("✕", lambda: (bar.hide(), self.focus_page()))
         close.setToolTip("Cerrar (Esc)")
-        all_btn = _button("Ver todos", self.show_all_matches)
+        all_btn = self.find_all_btn = _button("Ver todos", self.show_all_matches)
         all_btn.setToolTip("Lista de todos los resultados del libro")
         bar.setLayout(_row(self.find_entry, qtk.ArrowButton(-1, lambda: self.find(-1), "Anterior"),
                            qtk.ArrowButton(1, lambda: self.find(1), "Siguiente"),
@@ -63,11 +78,46 @@ class SearchMixin:
         bar.hide()
         return bar
 
+    def bind_find_keys(self, code):
+        """Ctrl+F y Ctrl+H en un editor de código (HTML o CSS): no pasa por Sheet.keyPressEvent, y uno de ventana
+        chocaría con el de la hoja web (dos atajos iguales a la vez: Qt no dispara ninguno)."""
+        for key, replace in (("Ctrl+F", False), ("Ctrl+H", True)):
+            QShortcut(QKeySequence(key), code, lambda r=replace: self.show_find_bar(r),
+                      context=Qt.ShortcutContext.WidgetShortcut)
+
+    def code_target(self):
+        """El editor de código donde está el usuario: el panel de CSS con el foco o la vista Código HTML; None si
+        es la hoja (o la web)."""
+        css = getattr(self, "_css_code", None)
+        if self.css_panel_focused() and css is not None and shiboken6.isValid(css):
+            return css
+        return self.code if self.code.isVisible() else None
+
+    def find_code(self):
+        """El editor de código donde busca la barra (el que tenía el foco al abrirla, si sigue a la vista), o None:
+        la hoja y los demás capítulos."""
+        target = getattr(self, "find_in", None)
+        if target is not None and shiboken6.isValid(target) and target.isVisible():
+            return target
+        if target is not None:  # se cerró (el panel de CSS): seguir en el libro cambiaría sin avisar qué se reemplaza
+            self.find_in = None
+            self.find_frame.hide()
+            self.tell("Se cerró el código en el que buscabas: Ctrl+F para buscar de nuevo")
+            QApplication.beep()
+            return False
+        return self.code if self.code.isVisible() else None
+
     def show_find_bar(self, replace):
+        self.find_in = self.code_target()  # antes de hide_bars: el foco aún está en el código
         self.hide_bars()
         self.find_frame.show()
-        cursor = self.sheet.textCursor()
-        chosen = self.web.page().selectedText() if self.web_on else cursor.selectedText()
+        cursor = (self.find_in or self.sheet).textCursor()
+        chosen = self.web.page().selectedText() if self.web_on and not self.find_in else cursor.selectedText()
+        in_code = self.find_in is not None
+        self.find_entry.setPlaceholderText("Buscar en el CSS" if in_code and self.find_in is not self.code
+                                           else "Buscar en el código" if in_code else "Buscar en el libro")
+        for widget in (self.find_all_btn, self.saved_btn):  # recorren el libro, no el código
+            widget.setEnabled(not in_code)
         if chosen and "\u2029" not in chosen and "\n" not in chosen:
             self.find_entry.setText(chosen)
         (self.replace_entry if replace and self.find_entry.text() else self.find_entry).setFocus()
@@ -115,6 +165,11 @@ class SearchMixin:
         term = self.find_entry.text()
         if not term or self.regex_error():
             return False
+        code = self.find_code()
+        if code is False:
+            return False
+        if code is not None:
+            return self.code_find(code, term, delta)
         if self.web_on:
             self.web_find(delta)
             return True
@@ -134,6 +189,34 @@ class SearchMixin:
         self.find_info.setText("Sin resultados")
         QApplication.beep()
         return False
+
+    def code_find(self, code, term, delta):
+        """Siguiente (o anterior) aparición en el editor de código; al acabarse, vuelve a empezar en él: el código
+        es solo el de este capítulo (o la hoja de estilo)."""
+        whole, case, regex = self.find_options()
+        found = EditingMixin._find(code, term, code.textCursor(), delta < 0, whole, case, regex)
+        if found.isNull():
+            start = QTextCursor(code.document())
+            start.movePosition(QTextCursor.MoveOperation.End if delta < 0 else QTextCursor.MoveOperation.Start)
+            found = EditingMixin._find(code, term, start, delta < 0, whole, case, regex)
+        if found.isNull():
+            self.find_info.setText("Sin resultados")
+            QApplication.beep()
+            return False
+        code.setTextCursor(found)
+        code.ensureCursorVisible()
+        self.find_info.setText("")
+        return True
+
+    def code_replace_all(self, code, term, new):
+        """Reemplazar todo en el editor de código, sin vista previa (es un solo texto a la vista): un paso de
+        deshacer."""
+        hits = EditingMixin.matches(code, term, new, *self.find_options())
+        edit = QTextCursor(code.document())
+        edit.beginEditBlock()
+        EditingMixin.apply_matches(code.document(), hits)
+        edit.endEditBlock()
+        self.find_info.setText(convert.counted(len(hits), "reemplazo"))
 
     def web_find(self, delta, fresh=False, count=None, pattern=None):
         """Buscar en la hoja web: la expresión de Python sobre el texto de cada párrafo (lo mismo que en la hoja) y
@@ -183,7 +266,24 @@ class SearchMixin:
 
     def replace_one(self):
         """Cambia la aparición elegida y busca la siguiente, como Word."""
-        if self.regex_error():
+        term = self.find_entry.text()
+        if not term or self.regex_error():
+            return
+        code = self.find_code()
+        if code is False:
+            return
+        if code is not None:  # lo elegido, si es un resultado, cambia; luego al siguiente
+            cursor, (whole, case, regex) = code.textCursor(), self.find_options()
+            # resultado de verdad: el que hallaría Buscar desde su inicio («Palabra completa»: no «foo» en «foobar»)
+            start = QTextCursor(code.document())
+            start.setPosition(cursor.selectionStart())
+            hit = EditingMixin._find(code, term, start, False, whole, case, regex)
+            if cursor.hasSelection() and (hit.selectionStart(), hit.selectionEnd()) == (cursor.selectionStart(),
+                                                                                         cursor.selectionEnd()):
+                text = EditingMixin._replacement(term, self.replace_entry.text(), cursor, case, regex)
+                if text is not None:
+                    cursor.insertText(text)
+            self.find(1)
             return
         if self.web_on:
             self.web_replace()
@@ -210,21 +310,146 @@ class SearchMixin:
         self.web.call("texts", done=got)
 
     def replace_everywhere(self):
-        """Cambia todas las apariciones en todos los capítulos; cada capítulo, un paso de su deshacer."""
+        """Cambia las apariciones de todos los capítulos que se dejen marcadas en la vista previa; cada capítulo, un
+        paso de su deshacer."""
         term, new = self.find_entry.text(), self.replace_entry.text()
         if not term or self.regex_error():
+            return
+        if (code := self.find_code()) is False:
+            return
+        if code is not None:
+            self.code_replace_all(code, term, new)
             return
         if self.web_on:  # en las hojas de Qt de cada capítulo, con lo escrito en la web, y luego otra vez la web
             self.flush_web(lambda: (self.web_done(), self.replace_everywhere(), self.load_web()))
             return
-        here, total = self.current, 0
-        for _, start, end, _ in self.sections:
-            if self.find_pattern().search(self.searchable(start, end)):
-                self.open_section(start, end)
-                total += self.sheet.replace_all(term, new, *self.find_options())
-        self.open_section(*here)
-        self.find_info.setText(f"{convert.counted(total, 'reemplazo')}")
-        self.mark_changed()
+        entry = {"name": "", "find": term, "replace": new, "whole": self.whole_box.isChecked(),
+                 "case": self.case_box.isChecked(), "regex": self.regex_box.isChecked()}
+        plan = self.choose_matches("Reemplazar todo", [entry])
+        if plan is False:
+            return
+        here, total, self.plan_kept = self.current, 0, 0
+        with _waiting():  # cargar o cambiar cada capítulo tarda un par de segundos en un libro
+            for _, start, end, _ in self.sections:
+                # «Contenido» no: refleja los títulos, que ya cambian en sus capítulos (y lo desmarcado volvía por él)
+                if start >= 0 and self.find_pattern().search(self.searchable(start, end)):
+                    self.open_section(start, end, quiet=True)
+                    total += self.sheet.replace_all(term, new, *self.find_options(), choose=self.planned(plan, start, 0))
+            self.open_section(*here)
+            self.find_info.setText(f"{convert.counted(total, 'reemplazo')}" + self.kept_note())
+            self.mark_changed()
+
+    def preview_matches(self, entries):
+        """Lo que cambiarían entries (búsquedas en orden) en el libro, sin cambiar nada: ([(capítulo, inicio, n.º de
+        búsqueda, hit de Sheet.matches)], {(inicio, n.º de búsqueda): hits}). Cada búsqueda mira una copia del
+        capítulo con las anteriores ya hechas, como quedará al aplicarlas."""
+        here, rows, plan = self.current, [], {}
+        compiled = [self.compile_search(e["find"], e["whole"], e["case"], e["regex"]) for e in entries]
+        for title, start, end, _ in self.sections:
+            if start < 0 or not any(pat.search(self.searchable(start, end)) for pat in compiled):
+                continue
+            if (start, end) not in self.pages:  # cargado de paso: el reemplazo lo usa sin volver a cargarlo
+                self.open_section(start, end, quiet=True)
+            copy = self.pages[(start, end)]["doc"].clone()
+            for i, e in enumerate(entries):
+                hits = self.sheet.matches(e["find"], e["replace"], e["whole"], e["case"], e["regex"], doc=copy)
+                plan[(start, i)] = (hits, set())
+                rows += [(title, start, i, hit) for hit in hits]
+                self.sheet.apply_matches(copy, hits)
+        if here is not None and here != self.current:
+            self.open_section(*here)
+        return rows, plan
+
+    def planned(self, plan, start, i):
+        """choose de Sheet.replace_all para la búsqueda i en el capítulo start según la vista previa: lo marcado. Un
+        párrafo que ya no está como en la vista previa (cambió porque se desmarcó algo de una búsqueda anterior) no
+        se toca: no se cambia nada que no se haya visto; plan None (sin vista previa): todo."""
+        if plan is None:
+            return None
+        shown, off = plan.get((start, i), ([], set()))
+        before = collections.defaultdict(list)
+        for hit in shown:
+            before[hit[0]].append(hit[1:])
+
+        def choose(hits):
+            now, keep = collections.defaultdict(list), []
+            for hit in hits:
+                now[hit[0]].append(hit)
+            for number, found in now.items():
+                if [h[1:] for h in found] != before.get(number):
+                    self.plan_kept += len(found)
+                    continue
+                keep += [h for h in found if (h[0], h[1]) not in off]
+            return keep
+        return choose
+
+    def kept_note(self):
+        """« · N sin cambiar» si la vista previa dejó párrafos que cambiaron por una búsqueda anterior desmarcada."""
+        n = getattr(self, "plan_kept", 0)
+        return f" · {n} sin cambiar: dependían de otra desmarcada" if n else ""
+
+    def choose_matches(self, title, entries):
+        """Vista previa antes de reemplazar en el libro: cada aparición con su capítulo y lo de alrededor, todas
+        marcadas. Devuelve el plan para planned ({(capítulo, n.º de búsqueda): (hits, {(párrafo, n.º) desmarcados})}),
+        None sin vista previa (se cambia todo) o False si se cancela."""
+        if not PREVIEW:
+            return None
+        with _waiting():  # cargar o cambiar cada capítulo tarda un par de segundos en un libro
+            rows, plan = self.preview_matches(entries)
+        if not rows:
+            return plan
+        win = self.matches_window = Dialog(self.win)
+        win.setWindowTitle(title)
+        win.resize(theme.DIALOG["m"][0], 460)
+        listing = QListWidget()
+        listing.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        listing.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # con barra, Qt no recorta con «…»
+        chapters = len({r[1] for r in rows})
+        for chapter, start, i, (number, n, text, a, b, new) in rows:
+            a, b = qtk.from_u16(text, a), qtk.from_u16(text, b)
+            before = ("…" if a > 40 else "") + text[max(0, a - 40):a]
+            after = text[b:b + 40] + ("…" if len(text) > b + 40 else "")
+            name = f"{entries[i]['name']} · " if len(entries) > 1 else ""
+            item = QListWidgetItem(f"{chapter} · {name}{before}[{text[a:b]} → {new}]{after}")
+            item.setToolTip(text)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked)
+            item.setData(Qt.ItemDataRole.UserRole, (start, i, number, n))
+            listing.addItem(item)
+
+        def count():
+            n = sum(listing.item(r).checkState() == Qt.CheckState.Checked for r in range(listing.count()))
+            ok.setText(f"Reemplazar ({n})")
+            ok.setEnabled(n > 0)
+
+        def mark_all(on):
+            listing.blockSignals(True)  # una cuenta al final, no una por casilla (miles en un libro)
+            for r in range(listing.count()):
+                listing.item(r).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+            listing.blockSignals(False)
+            count()
+
+        ok = _button("", win.accept, "primary")
+        listing.itemChanged.connect(lambda _: count())
+        count()
+        win.parts = {"list": listing, "ok": ok}
+        column = QVBoxLayout(win)
+        m = theme.SPACE["pad"]
+        column.setContentsMargins(m, m, m, m)
+        column.setSpacing(theme.SPACE["gap"])
+        column.addWidget(_label(f"{convert.counted(len(rows), 'aparición', 'apariciones')} en "
+                                f"{convert.counted(chapters, 'capítulo')}. Desmarca las que no quieras cambiar.",
+                                "muted"))
+        column.addWidget(listing, 1)
+        column.addLayout(_row(_button("Marcar todas", lambda: mark_all(True)),
+                              _button("Ninguna", lambda: mark_all(False)), 1, ok, _button("Cancelar", win.reject)))
+        if not win.exec():
+            return False
+        for r in range(listing.count()):
+            if listing.item(r).checkState() != Qt.CheckState.Checked:
+                start, i, number, n = listing.item(r).data(Qt.ItemDataRole.UserRole)
+                plan[(start, i)][1].add((number, n))
+        return plan
 
     # Buscar: opciones, búsquedas guardadas y todos los resultados
     def find_options(self):
@@ -356,36 +581,41 @@ class SearchMixin:
                 messagebox.showwarning("Búsquedas guardadas", f"«{entry['name']}»: {err}", parent=self.win)
                 return []
             compiled.append((entry, self.compile_search(entry["find"], entry["whole"], entry["case"], entry["regex"])))
-        here, counts, batch = self.current, [0] * len(compiled), []
-        for _, start, end, _ in self.sections:
-            if start < 0:  # «Contenido» refleja títulos que ya están en sus capítulos
-                continue
-            text = self.searchable(start, end)
-            if not any(pat.search(text) for _, pat in compiled):
-                continue
-            self.open_section(start, end)
-            # Todas las búsquedas del capítulo dentro de un solo bloque de edición: Ctrl+Z las deshace de una vez
-            edit = QTextCursor(self.sheet.document())
-            self._batch_undo = batch
-            edit.beginEditBlock()
-            try:
-                for i, (entry, _) in enumerate(compiled):
-                    counts[i] += self.sheet.replace_all(entry["find"], entry["replace"],
-                                                        entry["whole"], entry["case"], entry["regex"])
-            finally:
+        plan = self.choose_matches("Búsquedas guardadas", entries)
+        if plan is False:
+            return []
+        here, counts, batch, self.plan_kept = self.current, [0] * len(compiled), [], 0
+        with _waiting():  # cargar o cambiar cada capítulo tarda un par de segundos en un libro
+            for _, start, end, _ in self.sections:
+                if start < 0:  # «Contenido» refleja títulos que ya están en sus capítulos
+                    continue
+                text = self.searchable(start, end)
+                if not any(pat.search(text) for _, pat in compiled):
+                    continue
+                self.open_section(start, end, quiet=True)
+                # Todas las búsquedas del capítulo dentro de un solo bloque de edición: Ctrl+Z las deshace de una vez
+                edit = QTextCursor(self.sheet.document())
+                self._batch_undo = batch
+                edit.beginEditBlock()
                 try:
-                    edit.endEditBlock()
+                    for i, (entry, _) in enumerate(compiled):
+                        counts[i] += self.sheet.replace_all(entry["find"], entry["replace"], entry["whole"],
+                                                            entry["case"], entry["regex"],
+                                                            choose=self.planned(plan, start, i))
                 finally:
-                    self._batch_undo = None
-        if batch:
-            self.book_undo.append(batch if len(batch) > 1 else batch[0])
-            self.book_redo.clear()
-        self.open_section(*here)
-        self.mark_changed()
+                    try:
+                        edit.endEditBlock()
+                    finally:
+                        self._batch_undo = None
+            if batch:
+                self.book_undo.append(batch if len(batch) > 1 else batch[0])
+                self.book_redo.clear()
+            self.open_section(*here)
+            self.mark_changed()
         self.sync_undo()
         total = sum(counts)
         details = " · ".join(f"{e['name']}: {n}" for e, n in zip(entries, counts))
-        self.tell(f"Búsquedas aplicadas ({convert.counted(total, 'reemplazo')}): {details}")
+        self.tell(f"Búsquedas aplicadas ({convert.counted(total, 'reemplazo')}): {details}{self.kept_note()}")
         return counts
 
     def manage_saved_searches(self):

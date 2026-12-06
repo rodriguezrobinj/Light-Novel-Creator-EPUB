@@ -34,9 +34,18 @@ from lnc.ventana.report import issue_key as _issue_key
 from lnc.ventana.rows import ON
 
 from .history import history_entry
+from .language_tools import GRAMMAR_KINDS
 from .settings import FRONT
 
 DIALOG_KINDS = frozenset({"dialog", "dialog-quotes", "dialog-case"})  # avisos de convert.TYPOS sobre diálogos
+COMMENT_KINDS = frozenset({"comment"})
+NAME_KINDS = frozenset({"glossary", "name-variant", "honorific"})  # pasada de glosario y nombres
+ECHO_KINDS = frozenset({"echo", "repeated", "duplicate"})  # pasada de ecos y repeticiones
+# Lo que dice F8 al acabar un repaso filtrado (issue_kinds)
+DONE_MESSAGES = {DIALOG_KINDS: "No quedan diálogos sospechosos", COMMENT_KINDS: "No quedan comentarios",
+                 GRAMMAR_KINDS: "No quedan avisos de gramática",
+                 NAME_KINDS: "No quedan avisos de glosario ni de nombres",
+                 ECHO_KINDS: "No quedan ecos ni repeticiones"}
 
 
 def _ask_note(parent, note):
@@ -141,7 +150,13 @@ class ReviewsMixin:
         page = self.pages.get(self.current, {})
         # la línea de un paso de deshacer de otra vez (replay_history) no es la del libro: sus avisos no valen
         loaded = page.setdefault("loaded", {line for _, line in page.get("lines", ())}) if page else ()
-        return list(self.issues[k]) if original in loaded and editor.block_lines(block) == [original] else []
+        if original in loaded and editor.block_lines(block) == [original]:
+            return list(self.issues[k])
+        # el comentario del revisor sigue con su párrafo aunque se edite (no en el trozo nuevo de un Intro, que hereda
+        # su origen): puesto en uno ya editado, no se veía ni contaba
+        if block.previous().isValid() and editor.source_of(block.previous()) == k:
+            return []
+        return [i for i in self.issues[k] if i.kind == "comment"]
 
     def block_issue(self, block):
         kinds = getattr(self, "issue_kinds", None)  # «Diálogos sospechosos»: F8 solo pasa por esos
@@ -150,7 +165,11 @@ class ReviewsMixin:
 
     def next_dialog(self):
         """Revisar → «Diálogos sospechosos»: F8 recorre solo los avisos de diálogos hasta cerrar su barra."""
-        self.issue_kinds = DIALOG_KINDS
+        self.next_of(DIALOG_KINDS)
+
+    def next_of(self, kinds):
+        """Avisos ▾ → una pasada temática (diálogos, glosario y nombres, ecos): F8 solo por esos hasta cerrar su barra."""
+        self.issue_kinds = kinds
         self.next_issue()
 
     def next_any_issue(self):
@@ -228,6 +247,7 @@ class ReviewsMixin:
         self.sheet.setExtraSelections(selections)
         self.sheet.set_bars(changed, colors["changed"])
         self.counts = len(changed), issues
+        self.comment_count = len(nav["Comentarios"])
         self.show_counts()
         self.nav_entries = nav
         self.refill_nav()
@@ -248,6 +268,10 @@ class ReviewsMixin:
         self.issues_menu.actions()[0].setText(convert.counted(issues, "aviso", "avisos") + " en este capítulo")
         self.changes_btn.setText(f"Cambios ({changed})" if changed else "Cambios")
         self.issues_btn.setText(f"Avisos ({issues})" if issues else "Avisos")
+        comments = getattr(self, "comment_count", 0)
+        self.comments_menu.actions()[0].setText(convert.counted(comments, "comentario", "comentarios")
+                                                + " en este capítulo")
+        self.comments_btn.setText(f"Comentario ({comments})" if comments else "Comentario")
 
     def goto_block(self, block):
         cursor = self.sheet.textCursor()
@@ -311,7 +335,10 @@ class ReviewsMixin:
                 block = block.next()
         self.issue_frame.hide()
         self.issue_kinds = None
-        self.tell("No quedan diálogos sospechosos" if kinds else "No quedan avisos sin arreglar")
+        done = DONE_MESSAGES.get(kinds, "No quedan avisos sin arreglar")
+        if kinds == ECHO_KINDS and not self.app.echoes_var.get():  # sin la opción, el informe no busca ecos
+            done += "; los ecos se activan en Opciones"  # corto: entero, «… → «Buscar ecos»» salía cortado
+        self.tell(done)
 
     def goto_issue(self, issue):
         """Va al aviso del informe de calidad: su capítulo, su párrafo y su trozo. Si el párrafo ya se cambió en el
@@ -400,9 +427,15 @@ class ReviewsMixin:
     def edit_comment(self, block):
         """Clic derecho → «Comentario…»: pone, cambia o (vacío) quita el comentario del párrafo."""
         k = editor.source_of(block)
+        # uno nuevo (Intro) hereda el origen del de arriba: su comentario iría al párrafo de arriba
+        split = block.previous().isValid() and editor.source_of(block.previous()) == k
+        if k is None or split or not editor._is_text(block):  # se preguntaba y luego no se guardaba
+            QApplication.beep()
+            self.tell("Los comentarios van en párrafos del libro: en uno nuevo, acepta antes los cambios")
+            return
         old = next((i for i in self.issues.get(k, []) if i.kind == "comment"), None)
         note = _ask_note(self.win, old.problem if old else "")
-        if note is None or k is None:
+        if note is None:
             return
         self.app.set_comment(k, note)
         self.drop_issues(k, lambda i: i.kind == "comment")
@@ -412,13 +445,44 @@ class ReviewsMixin:
         self.refresh_marks()
         self.tell("Comentario guardado" if note.strip() else "Comentario quitado")
 
+    def comment_here(self):
+        """Revisar → Comentario → «Añadir o editar…»: el comentario del párrafo del cursor."""
+        if self.web_on:  # el párrafo del cursor de la web, en la hoja
+            self.flush_web(lambda: (self.web_done(), self.comment_here()))
+            return
+        self.edit_comment(self.sheet.textCursor().block())
+
+    def next_comment(self):
+        """F8 solo por los comentarios del revisor hasta cerrar su barra."""
+        self.issue_kinds = COMMENT_KINDS
+        self.next_issue()
+
+    def clear_comments(self):
+        """Quita, tras preguntar, los comentarios del revisor de los párrafos de este capítulo."""
+        start, end = self.current or (-1, -1)
+        found = [i for k, issues in self.issues.items() if start <= k < end for i in issues if i.kind == "comment"]
+        if not found:
+            self.tell("No hay comentarios en este capítulo")
+            return
+        if not messagebox.askyesno("Comentarios", f"¿Quitar {convert.counted(len(found), 'comentario')} de este "
+                                   "capítulo? No se puede deshacer.", parent=self.win):
+            return
+        for issue in found:
+            self.app.remove_comment(issue)
+            self.drop_issues(issue.block, lambda i, gone=issue: i is gone)
+        if getattr(self, "shown_issue", None) in found:
+            self.issue_frame.hide()
+        self.refresh_marks()
+        self.tell(f"{convert.counted(len(found), 'comentario quitado', 'comentarios quitados')}")
+
     def update_review(self):
         """Botón ✓ de la cinta: marcado si el capítulo de ahora está revisado, con la cuenta («✓ 3/25»)."""
         if not shiboken6.isValid(self.review_btn):
             return
         done, total = self.app.update_reviewed()
         item = str(self.current[0]) if self.current else ""
-        self.review_btn.setText("✓" if self.ribbon_level >= 3 else f"✓ Revisado · {done}/{total}")
+        short = self.ribbon_level >= 3 or getattr(self, "focused", False)  # en la barra de abajo, solo la marca
+        self.review_btn.setText("✓" if short else f"✓ Revisado · {done}/{total}")
         self.review_btn.setToolTip(f"Capítulos revisados: {done} de {total}. Marca este como revisado y pasa al "
                                    "siguiente sin revisar (Ctrl+Intro)")
         self.review_btn.setChecked(bool(item and self.app.tree.exists(item) and self.app.tree.set(item, "ok")))
@@ -642,6 +706,12 @@ class ReviewsMixin:
             menu.addAction("Editar nota…", lambda: self.note_dialog(note))
             menu.addAction("Quitar nota", lambda: self.on_sheet(lambda: self.sheet.set_note("", note[:2])))
             menu.addSeparator()
+        ruby = sheet.ruby_at(here.position())
+        if ruby:  # furigana: cambiar su lectura o quitarlo dejando el texto base
+            at = here.position()
+            menu.addAction("Editar furigana…", lambda: self.add_ruby(at))
+            menu.addAction("Quitar furigana", lambda: self.on_sheet(lambda: self.sheet.set_ruby(at, "")))
+            menu.addSeparator()
         tbl = sheet.table_at(here.block())
         if tbl:  # tabla de la hoja: editarla visualmente o quitarla entera
             menu.addAction("Editar tabla…", lambda t=tbl: self.table_dialog(t))
@@ -650,10 +720,7 @@ class ReviewsMixin:
         block = here.block()
         for name in editor.objects_of(block):
             if name.startswith("Ilustración "):
-                k = int(name.split()[1])
-                menu.addAction("Cambiar ilustración…", lambda k=k: self.change_picture(k)).setToolTip(
-                    "Para moverla, córtala (Ctrl+X) y pégala donde vaya")
-                menu.addSeparator()
+                self.picture_menu(menu, int(name.split()[1]))
         offset = here.position() - block.position()
         colors = theme.level_colors(self.app.dark)  # de texto: el naranja del subrayado se leía a 3:1
         for issue in self.block_issues(block):
@@ -691,7 +758,7 @@ class ReviewsMixin:
         if word and word.isalpha() and word not in self.unknown - self.ignored_words and self.app.spanish():
             found = editor.synonyms(word)
             if found:
-                sub = menu.addMenu("Sinónimos")
+                sub = menu.addMenu(editor.synonyms_title(word))  # «Sinónimos de «correr»»: verbo conjugado
                 for synonym in found:
                     shown = editor.match_case(word, synonym)
                     sub.addAction(shown, lambda s=shown: self.replace_word(word_cursor, s))
@@ -703,12 +770,15 @@ class ReviewsMixin:
         if target:
             menu.addAction("Añadir al glosario de la serie", lambda t=target: self.add_to_glossary(t))
             menu.addAction("Ver todas las apariciones en el libro", lambda t=target: self.find_all_in_book(t))
+        self.assistant_menu(menu, block)
         if menu.actions() and not menu.actions()[-1].isSeparator():
             menu.addSeparator()
         selection = sheet.textCursor().hasSelection()
         for item in (("Deshacer", sheet.undo, doc.isUndoAvailable()), ("Rehacer", sheet.redo, doc.isRedoAvailable()),
                      None, ("Cortar", sheet.cut, selection), ("Copiar", sheet.copy, selection),
-                     ("Pegar", sheet.paste, sheet.canPaste()), None, ("Seleccionar todo", sheet.selectAll, True)):
+                     ("Pegar", sheet.paste, sheet.canPaste()),
+                     ("Pegar sin formato\tCtrl+Alt+V", sheet.paste_plain, bool(QApplication.clipboard().text().strip())),
+                     None, ("Seleccionar todo", sheet.selectAll, True)):
             if item is None:
                 menu.addSeparator()
             else:

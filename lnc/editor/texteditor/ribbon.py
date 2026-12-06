@@ -1,38 +1,26 @@
 """Cinta de herramientas y selector de capítulos."""
 
+import threading
 import time
 
 import shiboken6
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication,
-    QCheckBox,
-    QComboBox,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLineEdit,
-    QListWidget,
-    QMenu,
-    QSizePolicy,
-    QStackedWidget,
-    QTabBar,
-    QLayout,
-    QToolButton,
-    QVBoxLayout,
-    QWidget,
-    QWidgetAction,
+    QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLayout,
+    QMenu, QSizePolicy, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 from lnc.motor import convert
-from lnc.editor import editor
+from lnc.editor import editor, speech
+from lnc.editor.speech import RATES
 from lnc.ventana import palette
 from lnc.qt import qtk
 from lnc.qt import theme
 from lnc.qt.qtk import attach as _attach, label as _label, row as _row
 
 from .settings import CHAPTER_WIDTHS, GLYPH, SMALL_GLYPH, STYLES, WEB_TAGS
+from .reviews import ECHO_KINDS, NAME_KINDS
 
 
 # Rayas de los iconos de alineación: (inicio, largo) de cada una, en fracción del ancho
@@ -40,6 +28,52 @@ ALIGN_LINES = {theme.ICONS["left"]: [(0, 1), (0, 0.6), (0, 1), (0, 0.6)],
                theme.ICONS["center"]: [(0, 1), (0.2, 0.6), (0, 1), (0.2, 0.6)],
                theme.ICONS["right"]: [(0, 1), (0.4, 0.6), (0, 1), (0.4, 0.6)],
                theme.ICONS["justify"]: [(0, 1), (0, 1), (0, 1), (0, 1)]}
+
+
+class _VoiceBox(QComboBox):
+    voices_ready = Signal(object)
+
+    def __init__(self, settings):
+        super().__init__()
+        self.settings = settings
+        self.requested = False
+        self.setAccessibleName("Voz")
+        self.addItem("Automática", "")
+        self.setToolTip("Voz de «Leer»: «Automática» elige una del idioma del libro")
+        self.setItemData(0, self.toolTip(), Qt.ItemDataRole.ToolTipRole)
+        self.setMinimumWidth(self.sizeHint().width())
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.voices_ready.connect(self.add_voices)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.requested:
+            self.requested = True
+            threading.Thread(target=self.load_voices, daemon=True).start()
+
+    def load_voices(self):
+        voices = speech.installed_voices()
+        if shiboken6.isValid(self):
+            try:
+                self.voices_ready.emit(voices)
+            except RuntimeError:
+                pass  # la ventana se cerró durante la consulta
+
+    def add_voices(self, voices):
+        popup = self.view().isVisible()
+        if popup:
+            self.hidePopup()
+        for name, culture in voices:
+            short = name.removeprefix("Microsoft ").removesuffix(" Desktop")
+            label = f"{short} ({culture})" if culture else short
+            self.addItem(label, name)
+            self.setItemData(self.count() - 1, label, Qt.ItemDataRole.ToolTipRole)
+        if voices:
+            labels = (self.itemText(n) for n in range(self.count()))
+            self.view().setMinimumWidth(max(self.fontMetrics().horizontalAdvance(label) for label in labels) + 24)
+        self.setCurrentIndex(max(0, self.findData(self.settings.get("speech_voice", ""))))
+        if popup:
+            self.showPopup()
 
 
 def _glyph_icon(glyph, color, size=GLYPH):
@@ -244,8 +278,11 @@ class RibbonMixin:
             return False
 
         qtk.watch(self.format_painter_btn, painter_event)
-        # Un único grupo «Edición» reúne Deshacer/Rehacer, Buscar y Copiar formato
-        self.edit_group = group("Edición", [undo_col, self.find_btn, self.format_painter_btn])
+        # con glifo: al estrecharse la cinta pierde el texto (con él, a 1200 px la cinta se compactaba un nivel más)
+        paste_plain = tool("Sin formato", "Pegar sin formato: solo el texto, sin cursiva, colores ni enlaces "
+                           "(Ctrl+Alt+V)", lambda: self.do("paste_plain"), glyph="clear", level=1)
+        paste_plain.setAccessibleName("Pegar sin formato")
+        self.edit_group = group("Edición", [undo_col, self.find_btn, self.format_painter_btn, paste_plain])
         self.bold_btn = tool("N", "Negrita (Ctrl+N)", lambda: self.do("toggle_bold"), True, bold_font)
         self.italic_btn = tool("K", "Cursiva (Ctrl+K)", lambda: self.do("toggle_italic"), True, italic_font)
         self.case_btn = tool("Aa Mayúsculas", "Mayúsculas y minúsculas (Mayús+F3)", lambda: self.do("change_case"), short="Aa",
@@ -280,7 +317,15 @@ class RibbonMixin:
         shrink = tool("A⁻", "Reducir la letra (Ctrl+Mayús+<)", lambda: self.do("grow_font", -1))
         self.color_btn, _ = menu_tool("Color ▾", "Color del texto elegido",
                                       [(name, lambda c=color: self.do("set_color", c)) for name, color in theme.TEXT_COLORS])
-        letter = [self.family_box], [grow, shrink, self.color_btn]
+        mono_font = QFont("Consolas", 10)
+        self.mono_btn = tool("Mono", "Letra monoespaciada (<code>): pantallas de estado, mensajes de chat, texto del "
+                             "sistema", lambda: self.do("toggle_mono"), True, mono_font)
+        self.highlight_btn, _ = menu_tool("Resaltado ▾", "Color de fondo del texto elegido, como un rotulador",
+                                          [(name, lambda c=color: self.do("set_highlight", c))
+                                           for name, color in theme.HIGHLIGHTS]
+                                          + [None, ("Sin resaltado", lambda: self.do("set_highlight", None))])
+        self.compact.append((self.highlight_btn, "Resaltado", "Fondo", 1))  # si la cinta no cabe
+        letter = [self.family_box, self.mono_btn], [grow, shrink, self.color_btn, self.highlight_btn]
         self.style = QComboBox()
         self.style.addItems(STYLES)
         self.style.setToolTip("Estilo del párrafo: capítulo, subtítulo, título 3 y 4 o cita (Ctrl+T: capítulo o normal)")
@@ -322,12 +367,26 @@ class RibbonMixin:
 
         page("Formato")
         group("Letra", *letter)
-        group("Limpiar", [tool("Borrar\nformato", "Quita cursiva, negrita, subrayado, tamaño y color de lo elegido; los "
-                               "enlaces y el furigana se quedan", lambda: self.do("clear_format"), icon="clear")])
-        group("Sangría y saltos", [indent, tool("Salto de\nlínea", "Nueva línea dentro del mismo párrafo, como en una carta o "
-                                       "un poema (Mayús+Intro)", lambda: self.do("insert_line_break"), icon="newline")])
+        group("Limpiar", [tool("Borrar\nformato", "Quita cursiva, negrita, subrayado, tamaño, color, resaltado y "
+                               "monoespaciado de lo elegido; los enlaces y el furigana se quedan",
+                               lambda: self.do("clear_format"), icon="clear", short="Borrar"),
+                          tool("Párrafo\nnormal", "Restablece los párrafos elegidos a párrafo normal: sin recuadro, lista, "
+                               "alineación, espaciado, clase del original ni formato de letra",
+                               lambda: self.on_sheet(self.sheet.reset_paragraph), icon="reset", short="Normal")])
+        spacing, _ = menu_tool("Espaciado", "Espacio arriba o abajo de los párrafos elegidos (dedicatorias, cartas, "
+                               "cambios suaves de escena) sin meter párrafos vacíos", [
+            ("Normal", lambda: self.on_sheet(lambda: self.sheet.set_spacing(False, False))),
+            ("Espacio arriba", lambda: self.on_sheet(lambda: self.sheet.set_spacing(True, False))),
+            ("Espacio abajo", lambda: self.on_sheet(lambda: self.sheet.set_spacing(False, True))),
+            ("Espacio arriba y abajo", lambda: self.on_sheet(lambda: self.sheet.set_spacing(True, True)))],
+            icon="spacing")
+        group("Sangría y saltos", [indent, spacing, tool("Salto de\nlínea", "Nueva línea dentro del mismo párrafo, como "
+                                                         "en una carta o un poema (Mayús+Intro)",
+                                                         lambda: self.do("insert_line_break"), icon="newline",
+                                                         short="Salto")])
         group("Japonés", [tool("Furigana", "Lectura pequeña encima de un nombre o una palabra japonesa (<ruby>): "
-                                           "elige el texto y escribe su lectura", self.add_ruby, icon="ruby")])
+                                           "elige el texto y escribe su lectura. Con el cursor en uno, cambia su "
+                                           "lectura o, vacía, lo quita", lambda: self.add_ruby(), icon="ruby")])
         openings = self.book_openings()
         if openings:  # EPUB de entrada: sus clases de párrafo, para no escribir <p class="…"> en el código
             classes, _ = menu_tool("Estilo del\noriginal ▾", "Clases de párrafo que usa el libro (sin sangría, "
@@ -343,8 +402,20 @@ class RibbonMixin:
             ("… Puntos suspensivos\tCtrl+Alt+.", lambda: self.do("insert_symbol", "…")),
             ("« » Comillas\tCtrl+Alt+Q", lambda: self.do("wrap", "«", "»")),
             ("— — Inciso de diálogo\tCtrl+Alt+D", lambda: self.do("wrap", "—", "—")),
-            ("¿ ? Pregunta", lambda: self.do("wrap", "¿", "?")), ("¡ ! Exclamación", lambda: self.do("wrap", "¡", "!")), None,
+            ("¿ ? Pregunta", lambda: self.do("wrap", "¿", "?")), ("¡ ! Exclamación", lambda: self.do("wrap", "¡", "!")),
+            ("– Semirraya, para rangos (10–20)", lambda: self.do("insert_symbol", "–")),
+            ("Espacio duro: no parte «Capítulo 1» ni «100 %»\tCtrl+Mayús+Espacio",
+             lambda: self.do("insert_symbol", "\u00a0")), None,
             ("Corregir tipografía del capítulo", lambda: self.on_sheet(self.fix_typography))], icon="symbols")
+        # Los de habilidades, rangos y ventanas de sistema; los corchetes rodean lo elegido, como las comillas
+        light = self.symbols_btn.menu().addMenu("Símbolos de novela ligera")
+        self.symbols_btn.menu().insertMenu(self.symbols_btn.menu().actions()[-2], light)
+        for glyph in ("★", "☆", "♪", "♥", "♦", "♠", "♣", "※", "❖"):
+            light.addAction(glyph, lambda g=glyph: (self.drop_ribbon(), self.do("insert_symbol", g), self.focus_page()))
+        light.addSeparator()
+        for opening, closing in (("【", "】"), ("『", "』"), ("「", "」")):
+            light.addAction(f"{opening} {closing}", lambda a=opening, b=closing: (self.drop_ribbon(), self.do("wrap", a, b),
+                                                                                  self.focus_page()))
         self.break_btn, _ = menu_tool("Separador", "Separador de escena tras el párrafo, o los del libro hechos "
                                       "icono (una silueta del color del texto)", [
             ("Separador de escena", lambda: self.do("insert_break")), None,
@@ -370,10 +441,12 @@ class RibbonMixin:
                                         tool("Tabla…", "Editor visual de tablas (pantallas de estado, fichas, listas de objetos): "
                                              "crea una tabla nueva o edita la del cursor", self.table_dialog, icon="table")])
         # un botón con menú: dos grandes ensanchaban «Insertar» más que la pantalla
-        chapter_tools, _ = menu_tool("Capítulo", "Una página nueva, dividir el capítulo en el cursor, o un "
+        chapter_tools, _ = menu_tool("Capítulo", "Una página nueva, dividir el capítulo en el cursor, unirlo con el "
+                                     "siguiente (su título queda como subtítulo: en la lista vuelve a ser capítulo) o un "
                                      "capítulo nuevo con el título oculto (en el índice, no en la página)", [
             ("Página nueva…   (créditos, nota del traductor: un capítulo propio)", self.new_page),
             ("Dividir el capítulo aquí", self.show_split_bar),
+            ("Unir con el capítulo siguiente   (su título queda como subtítulo)", self.merge_next),
             ("Título oculto…   (capítulo de solo una ilustración: «Contenido», un mapa)", self.hidden_title_dialog)],
             icon="split")
         group("Estructura", [chapter_tools])
@@ -386,7 +459,9 @@ class RibbonMixin:
             icon="changes")
         self.issues_btn, self.issues_menu = menu_tool("Avisos", "Avisos del informe de calidad en este capítulo", [
             ("Aviso siguiente\tF8", self.next_any_issue),
-            ("Diálogos sospechosos (F8 para el siguiente)", self.next_dialog)], icon="warn")
+            ("Diálogos sospechosos (F8 para el siguiente)", self.next_dialog),
+            ("Glosario y nombres (F8 para el siguiente)", lambda: self.next_of(NAME_KINDS)),
+            ("Ecos y repeticiones (F8 para el siguiente)", lambda: self.next_of(ECHO_KINDS))], icon="warn")
         for menu in (self.changes_menu, self.issues_menu):  # primera línea: el recuento, que no se pulsa
             info = QAction("", menu)
             info.setEnabled(False)
@@ -396,13 +471,49 @@ class RibbonMixin:
         self.show_changes_action = self.changes_menu.addAction("Mostrar cambios")
         self.show_changes_action.setCheckable(True)
         self.show_changes_action.toggled.connect(self.set_show_changes)
-        group("Revisión", [self.changes_btn, self.issues_btn])
+        self.comments_btn, self.comments_menu = menu_tool("Comentario", "Comentarios del revisor en los párrafos: se ven "
+                                                          "de fondo amarillo, salen en el informe y al exportarlo", [
+            ("Añadir o editar comentario…", self.comment_here),
+            ("Comentario siguiente", self.next_comment), None,
+            ("Quitar los comentarios de este capítulo…", self.clear_comments)], icon="comment")
+        info = QAction("", self.comments_menu)
+        info.setEnabled(False)
+        self.comments_menu.insertAction(self.comments_menu.actions()[0], info)
+        self.comments_menu.insertSeparator(self.comments_menu.actions()[1])
+        group("Revisión", [self.changes_btn, self.issues_btn, self.comments_btn])
+        self.grammar_btn, _ = menu_tool("Gramática", "LanguageTool revisa la gramática del capítulo abierto y F8 pasa "
+                                        "por sus avisos (el motor se elige en Opciones → Ortografía)", [
+            ("Revisar este capítulo", self.check_chapter_grammar),
+            ("Aviso de gramática siguiente", self.next_grammar)])
+        # pequeños y en dos filas: grandes, «Revisar» pasaba a ser la pestaña más ancha y la cinta no se estrechaba
+        group("Corrección", [tool("Ortografía", "Siguiente palabra subrayada desde el cursor, con sus sugerencias "
+                                  "(Alt+F7)", self.next_misspelling, glyph="spell", level=2)], [self.grammar_btn])
+        self.assistant_btn = qtk.menu_button("IA", self.build_assistant_menu())
+        self.assistant_btn.setToolTip("Asistente IA sobre la selección o el párrafo del cursor")
+        group("Asistente", [self.assistant_btn])
         group("Estadísticas", [tool("Estadísticas…", "Palabras, párrafos, minutos de lectura y diálogo del capítulo y "
                                   "del libro", lambda: self.flush_web(self.show_stats) if self.web_on else self.show_stats(),
                                   icon="stats")])
         self.read_btn = tool("Leer", "Leer en voz alta desde el párrafo del cursor, para corregir de oído "
                              "(Esc, un clic o el mismo botón para parar)", self.toggle_reading, True, icon="read")
-        group("Voz", [self.read_btn])
+        self.rate_box = QComboBox()
+        self.rate_box.addItems(list(RATES))
+        self.rate_box.setToolTip("Velocidad de «Leer»: más lenta para corregir de oído, más rápida para repasar")
+        saved = self.app.settings.get("speech_rate")
+        self.rate_box.setCurrentText(saved if saved in RATES else "Normal")
+        self.rate_box.activated.connect(lambda n: (self.set_speech_rate(self.rate_box.itemText(n)), sheet.setFocus()))
+        self.voice_box = _VoiceBox(self.app.settings)
+        self.voice_box.activated.connect(lambda n: (self.set_speech_voice(self.voice_box.itemData(n)), self.focus_page()))
+
+        # en columna, sin rótulos al lado: con ellos la cinta no cabía en 800 px (el grupo ya se llama «Voz»)
+        speech_controls = QVBoxLayout()
+        speech_controls.setContentsMargins(0, 0, 0, 0)
+        speech_controls.setSpacing(2)
+        speech_controls.addStretch(1)
+        speech_controls.addWidget(self.rate_box)
+        speech_controls.addWidget(self.voice_box)
+        speech_controls.addStretch(1)
+        group("Voz", [self.read_btn, speech_controls])
 
         page("Vista")
         self.nav_btn = tool("Navegación", "Panel con la navegación del capítulo y el glosario de la serie (F9)",
@@ -428,7 +539,28 @@ class RibbonMixin:
         checks.addWidget(self.show_changes_box)
         checks.addWidget(self.dark_box)
         checks.addStretch(1)
-        group("Mostrar", [self.nav_btn, self.files_btn, checks])
+        self.marks_btn = tool("Marcas", "Marcas de formato, como ¶ en Word: · espacios, ° espacios duros, ↵ saltos de "
+                              "línea, ¶ fin de párrafo y # anclas", self.toggle_marks, True, icon="marks")
+        group("Mostrar", [self.nav_btn, self.files_btn, self.marks_btn, checks])
+        self.side_btn = tool("Panel\nlateral", "Muestra u oculta el panel de la derecha (original, EPUB, hoja web)",
+                             self.toggle_side, True, icon="side")
+        self.side_btn.setChecked(True)
+        group("Ventana", [tool("Concentración", "Modo concentración: solo la hoja a pantalla completa (F11)",
+                               self.toggle_focus, icon="focus"), self.side_btn])
+        # Lectura: zoom sin la rueda (en un portátil), columna cómoda y letra de la hoja; solo cambian cómo se ve
+        zoom_out = tool("−", "Reducir el zoom de la hoja", lambda: self.text_zoom.setValue(self.text_zoom.value() - 10))
+        self.zoom_reset_btn = tool("100 %", "Zoom de la hoja al 100 %", lambda: self.text_zoom.setValue(100))
+        zoom_in = tool("+", "Aumentar el zoom de la hoja", lambda: self.text_zoom.setValue(self.text_zoom.value() + 10))
+        # pequeños y cortos al estrechar: con nombres largos, «Vista» pasaba a ser la pestaña más ancha
+        self.narrow_btn = tool("Ancho cómodo", "Ancho cómodo: columna de unas 75 letras por línea, centrada; se lee "
+                               "sin cansar la vista en pantallas anchas y en concentración (F11)", self.toggle_narrow,
+                               True, short="Ancho")
+        self.narrow_btn.setChecked(bool(self.app.settings.get("editor_narrow")))
+        self.serif_btn = tool("Serifa", "Letra con serifa: la hoja en Literata, la del EPUB, en lugar de Segoe UI. "
+                              "Solo cambia cómo se ve; el libro no cambia",
+                              lambda: self.set_sheet_font("serif" if self.serif_btn.isChecked() else "sans"), True)
+        self.serif_btn.setChecked(self.app.settings.get("editor_font") == "serif")
+        group("Lectura", [zoom_out, self.zoom_reset_btn, zoom_in], [self.narrow_btn, self.serif_btn])
         for row in self.ribbon_rows:
             row.addStretch(1)
 
@@ -438,15 +570,20 @@ class RibbonMixin:
         QShortcut(QKeySequence("Ctrl+PgDown"), self.win, lambda: self.step_section(1))
         self.chapter_btn = QToolButton(objectName="menu")  # ▾ como los demás botones con menú
         self.chapter_btn.setToolTip("Ir a otro capítulo")
+        self.back_btn = self.history_button("←", "Atrás (Alt+←)", "Atrás", -1)
+        self.forward_btn = self.history_button("→", "Adelante (Alt+→)", "Adelante", 1)
         self.review_btn = tool("✓", "Marca el capítulo como revisado y pasa al siguiente sin revisar (Ctrl+Intro)",
                                self.toggle_reviewed, True)
         # fijo: el tema solo nombra al mostrarse un botón sin letras, y este pasa de «✓ Revisado · 3/25» a «✓» al
         # compactarse la cinta (abierto ancho y luego estrechado, el lector leía «marca de verificación»)
         self.review_btn.setAccessibleName("Marca el capítulo como revisado y pasa al siguiente sin revisar")
-        self.tabs_row = _row(tabs, 1, self.chapter_btn, self.review_btn, spacing=6)
+        self.tabs_row = _row(tabs, 1, self.back_btn, self.forward_btn, self.chapter_btn, self.review_btn, spacing=6)
         column.addLayout(self.tabs_row)
         column.addWidget(pages)
         self.chapters_popup()
+        if self.app.settings.get("editor_marks"):  # las marcas de formato, como se dejaron
+            self.marks_btn.setChecked(True)
+            sheet.show_marks(True)
         return bar
 
     def recolor(self, dark):
@@ -488,6 +625,8 @@ class RibbonMixin:
         pal = getattr(self.win, "_palette_window", None)
         if pal and shiboken6.isValid(pal) and hasattr(pal, "recolor"):
             pal.recolor(dark)
+        if getattr(self, "assistant_window", None) is not None and shiboken6.isValid(self.assistant_window):
+            self.assistant_window.recolor()
 
     def glyph_color(self, glyph):
         """Color del glifo de un botón de la cinta: ▲ en el rojo de aviso, como en el resto de la app; lo demás, tinta."""
@@ -559,8 +698,11 @@ class RibbonMixin:
                 self.show_counts()
                 # Los botones piden su tamaño nuevo más tarde (LayoutRequest): sin esto se medía el de antes
                 QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest.value)
-                # la cinta oculta no está dentro de ribbon_bar: se mide aparte
-                if max(self.ribbon_bar.sizeHint().width(), self.ribbon_pages.sizeHint().width() + 20) <= room:
+                # Fila de pestañas y cinta por separado (+20 de márgenes): con la ventana aún oculta, Qt no rehacía
+                # la medida de ribbon_bar, todos los niveles medían como el primero y, si este no cabía, quedaba el
+                # último (solo iconos). La cinta oculta tampoco está dentro de ribbon_bar
+                self.tabs_row.invalidate()
+                if max(self.tabs_row.sizeHint().width(), self.ribbon_pages.sizeHint().width()) + 20 <= room:
                     break
             self.fitted = room
         finally:
@@ -574,62 +716,10 @@ class RibbonMixin:
             else:
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if level >= needs
                                           else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-
-    def chapters_popup(self):
-        """Lista de capítulos bajo el botón: pequeña, con scroll y un filtro. Un menú de una acción por capítulo
-        (Mitsuha 1: 34) se repartía en columnas por toda la pantalla: es un menú con la lista dentro, del botón
-        como los demás ▾. Como ventana suelta, el clic en el botón para cerrarla la volvía a abrir."""
-        pop = self.chapter_popup = QMenu(self.win)
-        box = QWidget()
-        column = QVBoxLayout(box)
-        column.setContentsMargins(6, 6, 6, 6)
-        self.chapter_filter = QLineEdit()
-        self.chapter_filter.setPlaceholderText("Buscar capítulo")
-        self.chapter_filter.textChanged.connect(self.filter_chapters)
-        self.chapter_filter.returnPressed.connect(self.pick_first_chapter)
-        self.chapter_list = QListWidget()
-        self.chapter_list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.chapter_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.chapter_list.itemClicked.connect(self.pick_chapter)
-        self.chapter_list.itemActivated.connect(self.pick_chapter)
-        column.addWidget(self.chapter_filter)
-        column.addWidget(self.chapter_list, 1)
-        box.setFixedSize(460, 380)
-        action = QWidgetAction(pop)
-        action.setDefaultWidget(box)
-        pop.addAction(action)
-        pop.aboutToShow.connect(self.show_chapters)
-        self.chapter_btn.setMenu(pop)
-        self.chapter_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        _attach(self.chapter_btn, pop)  # bajo el botón, o encima en la barra de abajo (pantalla completa)
-
-    def show_chapters(self):
-        """Al abrirse la lista: sin filtro, con «•» en los cambiados y el capítulo de ahora a la vista."""
-        self.mark_changed()
-        self.chapter_filter.clear()
-
-        def ready():  # ya visible: antes no se desplaza ni toma el foco
-            current = self.chapter_list.currentItem()
-            if current:
-                self.chapter_list.scrollToItem(current, QListWidget.ScrollHint.PositionAtCenter)
-            self.chapter_filter.setFocus()
-
-        qtk.after(0, lambda: shiboken6.isValid(self.chapter_list) and ready())
-
-    def filter_chapters(self, text):
-        for n in range(self.chapter_list.count()):
-            item = self.chapter_list.item(n)
-            item.setHidden(bool(text) and text.lower() not in item.text().lower())
-
-    def pick_first_chapter(self):
-        item = next((self.chapter_list.item(n) for n in range(self.chapter_list.count())
-                     if not self.chapter_list.item(n).isHidden()), None)
-        if item:
-            self.pick_chapter(item)
-
-    def pick_chapter(self, item):
-        self.chapter_popup.hide()
-        self.open_section(*self.sections[item.data(Qt.ItemDataRole.UserRole)][1:3])
+        # Las pestañas ocultas guardaban el ancho de antes en sus filas de botones: se medía el de otro nivel
+        for row in self.ribbon_rows:
+            for layout in [row] + row.parentWidget().findChildren(QLayout):
+                layout.invalidate()
 
     def icon_separators(self):
         """Los separadores dibujados del libro, como icono (convert.trace_svg): la opción «Icono del original» de la
@@ -653,62 +743,6 @@ class RibbonMixin:
                                  True, "", self.toggle_focus),)
         return palette.show(self, extra=extra)
 
-    def toggle_focus(self):
-        """F11: modo concentración, solo la hoja a pantalla completa, sin cinta, barras ni paneles. Se cambia de
-        capítulo con dos flechas a los lados de la hoja, y el capítulo y Revisado pasan a la barra de abajo (sin
-        ellos no había cómo cambiar de capítulo). F11 o Esc vuelven como estaba."""
-        if not self.focused and self.code.isVisible():  # pantalla completa: solo la hoja, sin el código
-            self.toggle_code()
-            if self.code.isVisible():  # el código tiene un error: se arregla antes
-                return
-        if not self.focused and self.web_on:  # la hoja web se oculta: lo escrito en ella, a la hoja
-            self.flush_web(lambda: (self.web_done(), self.sheet.setFocus()))
-        self.focused = not self.focused
-        self.drop_ribbon()
-        for button in (self.focus_prev, self.focus_next):
-            button.setVisible(self.focused)
-        self.set_text_zoom(self.text_zoom.value())  # el ancho elegido en pantalla completa, solo en ella
-        if not self.focused:
-            self.desk.unsetCursor()
-        if self.focused:  # tras los avisos, que tienen su sitio fijo: no se mueven al cambiar el texto
-            self.status_row.insertWidget(2, self.chapter_btn)
-            self.status_row.insertWidget(3, self.review_btn)
-        else:  # a su sitio en la fila de las pestañas: tras las pestañas y el espacio
-            self.tabs_row.insertWidget(2, self.chapter_btn)
-            self.tabs_row.insertWidget(3, self.review_btn)
-        if self.focused:
-            self.before_focus = [w for w in (self.ribbon_bar, self.side, self.nav_box, self.files, self.css_panel,
-                                             self.view_tabs, self.find_frame,
-                                             self.link_frame, self.split_frame, self.issue_frame, self.resume_frame)
-                                 if not w.isHidden()]
-            for widget in self.before_focus:
-                widget.hide()
-            self.win.showFullScreen()
-            self.tell("Modo concentración: F11 o Esc para salir")
-        else:
-            for widget in self.before_focus:
-                widget.show()
-            # De pantalla completa a maximizada de golpe, Windows la dejaba más ancha que la pantalla
-            self.win.showNormal()
-            qtk.after(0, lambda: shiboken6.isValid(self.win) and self.win.showMaximized())
-            self.note.setText("")
-        self.focus_page()
-
-    def fit_ribbon_to_view(self):
-        """La cinta, solo con lo que vale: con el código a la vista, Vista y Deshacer (el deshacer del código: con la
-        pestaña entera apagada se quedaba gris aunque hubiera qué deshacer); si se escribe en la hoja web, toda."""
-        on = not self.code.isVisible() or self.web_on
-        if not on and self.painter_mode is not None:
-            self.disarm_painter()
-        keep = (self.undo_btn, self.redo_btn, self.edit_group)
-        for n in range(self.ribbon_pages.count() - 1):
-            page = self.ribbon_pages.widget(n)
-            page.setEnabled(True)
-            for child in page.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
-                if child not in keep:
-                    child.setEnabled(on)
-        self.sync_undo()
-
     def update_tools(self):
         """La cinta sigue al cursor, como en Word: N y K marcadas si lo están, y el estilo del párrafo."""
         if not shiboken6.isValid(self.sheet) or not shiboken6.isValid(self.style):
@@ -717,7 +751,7 @@ class RibbonMixin:
             st = self.web_state
             for button, key in ((self.bold_btn, "bold"), (self.italic_btn, "italic"), (self.underline_btn, "underline"),
                                 (self.strike_btn, "strike"), (self.sup_btn, "sup"), (self.sub_btn, "sub"),
-                                (self.caps_btn, "sc"), (self.frame_btn, "frame")):
+                                (self.caps_btn, "sc"), (self.frame_btn, "frame"), (self.mono_btn, "mono")):
                 button.setChecked(bool(st.get(key)))
             tag = st.get("tag", "p")
             self.style.setCurrentText(next((name for name, t in WEB_TAGS.items() if t == tag), "Normal"))
@@ -738,6 +772,7 @@ class RibbonMixin:
         self.justify_btn.setChecked(justified)
         self.sup_btn.setChecked(self.sheet.is_sup())
         self.caps_btn.setChecked(self.sheet.is_small_caps())
+        self.mono_btn.setChecked(self.sheet.is_mono())
         # como en la hoja web: justificado no es también «Izquierda»
         self.left_btn.setChecked(not justified and not self.sheet.is_centered() and not self.sheet.is_right())
         self.center_btn.setChecked(self.sheet.is_centered())

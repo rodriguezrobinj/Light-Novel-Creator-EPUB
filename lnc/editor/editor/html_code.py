@@ -63,12 +63,12 @@ def to_code(text):
 
 
 def from_code(code, known=()):
-    """HTML de la vista de código -> texto para la hoja (como dump). ValueError con la línea que no se entiende o
-    que deja una etiqueta sin cerrar: así no se pierde nada en silencio. known: las líneas de la hoja de ahora; una
+    """HTML de la vista de código -> texto para la hoja (como dump), sin comentarios. ValueError con la línea que
+    no se entiende o que deja una etiqueta sin cerrar. known: las líneas de la hoja de ahora; una
     línea de código que es la de una de ellas vuelve a ser esa tal cual. <p class="center"> es tanto el párrafo
     centrado de la app («<center>») como el elemento de un EPUB: al tocar otra línea del código, el del EPUB salía
     cambiado (y perdía su elemento)."""
-    incoming = [(n, line) for n, raw in enumerate(code.split("\n"), 1)
+    incoming = [(n, line) for n, raw in enumerate(_without_comments(code).split("\n"), 1)
                 if (line := convert.double_quoted(raw).strip())]
     known = list(known)
     kept = {m[0] for old in known if (m := convert.OPENING.match(old))}
@@ -120,6 +120,8 @@ def _read_line(line, kept=()):
                 else f"[Separador {thing[3]}]" if thing[3] else f"[Separador {thing[4]}]")
     if convert.RULE_LINE.fullmatch(line):
         return re.sub(r"\s*/?>$", "/>", line)
+    if "<!--" in line:  # los cerrados ya se quitaron: este se comería en silencio lo que sigue
+        raise ValueError("a un comentario «<!--» le falta el «-->» que lo cierra")
     if half := HALF_TAG.search(line):
         raise ValueError(f"a «{half[0][:20]}» le falta el «>» que la cierra")
     m = CODE_LINE.fullmatch(line)
@@ -145,7 +147,8 @@ def _read_line(line, kept=()):
 # «Código HTML» como un editor de código: sangría por nivel y, dentro de una línea, cada etiqueta que solo lleva
 # otras etiquetas en sus sub-líneas (U+2028). Es presentación: clean() las quita y deja la línea como era
 SUB_LINE = " "
-MARKUP_TOKEN = re.compile(r"<!--.*?-->|<\?.*?\?>|<![^>]*>|</?[A-Za-z][^<>]*>|[^<]+|<", re.S)
+MARKUP_TOKEN = re.compile(r'''<!--.*?(?:-->|$)|<\?.*?(?:\?>|$)|<![^>]*>|</?[A-Za-z](?:"[^"]*"|'[^']*'|[^<>"'])*>|[^<]+|<''', re.S)
+HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 
 
 INDENT = " " * 6  # un nivel de sangría: unos 20 px (con dos espacios apenas se veía)
@@ -157,9 +160,26 @@ def _tag_kind(token):
     if not m or token.startswith(("<!", "<?")):
         return None, ""
     name = m[2].lower()
-    if m[1]:
-        return "close", name
-    return (None if token.endswith("/>") or name in VOID_TAGS else "open"), name
+    if token.endswith("/>") or name in VOID_TAGS:
+        return None, name
+    return ("close" if m[1] else "open"), name
+
+
+def _without_comments(code):
+    """Conserva los números de línea y las antiguas marcas de ilustraciones al omitir comentarios."""
+    if "<!--" not in code:
+        return code
+
+    def omit(match):
+        comment = match[0]
+        if CODE_TOKEN.fullmatch(comment):
+            start = code.rfind("\n", 0, match.start()) + 1
+            end = code.find("\n", match.end())
+            if not code[start:match.start()].strip() and not code[match.end():None if end < 0 else end].strip():
+                return comment
+        return "\n" * comment.count("\n")
+
+    return HTML_COMMENT.sub(omit, code)
 
 
 def clean(text):
@@ -328,7 +348,7 @@ def validate_html(lines, h=0, f=None, shell=False, known=()):
     known = list(known)
     same = {to_code(old) for old in known}
     kept = {m[0] for old in known if (m := convert.OPENING.match(old))}
-    for idx, raw in enumerate(lines[h:f]):
+    for idx, raw in enumerate(_without_comments("\n".join(lines[h:f])).split("\n")):
         n = h + idx + 1
         line = convert.double_quoted(raw).strip()
         if not line or line in same:

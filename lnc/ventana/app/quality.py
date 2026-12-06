@@ -147,7 +147,7 @@ class QualityMixin:
             if len(self.reports) >= 8:  # los últimos estados: basta para deshacer varias veces
                 del self.reports[next(iter(self.reports))]
             self.reports[key] = convert.quality_report(self.book, self.echoes_var.get(), self.glossary,
-                                                       self.lang_var.get().strip() or "es")
+                                                       self.lang_var.get().strip() or "es", key[-1])
         found = list(self.reports[key]) + self.toc_issues() + self.comment_issues() + self.grammar_issues()
         off, levels = set(self.settings.get("quality_off") or ()), self.settings.get("quality_levels") or {}
         # Opciones → Informe de calidad: los apagados no salen; los de otra gravedad cuentan como ella en la nota
@@ -242,12 +242,30 @@ class QualityMixin:
             return
         self.status.setText(f"Informe guardado: {Path(path).name}")
 
+    def broken_links(self):
+        """Los avisos «Enlace interno roto» sin ignorar, para la pestaña «Notas» del editor: los del informe si ya
+        está hecho y, si no, solo esa comprobación (el informe entero de un ómnibus tardaba segundos)."""
+        if not self.book or "broken-link" in (self.settings.get("quality_off") or ()):
+            return []
+        key = self.report_key()
+        if key in self.reports:
+            found = [i for i in self.reports[key] if i.kind == "broken-link"]
+        else:
+            found = convert.broken_links(self.book, key[-1])
+            for issue in found:  # como en el informe: con él, goto_issue elige el enlace y no el párrafo entero
+                issue.span = convert._issue_span(issue, self.book.blocks)
+        level = (self.settings.get("quality_levels") or {}).get("broken-link")
+        return [dataclasses.replace(i, level=level) if level in convert.LEVELS else i
+                for i in found if _issue_key(i) not in self.ignored]
+
     def report_key(self):
         """Lo que mira convert.quality_report del libro: si no cambia, el informe tampoco."""
         b = self.book
         return (b.title, b.cover, tuple(b.candidates), tuple(tuple(s) for s in b.skipped),
-                tuple((x.kind, x.page, x.html, x.image, x.keep, x.layout, x.align) for x in b.blocks),
-                self.echoes_var.get(), tuple(self.glossary), self.lang_var.get().strip())
+                tuple((x.kind, x.page, x.html, x.image, x.keep, x.layout, x.align, x.opening) for x in b.blocks),
+                self.echoes_var.get(), tuple(self.glossary), self.lang_var.get().strip(),
+                # los títulos de la lista: a ellos llegan los enlaces «lnc:cap:» (renombrar uno los rompe)
+                tuple(self.tree.set(str(k), "title") for k in self.section_heads()))
 
     def update_quality(self):
         """Botón de la barra inferior con los avisos del informe de calidad: dice qué falta antes de generar,

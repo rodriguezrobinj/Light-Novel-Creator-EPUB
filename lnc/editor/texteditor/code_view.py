@@ -347,6 +347,7 @@ class CodeViewMixin:
         if self.web is not None:
             self.later("webview", 0, self.refresh_web)
         self.fit_ribbon_to_view()
+        self.update_status()
 
     def book_wide(self):
         """¿Deshacer y rehacer de todo el libro (Opciones → Editor), y no de cada capítulo?"""

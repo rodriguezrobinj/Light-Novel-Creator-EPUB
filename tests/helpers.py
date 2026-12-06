@@ -184,6 +184,8 @@ def visible_window(settings=None):
 
     sidefiles.SETTINGS = settings or TMP / f"ajustes-{time_ns()}.json"  # cada ventana sin preferencias de otra prueba
     editor.start_spell_process = lambda: None  # sin el proceso de ortografía del editor (su prueba pone uno falso)
+    from lnc.editor.texteditor import search
+    search.PREVIEW = False  # sin la vista previa modal de «Reemplazar todo» (su prueba la pone)
     app.files._start_thumbs = lambda jobs: None  # ni el de las miniaturas de recientes (su prueba llama a _render_thumbs)
     app.workers.STANDBY = False  # ni el de trabajo preparado (su prueba lo enciende)
     window = app.App(app.Window())

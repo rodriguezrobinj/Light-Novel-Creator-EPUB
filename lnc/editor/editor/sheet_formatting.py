@@ -2,11 +2,11 @@
 
 import re
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication
 
 from lnc.motor import convert
-from lnc.qt.qtk import u16
 
 from .document import (
     _insert_marked,
@@ -14,8 +14,8 @@ from .document import (
     align_format,
     block_look,
     frame_format,
-    list_style,
     objects_of,
+    original_of,
     shape_format,
     unframe_format,
 )
@@ -25,9 +25,11 @@ from .formats import (
     CENTERED,
     FRAMED,
     HEADING,
+    HIGHLIGHT_INK,
     LEVEL,
     LINE_BREAK,
-    LISTS,
+    MARKED,
+    MONO,
     OPENING,
     RIGHTED,
     SIZES,
@@ -36,8 +38,8 @@ from .formats import (
     STACK_SEP,
     USER_STYLE,
     VOID,
+    _attr,
     _name,
-    _plain_format,
     _retag,
     _stack_of,
     _style,
@@ -48,6 +50,19 @@ from .formats import (
     paragraph_look,
     visual,
 )
+
+
+def _plain_opening(block, old):
+    """Etiqueta de «párrafo normal» del párrafo (antes con old): "" si viene de un PDF; de un EPUB, <p> a secas (con
+    su id, por los enlaces que llegan a él), que sustituye a la del original: con "" faithful dejaba su clase."""
+    loaded = convert.OPENING.match(original_of(block) or "")
+    if not loaded:
+        return ""
+    ident = re.search(r'\sid\s*=\s*"[^"]*"', old) or re.search(r'\sid\s*=\s*"[^"]*"', loaded[0])
+    return f"<p{ident[0] if ident else ''}>"
+
+
+SPACING = "1.5em"  # «Espaciado»: el hueco de una línea y media, como un cambio suave de escena
 
 
 class FormattingMixin:
@@ -189,6 +204,46 @@ class FormattingMixin:
             return self._user_style(f, "color", QColor(color).name() if color is not None else None)
         self._each_piece(change)
 
+    def toggle_mono(self):
+        """Letra monoespaciada (<code>): pantallas de estado, mensajes de chat, texto del sistema en LitRPG."""
+        def make(f, on):
+            if on:
+                f.setProperty(MONO, True)
+                f.setFontFamilies(["Consolas"])
+                return
+            f.clearProperty(MONO)
+            family = _style(f.property(USER_STYLE) or "").get("font-family", "").strip().strip("\"'")
+            if family:  # la letra puesta con la cinta sigue
+                f.setFontFamilies([family])
+            else:
+                f.clearProperty(QTextFormat.Property.FontFamilies)
+        self._toggle(lambda f: bool(f.property(MONO)), make)
+
+    def is_mono(self):
+        return bool(self.currentCharFormat().property(MONO))
+
+    def set_highlight(self, color):
+        """Resaltado (color de fondo) de lo elegido, o sin él (None): sale como background-color en un <span style>;
+        «Sin resaltado» también quita el <mark> del libro. Sin color propio, la letra va oscura sobre el fondo."""
+        def change(f, _block):
+            own = _style(f.property(USER_STYLE) or "").get("color") or visual(_stack_of(f)).get("color")
+            if color is None:
+                f.clearBackground()
+                f.clearProperty(MARKED)
+                if not own and not f.isAnchor():
+                    f.clearForeground()
+                return self._user_style(f, "background-color", None)
+            f.setBackground(QColor(color))
+            if not own and not f.isAnchor():
+                f.setForeground(QColor(HIGHLIGHT_INK))
+            return self._user_style(f, "background-color", QColor(color).name())
+        self._each_piece(change)
+
+    def highlight(self):
+        """Color del resaltado en el cursor, o None."""
+        f = self.currentCharFormat()
+        return f.background().color().name() if f.background().style() != Qt.BrushStyle.NoBrush else None
+
     def set_family(self, family):
         """Tipo de letra (nombre) o la del libro (None): sale como font-family en un <span style>."""
         def change(f, _block):
@@ -204,7 +259,8 @@ class FormattingMixin:
         dibuja (furigana, notas del libro) se quedan."""
         def change(f, block):
             keep = tuple(t for t in _stack_of(f) if _name(t) not in ("i", "em", "b", "strong", "u", "ins", "s", "del",
-                                                                     "strike", "sup", "sub", "sc", "small", "big"))
+                                                                     "strike", "sup", "sub", "sc", "small", "big",
+                                                                     "code", "tt", "kbd", "samp", "mark"))
             new = look_format(visual(keep, block_look(block)[0]))
             if f.isAnchor():
                 link_format(f.anchorHref(), new)
@@ -231,6 +287,87 @@ class FormattingMixin:
         base, reading = (convert.LITERAL_LT.sub("&lt;", value) for value in (base, reading))
         _insert_marked(cursor, f"<ruby>{base}<rp>(</rp><rt>{reading}</rt><rp>)</rp></ruby>", self.color,
                        block_look(cursor.block())[0])
+        cursor.endEditBlock()
+
+    @staticmethod
+    def _ruby_tag(f):
+        return next((t for t in _stack_of(f) if _name(t) == "ruby"), "")
+
+    def _ruby_pieces(self, position):
+        """Trozos [(inicio, fin, nombres de etiquetas, formato)] del <ruby> que contiene position, o []. Un trozo de
+        texto base tras uno de lectura (rt/rp) empieza otro ruby: dos seguidos tienen las mismas etiquetas."""
+        block, runs = self.document().findBlock(position), []
+        it = block.begin()
+        while not it.atEnd():
+            fragment = it.fragment()
+            it += 1
+            f = fragment.charFormat()
+            stack = _stack_of(f)
+            names = [_name(t) for t in stack]
+            start, end = fragment.position(), fragment.position() + fragment.length()
+            if "ruby" not in names:
+                continue
+            annot = "rt" in names or "rp" in names
+            last = runs[-1] if runs else None
+            if (last and last[-1][1] == start and stack[names.index("ruby")] == self._ruby_tag(last[-1][3])
+                    and (annot or not ("rt" in last[-1][2] or "rp" in last[-1][2]))):  # otro <ruby id> es otro
+                last.append((start, end, names, f))
+            else:
+                runs.append([(start, end, names, f)])
+        # entre dos seguidos, el de la letra siguiente; al final de uno, ese
+        return (next((run for run in runs if run[0][0] <= position < run[-1][1]), None)
+                or next((run for run in runs if run[-1][1] == position), []))
+
+    def ruby_at(self, position):
+        """(inicio, fin, base, lectura) del furigana que contiene position, o None."""
+        pieces = self._ruby_pieces(position)
+        if not pieces:
+            return None
+        doc = self.document()
+
+        def text(a, b):
+            c = QTextCursor(doc)
+            c.setPosition(a)
+            c.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
+            return c.selectedText()
+        base = "".join(text(a, b) for a, b, names, _ in pieces if "rt" not in names and "rp" not in names)
+        reading = "".join(text(a, b) for a, b, names, _ in pieces if "rt" in names and "rp" not in names)
+        return pieces[0][0], pieces[-1][1], base, reading
+
+    def set_ruby(self, position, reading):
+        """Cambia la lectura del furigana en position (su formato se queda) o, vacía, lo quita y deja el texto base
+        con su formato. Un paso de deshacer."""
+        pieces = self._ruby_pieces(position)
+        if not pieces:
+            return
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        first_rt = next((p for p in pieces if "rt" in p[2] and "rp" not in p[2]), None)
+        for a, b, names, f in reversed(pieces):  # del final al principio: las posiciones de antes no se mueven
+            cursor.setPosition(a)
+            cursor.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
+            if reading and "rt" in names and "rp" not in names:  # la lectura nueva en el primer <rt>; los demás, fuera
+                if (a, b) == first_rt[:2]:
+                    cursor.insertText(reading, f)
+                else:
+                    cursor.removeSelectedText()
+            elif not reading and ("rt" in names or "rp" in names):
+                cursor.removeSelectedText()
+            elif not reading:  # el texto base, igual pero fuera del <ruby> (y de sus <rb>)
+                g = QTextCharFormat(f)
+                keep = tuple(t for t in _stack_of(f) if _name(t) not in ("ruby", "rb"))
+                if keep:
+                    g.setProperty(STACK, STACK_SEP.join(keep))
+                else:
+                    g.clearProperty(STACK)
+                cursor.setCharFormat(g)
+        if reading and first_rt is None:  # un <ruby> sin <rt>: se le pone al final, dentro del mismo <ruby>
+            stack = _stack_of(pieces[-1][3])
+            stack = stack[:[_name(t) for t in stack].index("ruby") + 1] + ("<rt>",)
+            g = look_format(visual(stack, block_look(cursor.block())[0]))
+            g.setProperty(STACK, STACK_SEP.join(stack))
+            cursor.setPosition(pieces[-1][1])
+            cursor.insertText(reading, g)
         cursor.endEditBlock()
 
     # Estilo de párrafo con su etiqueta: Título 3, Cita, justificado, sin sangría
@@ -296,8 +433,9 @@ class FormattingMixin:
             old = f.property(OPENING) or ""
             tag = (convert.OPENING.match(old) or [None, "p"])[1].lower()
             if not objects_of(block) and block.text().strip() and not f.property(HEADING) and tag == "p":
-                if old != opening:
-                    changes.append((block, old))
+                new = opening or _plain_opening(block, old)
+                if old != new:
+                    changes.append((block, old, new))
             if block == last:
                 break
             block = block.next()
@@ -305,8 +443,8 @@ class FormattingMixin:
             return
         edit = QTextCursor(self.document())
         edit.beginEditBlock()
-        for block, old in changes:
-            self._restyle(block, old, opening)
+        for block, old, new in changes:
+            self._restyle(block, old, new)
             self.look.rehighlightBlock(block)
         edit.endEditBlock()
 
@@ -343,6 +481,10 @@ class FormattingMixin:
     def set_paragraph_css(self, key, value):
         """Una declaración de CSS en el style de los párrafos elegidos (text-align: justify, text-indent: 0); value
         None la quita. Un párrafo sin etiqueta propia (PDF) la recibe: <p style="…">."""
+        self.set_paragraph_styles({key: value})
+
+    def set_paragraph_styles(self, decls):
+        """Como set_paragraph_css con varias declaraciones a la vez ({clave: valor o None}), en un deshacer."""
         blocks = self._selected_text_blocks() or ([self.textCursor().block()]
                                                   if self.textCursor().blockFormat().property(OPENING) else [])
         if not blocks:
@@ -352,8 +494,12 @@ class FormattingMixin:
         for block in blocks:
             f = block.blockFormat()
             old = f.property(OPENING) or ""
-            new = _with_style(old or "<p>", key, value)
-            if old and new == old:
+            new = old or "<p>"
+            for key, value in decls.items():
+                new = _with_style(new, key, value)
+            if new == "<p>" and not convert.OPENING.match(original_of(block) or ""):
+                new = ""  # de un PDF y sin nada en su style: sin etiqueta, como al cargarlo
+            if new == old or (not old and new == "<p>"):
                 continue
             changes.append((block, old, new))
         if not changes:
@@ -373,7 +519,53 @@ class FormattingMixin:
 
     def paragraph_css(self, key):
         """Valor de key en el aspecto del párrafo del cursor (su CSS y su style), o ""."""
-        return block_look(self.textCursor().block())[1].get({"text-align": "align", "text-indent": "indent"}[key], "")
+        return block_look(self.textCursor().block())[1].get({"text-align": "align", "text-indent": "indent",
+                                                             "margin-top": "above", "margin-bottom": "below"}[key], "")
+
+    def set_spacing(self, above, below):
+        """Espacio arriba y abajo de los párrafos elegidos (dedicatorias, cartas, cambios suaves de escena), en su
+        style: así no hacen falta párrafos vacíos. False quita el de ese lado."""
+        self.set_paragraph_styles({"margin-top": SPACING if above else None, "margin-bottom": SPACING if below else None})
+
+    def spacing(self):
+        """(¿espacio arriba?, ¿abajo?) del párrafo del cursor, por su style."""
+        decls = _style(_attr(self.textCursor().blockFormat().property(OPENING) or "", "style"))
+        return bool(decls.get("margin-top")), bool(decls.get("margin-bottom"))
+
+    def reset_paragraph(self):
+        """«Restablecer a párrafo normal»: los párrafos elegidos sin recuadro, lista, alineación, espaciado, clase del
+        original ni formato de letra (el enlace, el furigana y el id del párrafo se quedan). Un deshacer."""
+        blocks = self._selected_text_blocks()
+        if not blocks:
+            QApplication.beep()
+            return
+        cursor = self.textCursor()
+        anchor, position = cursor.anchor(), cursor.position()
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        for block in blocks:
+            old = block.blockFormat().property(OPENING) or ""
+            new = _plain_opening(block, old)
+            if new != old:
+                self._restyle(block, old, new)
+            f = block.blockFormat()
+            if f.property(FRAMED):
+                unframe_format(f)
+            align_format(f)
+            f.setObjectIndex(-1)
+            if f != block.blockFormat():
+                edit.setPosition(block.position())
+                edit.setBlockFormat(f)
+        for block in blocks:  # de uno en uno: de corrido también borraba el formato de un subtítulo de en medio
+            edit.setPosition(block.position())
+            edit.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+            self.setTextCursor(edit)
+            self.clear_format()
+        edit.endEditBlock()
+        cursor.setPosition(anchor)
+        cursor.setPosition(position, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
+        self.viewport().update()
 
     def toggle_justify(self):
         self.set_paragraph_css("text-align", None if self.paragraph_css("text-align") == "justify" else "justify")
@@ -505,55 +697,6 @@ class FormattingMixin:
         """Ctrl+D, como Word en español: el párrafo a la derecha (firma, fecha de una carta) o a su sitio."""
         self.set_align(None if self.is_right() else "right")
 
-    def list_style(self):
-        """Estilo de la lista del párrafo del cursor ("disc", "decimal"…) o None."""
-        return list_style(self.textCursor().block())
-
-    def set_list(self, style):
-        """Pone los párrafos elegidos en una lista de viñetas o numerada (style de convert.LIST_STYLES), como en
-        Word, o los saca (None, o el estilo que ya tienen). Se unen a la lista vecina del mismo estilo: la
-        numeración sigue. Un elemento de lista no va en recuadro ni alineado. Un solo deshacer.
-        shortcut: dos listas del mismo estilo que quedan pegadas al borrar lo de en medio se numeran aparte en la
-        hoja y seguidas en el EPUB; unirlas aquí si molesta."""
-        blocks = self._selected_text_blocks()
-        here = self.textCursor().block()
-        if not blocks and not self.textCursor().hasSelection() and not here.text() and not here.blockFormat().property(
-                HEADING):
-            blocks = [here]  # como Word: la lista se empieza en el párrafo vacío y luego se escribe en ella
-        if not blocks:
-            QApplication.beep()
-            return
-        if style == list_style(blocks[0]):
-            style = None
-        # si se pide quitar la lista y ningún párrafo está en lista, no se crea paso de deshacer
-        if not style and all(list_style(b) is None and b.blockFormat().objectIndex() == -1 for b in blocks):
-            return
-        edit = QTextCursor(self.document())
-        edit.beginEditBlock()
-        group = None
-        for block in blocks:
-            if style:
-                self._unopen(block)
-            f = block.blockFormat()
-            f.setObjectIndex(-1)
-            if style:
-                align_format(f)
-                if f.property(FRAMED):
-                    unframe_format(f)
-            edit.setPosition(block.position())
-            edit.setBlockFormat(f)
-            if style and group is None:
-                near = [n for n in (block.previous(), blocks[-1].next()) if n.isValid() and list_style(n) == style]
-                if near:
-                    group = near[0].textList()
-                    group.add(block)
-                else:
-                    group = edit.createList(LISTS[style])
-            elif style:
-                group.add(block)
-        edit.endEditBlock()
-        self.viewport().update()
-
     def is_centered(self):
         f = self.textCursor().blockFormat()
         return self.paragraph_css("text-align") == "center" if f.property(OPENING) else bool(f.property(CENTERED))
@@ -616,125 +759,6 @@ class FormattingMixin:
 
     def is_framed(self):
         return bool(self.textCursor().blockFormat().property(FRAMED))
-
-    def link_at(self):
-        """Dirección del enlace donde está el cursor (o el principio de la selección), o ""."""
-        cursor = QTextCursor(self.textCursor())
-        cursor.setPosition(cursor.selectionStart() + (1 if cursor.hasSelection() else 0))
-        f = cursor.charFormat()
-        return f.anchorHref() if f.isAnchor() else ""
-
-    def set_link(self, href):
-        """Pone el enlace href en la selección (o en el enlace del cursor); con href vacío, lo quita."""
-        cursor = self.textCursor()
-        if not cursor.hasSelection():  # sobre un enlace sin seleccionar: todo el enlace
-            here = self.link_at()
-            if not here:
-                QApplication.beep()
-                return
-            block, pos = cursor.block(), cursor.position()
-            link = next((tag for tag in reversed(_stack_of(cursor.charFormat())) if _name(tag) == "a"), None)
-            start = end = None
-            it = block.begin()
-            while not it.atEnd():
-                fragment = it.fragment()
-                it += 1
-                f = fragment.charFormat()
-                tag = next((tag for tag in reversed(_stack_of(f)) if _name(tag) == "a"), None)
-                at, stop = fragment.position(), fragment.position() + fragment.length()
-                if f.anchorHref() == here and tag == link:
-                    start = at if start is None else start
-                    end = stop
-                elif start is not None:
-                    if start <= pos <= end:
-                        break
-                    start = end = None
-            if start is None or not start <= pos <= end:
-                return
-            cursor.setPosition(start)
-            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-        if href:
-            target_format = link_format(href)
-            # si todos los caracteres de la selección ya tienen exactamente ese enlace, no-op
-            start, end = cursor.selectionStart(), cursor.selectionEnd()
-            all_same = True
-            block = self.document().findBlock(start)
-            while block.isValid() and block.position() < end:
-                it = block.begin()
-                while not it.atEnd():
-                    fragment = it.fragment()
-                    a, b = max(start, fragment.position()), min(end, fragment.position() + fragment.length())
-                    if a < b:
-                        cf = fragment.charFormat()
-                        if not cf.isAnchor() or cf.anchorHref() != href:
-                            all_same = False
-                            break
-                    it += 1
-                if not all_same:
-                    break
-                block = block.next()
-            if all_same and cursor.hasSelection():
-                return
-            cursor.beginEditBlock()
-            cursor.mergeCharFormat(target_format)
-            cursor.endEditBlock()
-        else:  # mergeCharFormat no borra el color: quitado el enlace, el texto se quedaba azul
-            start, end = cursor.selectionStart(), cursor.selectionEnd()
-            piece = QTextCursor(self.document())
-            block = self.document().findBlock(start)
-            changes = []
-            while block.isValid() and block.position() < end:
-                it = block.begin()
-                while not it.atEnd():
-                    fragment = it.fragment()
-                    a, b = max(start, fragment.position()), min(end, fragment.position() + fragment.length())
-                    if a < b and fragment.charFormat().isAnchor():
-                        changes.append((a, b, link_format("", fragment.charFormat())))
-                    it += 1
-                block = block.next()
-            if not changes:
-                return
-            cursor.beginEditBlock()
-            for a, b, new_fmt in changes:
-                piece.setPosition(a)
-                piece.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
-                piece.setCharFormat(new_fmt)
-            cursor.endEditBlock()
-
-    def note_at(self, position):
-        """(inicio, fin, texto) de la nota «[Nota: …]» que contiene position, o None."""
-        block = self.document().findBlock(position)
-        text, offset = block.text(), position - block.position()
-        for m in convert.NOTE_MARK.finditer(text):
-            start, end = u16(text, m.start()), u16(text, m.end())
-            if start <= offset <= end:
-                return block.position() + start, block.position() + end, m[1]
-        return None
-
-    def set_note(self, text, where=None):
-        """Pone la nota text: en where (inicio, fin) de una que ya está, o en el cursor. Vacía, quita la de where."""
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        if where:
-            cursor.setPosition(where[0])
-            cursor.setPosition(where[1], QTextCursor.MoveMode.KeepAnchor)
-            cursor.removeSelectedText()
-        else:
-            cursor.clearSelection()
-        text = " ".join(text.replace("[", "(").replace("]", ")").split())  # dentro, sin corchetes que la corten
-        if text:
-            cursor.insertText(f"[Nota: {text}]", _plain_format())
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-
-    def insert_note(self):
-        """Nota del traductor en el cursor, con el cursor dentro para escribirla: «[Nota: |]»."""
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        cursor.insertText("[Nota: ]", _plain_format())
-        cursor.endEditBlock()
-        cursor.movePosition(QTextCursor.MoveOperation.Left)
-        self.setTextCursor(cursor)
 
     def change_case(self):
         """Mayús+F3, como Word: la selección pasa de minúsculas a Primera Mayúscula y a MAYÚSCULAS. Conserva

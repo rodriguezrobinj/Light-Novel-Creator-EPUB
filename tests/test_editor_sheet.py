@@ -592,7 +592,7 @@ def test_editor_sheet_note_box_sets_edits_and_removes():
 
 def test_editor_sheet_original_class_on_paragraphs():
     """«Estilo del original» (EPUB): la clase de párrafo del libro va a los párrafos elegidos sin escribir código; los
-    títulos no cambian, y «Párrafo normal» la quita."""
+    títulos no cambian, y «Párrafo normal» la quita (también en el EPUB, con <p> a secas)."""
     from lnc.qt import qtk
     from PySide6.QtGui import QTextCursor
 
@@ -610,7 +610,8 @@ def test_editor_sheet_original_class_on_paragraphs():
     sheet.set_opening("")
     plain = sheet.content()
     assert styled == '<h2>Parte uno\n\n<p class="space-1">Uno.\n\n<p class="space-1">Dos.', styled
-    assert plain == '<h2>Parte uno\n\nUno.\n\nDos.', plain
+    # el del libro, con <p> a secas: vacía, faithful dejaba la etiqueta del original con su clase
+    assert plain == '<h2>Parte uno\n\n<p>Uno.\n\nDos.', plain
 
 
 def test_editor_frame_kinds_reach_the_epub():
@@ -643,6 +644,48 @@ def test_editor_frame_kinds_reach_the_epub():
     assert lines == ["<marco carta>Querida Teto:", "<marco carta>Te escribo.", "<marco juego>[Nivel 5]", "Fin."], lines
     assert chapter.count('<div class="marco carta">') == 1 and chapter.count('<div class="marco juego">') == 1, chapter
     assert "div.marco.carta" in css and not convert.check_epub(out), convert.check_epub(out)
+
+
+def test_editor_table_columns_line_up_like_the_epub():
+    """Las filas de una tabla en la hoja van en columnas iguales, como en el EPUB: la raya entre celdas cae en el
+    mismo sitio en todas (en la mitad con dos columnas) aunque sus textos midan distinto."""
+    sheet = visual_sheet([(0, "<tabla cabecera>Atributo | Valor"), (1, "<tabla>Nombre |"), (2, "<tabla>HP / MP | 100 / 50")])
+    sheet.resize(700, 500)
+    sheet.show()
+    doc = sheet.document()
+    sheet.settle_shown()
+    middle = doc.textWidth() / 2
+    bars, block = [], doc.firstBlock()
+    while block.isValid():
+        layout, at = block.layout(), block.text().index("|")
+        line = layout.lineForTextPosition(at)
+        bars.append(layout.position().x() + (line.cursorToX(at)[0] + line.cursorToX(at + 1)[0]) / 2)
+        block = block.next()
+    content = sheet.content()
+    sheet.close()
+    assert all(abs(x - middle) < 3 for x in bars), (bars, middle)
+    assert content == "<tabla cabecera>Atributo | Valor\n\n<tabla>Nombre |\n\n<tabla>HP / MP | 100 / 50", content
+
+
+def test_editor_table_columns_measure_bold_and_italic_cells():
+    """Una celda en negrita o cursiva se medía con la letra de la fila y su raya se desviaba unos píxeles: ahora cada
+    trozo se mide con su propia letra y todas caen en la mitad."""
+    sheet = visual_sheet([(0, "<tabla>Atributo | Valor"), (1, "<tabla><b>MMMMMMMMMMMMMMMM</b> | x"),
+                          (2, "<tabla><i>WWWWWWWWWWWWWWWW</i> | y"), (3, "<tabla cabecera><b>Habilidad</b> | Nivel"),
+                          (4, '<tabla><span style="font-size: 2em">MMMMMMMM</span> | z')])  # Codex: a 2em, 128 px
+    sheet.resize(900, 500)
+    sheet.show()
+    doc = sheet.document()
+    sheet.settle_shown()
+    middle = doc.textWidth() / 2
+    bars, block = [], doc.firstBlock()
+    while block.isValid():
+        layout, at = block.layout(), block.text().index("|")
+        line = layout.lineForTextPosition(at)
+        bars.append(layout.position().x() + (line.cursorToX(at)[0] + line.cursorToX(at + 1)[0]) / 2)
+        block = block.next()
+    sheet.close()
+    assert all(abs(x - middle) < 1.5 for x in bars), (bars, middle)
 
 
 def test_editor_table_and_chapter_link_reach_the_epub():
@@ -1370,6 +1413,86 @@ def test_editor_sheet_has_no_empty_paragraphs_after_style_change():
     assert empty == 0, empty
 
 
+def test_editor_sheet_joins_lists_left_together():
+    """Borrar el párrafo entre dos listas numeradas del mismo estilo las une, como salen en el EPUB (1, 2, 3, 4 y
+    no 1, 2 / 1, 2); Ctrl+Z devuelve el párrafo y las dos listas de una vez. De otro estilo, siguen aparte."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
+
+    from lnc.editor import editor
+    from lnc.qt import qtk
+
+    qtk.app()
+    sheet = editor.Sheet()
+    lines = [(1, "<lista decimal>Uno"), (2, "<lista decimal>Dos"), (3, "En medio."), (4, "<lista decimal>Tres"),
+             (5, "<lista decimal>Cuatro"), (6, "Fin."), (7, "<lista disc>Punto")]
+    sheet.set_content(lines, {})
+    doc = sheet.document()
+
+    def numbers():
+        """(lista, número) de cada párrafo en lista."""
+        out, block = [], doc.firstBlock()
+        while block.isValid():
+            group = block.textList()
+            out.append(group and (group.objectIndex(), group.itemNumber(block)))
+            block = block.next()
+        return out
+
+    def delete_paragraph(n):
+        c = QTextCursor(doc.findBlockByNumber(n))
+        c.setPosition(doc.findBlockByNumber(n + 1).position(), QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(c)
+        sheet.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier))
+        steps.append(len(added))
+
+    steps, added = [], []
+    doc.undoCommandAdded.connect(lambda: added.append(1))
+
+    before = numbers()
+    delete_paragraph(2)
+    joined = numbers()
+    delete_paragraph(4)  # «Fin.»: la de viñetas sigue aparte
+    other = numbers()
+    sheet.undo()
+    sheet.undo()
+    back = numbers()
+    assert before[0][0] != before[3][0], before
+    assert steps == [1, 2], steps  # la unión, en el mismo paso que el borrado
+    assert [n for _, n in joined[:4]] == [0, 1, 2, 3] and len({g for g, _ in joined[:4]}) == 1, joined
+    assert other[4][0] != other[0][0] and other[4][1] == 0, other
+    assert back == before and sheet.content() == "\n\n".join(line for _, line in lines), (back, sheet.content())
+
+
+def test_editor_sheet_pastes_plain_text():
+    """Ctrl+Alt+V pega solo el texto: lo copiado de la web con cursiva, color y enlace llega sin nada de eso; Ctrl+V
+    lo sigue pegando con su formato. Un solo Ctrl+Z lo quita."""
+    from PySide6.QtCore import QMimeData, Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
+    from PySide6.QtWidgets import QApplication
+
+    from lnc.editor import editor
+    from lnc.qt import qtk
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Antes: ")], {})
+    sheet.moveCursor(QTextCursor.MoveOperation.End)
+    mime = QMimeData()
+    mime.setHtml('<i>hola</i> <span style="color:red">gran</span> <a href="https://x.es">mundo</a>')
+    mime.setText("hola gran mundo")
+    QApplication.clipboard().setMimeData(mime)
+    sheet.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_V,
+                                  Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
+    plain = sheet.content()
+    sheet.undo()
+    undone = sheet.content()
+    sheet.paste()
+    formatted = sheet.content()
+    assert plain == "Antes: hola gran mundo", plain
+    assert undone == "Antes: ", undone
+    assert "<i>hola</i>" in formatted, formatted
+
+
 def test_editor_sheet_aligns_inside_frames_and_makes_lists():
     """En un recuadro el texto iba siempre a la izquierda y pegado; ahora se centra o va a la derecha («<marco
     centro>») y sus párrafos se separan un poco. Los párrafos elegidos se vuelven lista de viñetas o numerada
@@ -1574,3 +1697,81 @@ def test_editor_regex_replace_sees_lookarounds():
     assert sheet.replace_all(r"(?<=foo)ba", "Y", regex=True) == 2 and sheet.dumped() == "fooYr fooYz", sheet.dumped()
     sheet.set_content([(1, "ab ab")], {})
     assert sheet.replace_all(r"(\w)(\w)", r"\2\1", regex=True) == 2 and sheet.dumped() == "ba ba", sheet.dumped()
+
+
+def test_editor_ruby_at_cursor_edits_and_removes():
+    """Furigana como Nota… y Tabla…: con el cursor en un <ruby> se encuentra (dos seguidos, cada uno el suyo), se
+    cambia su lectura sin perder la cursiva de la base y, vacía, se quita dejando el texto base; desde el botón y
+    desde el clic derecho, cada cambio en un paso de deshacer."""
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtWidgets import QInputDialog
+
+    line = "Mira <ruby><i>漢字</i><rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby><ruby>全<rt>すべ</rt></ruby>て y fin."
+    root, window, ed = editor_on([convert.Block("heading", 1, "Capítulo 1"), convert.Block("p", 1, line)], [0])
+    orig_get = QInputDialog.getText
+    try:
+        sheet = ed.sheet
+        block = sheet.document().findBlockByNumber(1)
+        kanji, zen = (block.position() + block.text().index(c) for c in "漢全")
+        assert sheet.ruby_at(kanji)[2:] == ("漢字", "かんじ"), sheet.ruby_at(kanji)
+        assert sheet.ruby_at(zen)[2:] == ("全", "すべ"), sheet.ruby_at(zen)
+        assert sheet.ruby_at(block.position() + 1) is None
+
+        def para():
+            return sheet.dumped().split("\n\n")[1]
+
+        # Botón «Furigana» con el cursor en uno: pide la lectura con la de ahora y la cambia
+        asked = []
+        QInputDialog.getText = lambda parent, title, label, text="": asked.append(text) or ("kanji", True)
+        sheet.setTextCursor(QTextCursor(sheet.document().findBlock(kanji)))
+        cursor = sheet.textCursor()
+        cursor.setPosition(kanji + 1)
+        sheet.setTextCursor(cursor)
+        ed.add_ruby()
+        assert asked == ["かんじ"], asked
+        block = sheet.document().findBlockByNumber(1)
+        zen = block.position() + block.text().index("全")
+        # al rehacer las etiquetas, dos <ruby> seguidos salen como uno con dos pares base/lectura: se ve igual
+        assert para() == ("Mira <ruby><i>漢字</i><rp>(</rp><rt>kanji</rt><rp>)</rp>全<rt>すべ</rt></ruby>"
+                          "て y fin."), para()
+        assert sheet.ruby_at(zen)[2:] == ("全", "すべ"), sheet.ruby_at(zen)
+
+        # Clic derecho en el segundo: «Quitar furigana» deja solo «全»
+        cursor = QTextCursor(sheet.document())
+        cursor.setPosition(zen + 1)
+        menu = ed.mark_menu(sheet.cursorRect(cursor).center())
+        texts = [a.text() for a in menu.actions()]
+        assert "Editar furigana…" in texts and "Quitar furigana" in texts, texts
+        next(a for a in menu.actions() if a.text() == "Quitar furigana").trigger()
+        root.update()
+        assert para().endswith("</ruby>全て y fin."), para()
+
+        # Lectura vacía en el cuadro: quita el primero y la cursiva se queda
+        QInputDialog.getText = lambda *a, **k: ("", True)
+        ed.add_ruby(kanji)
+        assert para() == "Mira <i>漢字</i>全て y fin.", para()
+        for _ in range(3):
+            sheet.undo()
+        assert para() == line, para()
+        ed.win.done(0)
+    finally:
+        QInputDialog.getText = orig_get
+        window.close()
+
+
+def test_editor_ruby_keeps_neighbours_apart_and_adds_missing_reading():
+    """Dos <ruby> seguidos con atributos distintos son dos: quitar uno no quita el otro. Uno sin <rt> recibe la
+    lectura dentro de sí, sin perder su id ni la cursiva de la base."""
+    from PySide6.QtWidgets import QApplication
+
+    from lnc.editor import editor
+    QApplication.instance() or QApplication([])
+    sheet = editor.Sheet()
+    sheet.set_content([(1, '<ruby id="a">甲</ruby><ruby id="b">乙<rt>おつ</rt></ruby>.')], {})
+    assert sheet.ruby_at(0)[2:] == ("甲", ""), sheet.ruby_at(0)
+    sheet.set_ruby(0, "")
+    assert sheet.dumped() == '甲<ruby id="b">乙<rt>おつ</rt></ruby>.', sheet.dumped()
+    sheet.set_content([(1, '<ruby id="r"><i>漢</i></ruby> fin')], {})
+    sheet.set_ruby(0, "kan")
+    assert sheet.dumped() == '<ruby id="r"><i>漢</i><rt>kan</rt></ruby> fin', sheet.dumped()
+    assert sheet.ruby_at(0)[2:] == ("漢", "kan"), sheet.ruby_at(0)

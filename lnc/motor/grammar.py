@@ -139,7 +139,11 @@ def issues(blocks, found):
         if b.kind != "p" or not found:
             continue
         text = convert._plain(b).strip()
-        for start, length, message, options, rule, category in found.get(key(text), ()):
+        matches = found.get(key(text), ())
+        # el trozo exacto, como el editor muestra el párrafo: si no coincide (notas dentro), todo el párrafo
+        shown = convert.shown_text(b, k) if matches else ""
+        lead = len(shown) - len(shown.lstrip()) if shown.strip() == text else None
+        for start, length, message, options, rule, category in matches:
             wrong = text[start:start + length]
             if not wrong:
                 continue
@@ -163,7 +167,7 @@ def issues(blocks, found):
             shown = wrong if len(wrong) <= 40 else wrong[:39] + "…"
             out.append(convert.Issue(kind, k, b.page, level, f"{name}: «{shown}»", message or "LanguageTool lo marca.",
                                      solution, before, after, edit, text[max(0, start - 30):start + length + 30],
-                                     None))
+                                     None if lead is None else (lead + start, lead + start + length)))
     return out
 
 

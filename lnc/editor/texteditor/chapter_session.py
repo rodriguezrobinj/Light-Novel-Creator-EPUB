@@ -10,7 +10,7 @@ from datetime import datetime
 import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QFrame, QListWidgetItem
+from PySide6.QtWidgets import QApplication, QFrame, QListWidgetItem
 
 from lnc.motor import convert
 from lnc.motor.convert.markup import _strip_section_line
@@ -85,20 +85,29 @@ class ChapterSessionMixin:
             found.append((title, k, end, kind != ON))
         return found
 
-    def open_section(self, start, end, focus=None):
-        """Muestra el capítulo start..end en la hoja (el ya editado si se visitó) y lo dice en la cinta."""
-        if self.code.isVisible() and self.current and (start, end) != self.current:
+    def open_section(self, start, end, focus=None, quiet=False):
+        """Muestra el capítulo start..end en la hoja (el ya editado si se visitó) y lo dice en la cinta. quiet: solo
+        lo carga, de paso (Reemplazar todo recorre el libro): sin maquetarlo ni dibujar el original, las marcas o la
+        cinta; el capítulo al que se vuelve lo hace todo."""
+        changing = self.current is not None and (start, end) != self.current
+        if self.web_on and changing:
+            # Lo escrito y el cursor pasan a Qt antes de abrir el capítulo siguiente.
+            def opened():
+                self.web_done()
+                self.open_section(start, end, focus, quiet)
+                if not quiet and self.current == (start, end) and start >= 0 and self.web_tab():
+                    self.load_web(active=True)
+
+            self.sync_navigation_cursor(opened)
+            return
+        previous = self.navigation_location(self.code_target()) if changing else None
+        if self.code.isVisible() and changing:
             # el código es del capítulo de ahora: lo escrito pasa a él y se vuelve a la hoja (si no, la tecla
             # siguiente lo volcaba sobre el otro); con un error se avisa y se sigue aquí para arreglarlo
             self.toggle_code()
             if self.code.isVisible():
                 return
-        if getattr(self, "web_on", False) and self.current and (start, end) != self.current:
-            # con la hoja web: lo escrito pasa a su capítulo, se abre el otro y se sigue escribiendo en la web;
-            # «Contenido» (la lista de capítulos) solo en la hoja
-            self.flush_web(lambda: (self.web_done(), self.open_section(start, end, focus),
-                                    start >= 0 and self.web_tab() and self.load_web(active=True)))
-            return
+        self.track_section_navigation(previous, (start, end), quiet)
         if self.reading is not None:
             self.stop_reading()
         if getattr(self, "painter_mode", None) is not None and self.current and (start, end) != self.current:
@@ -108,6 +117,7 @@ class ChapterSessionMixin:
             # setDocument pone el cursor al principio: al volver (también tras «Reemplazar todo») se sigue donde se dejó
             self.pages[self.current]["at"] = self.sheet.textCursor().position()
         page = self.pages.get((start, end))
+        self.sheet.quiet = quiet
         if page is None:
             lines, levels = self.section_lines(start, end)
             doc, look = self.sheet.set_content(lines, self.pictures(start, end), self.colors["muted"], levels)
@@ -132,6 +142,8 @@ class ChapterSessionMixin:
             cursor = self.sheet.textCursor()
             cursor.setPosition(min(page.pop("at"), self.sheet.document().characterCount() - 1))
             self.sheet.setTextCursor(cursor)
+        if quiet:  # el cursor sí: al salir se guarda donde está, y sin esto el capítulo de vuelta lo perdía
+            return
         row = next((n for n, s in enumerate(self.sections) if s[1:3] == (start, end)), None)
         title = self.sections[row][0] if row is not None else self.app.tree.set(self.item, "title")
         self.win.setWindowTitle(f"Texto · {title}")
@@ -352,7 +364,8 @@ class ChapterSessionMixin:
         where = title if special else f"Capítulo {number} de {chapters}"
         text = f"☰  {where}" if special else f"☰  {where} · {title}"
         # Ancho fijo con «…»: un título largo ensanchaba la cinta más que la pantalla (1366 px)
-        width = CHAPTER_WIDTHS[self.ribbon_level]
+        # en pantalla completa va en la barra de abajo: más corto, para que quepa lo que dice la barra
+        width = CHAPTER_WIDTHS[max(self.ribbon_level, 2) if getattr(self, "focused", False) else self.ribbon_level]
         # ▾ del QSS (botón «menu»): el texto deja sitio a sus márgenes (12 + 28 px)
         self.chapter_btn.setText(self.chapter_btn.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight,
                                                                            width - 44))
@@ -501,6 +514,39 @@ class ChapterSessionMixin:
         if then:
             then()
 
+    def merge_next(self):
+        """Insertar → Capítulo → «Unir con el capítulo siguiente»: lo contrario de «Dividir el capítulo aquí», para un
+        corte erróneo del PDF. Se guarda lo editado, el título del siguiente pasa a subtítulo (su fila en la lista, que
+        con Ctrl+Z en la ventana principal vuelve a ser capítulo) y el editor sigue en el capítulo unido."""
+        start, end = self.current or (-1, -1)
+        blocks = self.app.book.blocks
+        if start < 0 or end >= len(blocks):
+            QApplication.beep()
+            self.tell("No hay un capítulo siguiente con que unir este")
+            return
+        follows, heads = blocks[end], self.app.section_heads()
+
+        def after_save():
+            book = self.app.book
+            k = next((i for i, b in enumerate(book.blocks) if b is follows), None)
+            now = self.app.section_heads()
+            # guardar rehace el bloque si su título se editó en la sesión: entonces, el mismo número de capítulo
+            # shortcut: falla si se añadió y quitó un capítulo a la vez; seguir los índices de apply_edits si pasa
+            if k is None and end in heads and len(now) == len(heads):
+                k = now[heads.index(end)]
+            if k is None or not self.app.tree.exists(str(k)):
+                self.tell("No se pudo unir: el capítulo siguiente ya no está")
+                return
+            title = self.app.tree.set(str(k), "title")
+            self.app.set_kind(str(k), OFF)
+            self.app.update_reviewed()
+            self.app.update_preview()
+            # por su posición, no por identidad: guardar lo editado copia los bloques del capítulo (edit_section)
+            self.reload_book(str(self.app.section_bounds(k)[0]))
+            # corto: la barra de abajo lo cortaba; cómo separarlos, en la ayuda del menú
+            self.tell(f"Unido: «{_title_text(title)}» queda como subtítulo")
+        self.save(after_save, stay=True)
+
     def reload_book(self, item):
         """El libro cambió con el editor abierto (página nueva): las hojas cargadas son de los bloques de antes. Se
         rehacen los capítulos y se abre el de item, sin cerrar la ventana. Lo guardado ya está en el libro y su
@@ -513,6 +559,8 @@ class ChapterSessionMixin:
         self.load_issues()
         self.item, self.current = item, None
         self.sections = self.outline()
+        self.navigation_before_quiet = None
+        self.sync_navigation_history()
         self.open_section(*self.app.section_bounds(int(item)), int(item))
 
     def keep_history(self):

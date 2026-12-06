@@ -1,6 +1,5 @@
 """Acciones y diálogos de edición del texto."""
 
-import html
 import json
 import re
 import urllib.parse
@@ -11,6 +10,7 @@ import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QTextCursor
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -169,17 +169,16 @@ class CommandsMixin:
         cambió."""
         if not self.app.replace_image(k, parent=parent or self.win):
             return False
-        pictures = self.pictures(k, k + 1)
-        if k in pictures:
-            self.sheet.refresh_picture(k, pictures[k])
-        self.drawn = None
-        self.draw_source()
-        if self.web is not None:
-            # la marca [Ilustración k] no cambia en all_lines: invalida para que la hoja web cargue la imagen nueva
-            self.web_rev = None
-            if self.web_tab() and not self.web_on:
-                self.refresh_web()
+        self.refresh_illustration(k)
         return True
+
+    def paste_plain_web(self):
+        """Solo se manda a Chromium el texto, aunque el portapapeles también tenga HTML."""
+        text = QApplication.clipboard().text()
+        if text.strip():
+            self.web.call("cmd", "insertText", text)
+        else:
+            QApplication.beep()
 
     def do(self, name, *args):
         """Una acción de la cinta en la hoja a la vista: la de Qt o la web (WEB_ACTIONS); lo que la web aún no hace
@@ -188,6 +187,9 @@ class CommandsMixin:
             # recién pulsada la hoja, aún llega lo de la web: a Chromium, un Ctrl+Z no llegaba a la hoja o volvía tarde
             # y deshacía fuera de orden
             self.leaving.append((name, args))
+            return None
+        if self.code.isVisible() and name == "paste_plain" and not self.web_on:  # en el código a la vista, no en
+            self.code.insertPlainText(QApplication.clipboard().text())       # la hoja oculta
             return None
         if self.code.isVisible() and name in ("undo", "redo") and not self.web_on:  # el deshacer del código
             done = getattr(self.code, name)()
@@ -205,6 +207,7 @@ class CommandsMixin:
             "toggle_sup": lambda: call("cmd", "superscript"), "toggle_sub": lambda: call("cmd", "subscript"),
             "clear_format": lambda: call("cmd", "removeFormat"), "insert_line_break": lambda: call("cmd", "insertLineBreak"),
             "undo": lambda: self.web_undo(False), "redo": lambda: self.web_undo(True),
+            "paste_plain": self.paste_plain_web,
             "insert_symbol": lambda text: call("cmd", "insertText", text),
             "wrap": lambda a, b: call("wrap", a, b),
             "insert_note": lambda: call("cmd", "insertText", "[Nota: ]"),
@@ -220,6 +223,11 @@ class CommandsMixin:
                 "set_align": lambda how: self.web_align(how or "left", False),
                 "toggle_justify": lambda: self.web_align("justify", True),
             })
+        # Resaltado y monoespaciada nativos, como color y letra; quitarlos (también un <mark> del libro) va por on_sheet
+        if name == "set_highlight" and args and args[0] is not None:
+            actions["set_highlight"] = lambda color: call("css", "hiliteColor", QColor(color).name())
+        if name == "toggle_mono" and not self.web_state.get("mono"):
+            actions["toggle_mono"] = lambda: call("mono", done=lambda r: r == "sheet" and self.on_sheet(self.sheet.toggle_mono))
         # Lo demás en la hoja de Qt: versalitas, recuadro, lista, unir, separador, mayúsculas, estilo y sangría
         if name not in actions:
             self.on_sheet(lambda: getattr(self.sheet, name)(*args))
@@ -231,10 +239,13 @@ class CommandsMixin:
         self.web.setFocus()
         return None
 
-    def table_dialog(self, existing=None):
+    def table_dialog(self, existing=None, synced=False):
         """Editor visual de tablas: crea una tabla nueva o edita la tabla donde está el cursor, con cuadrícula
         interactiva, plantillas de novela ligera, cabecera y orden de filas."""
-        found = existing or (None if self.web_on else self.sheet.table_at())
+        if self.web_on and not existing and not synced:  # el cursor de la web, a la hoja de Qt: así ve su tabla
+            self.web_to_sheet(lambda: self.table_dialog(synced=True))
+            return
+        found = existing or self.sheet.table_at()
         win = Dialog(self.win)
         win.setWindowTitle("Editar tabla" if found else "Tabla")
         win.resize(*theme.DIALOG["m"])
@@ -418,14 +429,15 @@ class CommandsMixin:
     def note_dialog(self, note=None):
         """Nota al pie en un cuadro: nueva en el cursor o, con el cursor en una (o note), la de ahí. En la hoja va como
         «[Nota: …]»; en el EPUB, nota emergente."""
-        def run():
+        def ask():
             here = note or self.sheet.note_at(self.sheet.textCursor().position())
             text, ok = QInputDialog.getMultiLineText(
                 self.win, "Nota al pie", "Texto de la nota (en el EPUB sale al tocar su llamada; vacío la quita):",
                 here[2] if here else "")
             if ok and (text.strip() or here):
-                self.sheet.set_note(text, here[:2] if here else None)
-        self.on_sheet(run)
+                return lambda: self.sheet.set_note(text, here[:2] if here else None)
+            return None
+        self.ask_on_sheet(ask)
 
     def hidden_title_dialog(self):
         """«Título oculto…»: el nombre del capítulo nuevo (el del de ahora, para empezar) y va antes del cursor."""
@@ -440,22 +452,32 @@ class CommandsMixin:
                 self.sheet.insert_hidden_title(" ".join(name.split()))
         self.on_sheet(run)
 
-    def add_ruby(self):
-        """Furigana: la lectura encima del texto elegido (o de lo que se escriba), en la hoja a la vista."""
-        if self.web_on:
-            base = self.web.page().selectedText().strip()  # lo elegido en la hoja web
-        else:
+    def add_ruby(self, position=None):
+        """Furigana: la lectura encima del texto elegido (o de lo que se escriba). Con el cursor en uno (o en
+        position), cambia su lectura o, vacía, lo quita y deja el texto base, como Nota… y Tabla…."""
+        def ask():
             cursor = self.sheet.textCursor()
+            at = cursor.selectionStart() if position is None else position
+            here = self.sheet.ruby_at(at)
+            if here and cursor.selectionEnd() > here[1] and position is None:  # elegido más que ese furigana
+                here = None
+            if here:
+                reading, ok = QInputDialog.getText(
+                    self.win, "Furigana", f"Lectura de «{here[2]}» (vacía quita el furigana y deja el texto):",
+                    text=here[3])
+                if ok and reading.strip() != here[3]:
+                    return lambda: self.sheet.set_ruby(at, reading.strip())
+                return None
             base = cursor.selectedText().strip() if cursor.hasSelection() else ""
-        if not base:
-            base, ok = QInputDialog.getText(self.win, "Furigana", "Texto (el nombre o la palabra):")
-            if not ok or not base.strip():
-                return
-        reading, ok = QInputDialog.getText(self.win, "Furigana", f"Lectura de «{base}» (sale pequeña encima):")
-        if ok and reading.strip() and self.web_on:
-            self.web.call("ruby", html.escape(base.strip(), quote=False), html.escape(reading.strip(), quote=False))
-        elif ok and reading.strip():
-            self.sheet.insert_ruby(base.strip(), reading.strip())
+            if not base:
+                base, ok = QInputDialog.getText(self.win, "Furigana", "Texto (el nombre o la palabra):")
+                if not ok or not base.strip():
+                    return None
+            reading, ok = QInputDialog.getText(self.win, "Furigana", f"Lectura de «{base}» (sale pequeña encima):")
+            if ok and reading.strip():
+                return lambda: self.sheet.insert_ruby(base.strip(), reading.strip())
+            return None
+        self.ask_on_sheet(ask)  # con la hoja web, sobre su selección llevada a la hoja de Qt
 
     # Copiar formato (brocha, Ctrl+Mayús+C / Ctrl+Mayús+V)
     def arm_painter(self, mode):

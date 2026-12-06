@@ -4,9 +4,11 @@ import html
 import math
 import re
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextFormat, QTextListFormat
 
 from lnc.motor import convert
+from lnc.qt.theme import HIGHLIGHT_INK, HIGHLIGHTS
 
 
 _USER = QTextFormat.Property.UserProperty.value
@@ -30,9 +32,12 @@ VOID = _USER + 12    # letra invisible (VOID_CHAR): una etiqueta vacía del libr
 OPENING = _USER + 13  # párrafo: su etiqueta de apertura (convert.Block.opening), con el estilo puesto en la cinta
 USER_STYLE = _USER + 14  # letra: tamaño, color o letra puestos en la cinta, en CSS: vuelven como <span style>
 TABLE_ROW = _USER + 17  # fila de tabla («Nivel | 5»): "table" o "table-head" (cabecera)
+TABLE_PAD = 8           # píxeles entre el borde de una celda y su texto (arriba y abajo, la mitad)
 BREAK_TAG = _USER + 18  # carácter de salto: etiqueta original con sus atributos
 FRAME_KIND = _USER + 16  # párrafo en recuadro: su tipo (convert.BOX_KINDS), "" el de siempre
 BOOK_LOOK = _USER + 15  # párrafo con el aspecto del libro (su etiqueta y su CSS): sin el título azul de la hoja
+MONO = _USER + 19  # letra monoespaciada del libro (<code>): pantallas de estado, chats; vuelve como <code>
+MARKED = _USER + 20  # letra resaltada del libro (<mark>): vuelve como <mark>
 LINK_COLOR = "#2a62c8"  # enlaces en la hoja, como en Word; TextEditor pone el azul del tema
 NOTE = convert.NOTE_MARK  # la de convert: con «[Arco 2]» dentro se pintaba solo hasta su «]»
 THUMB = 160  # alto de las miniaturas de ilustración en la hoja, en píxeles
@@ -64,6 +69,7 @@ VOID_TAGS = convert.VOID_ELEMENTS  # los de MDN: sin cierre
 # Las que convert._inline conserva al guardar: otro «<…>» es texto («<Habilidad adquirida>» de una ventana de estado);
 # como etiqueta se comía su texto en la hoja
 KEPT_TAGS = set(convert.RAW_TAG_NAMES) | {"i", "b", "sup", "sc", "a"}
+MARK_COLOR = HIGHLIGHTS[0][1]  # el amarillo con que los lectores pintan <mark>
 SIZES = (0.7, 0.8, 1.0, 1.2, 1.5, 2.0, 2.4)  # tamaños relativos de Qt: FontSizeAdjustment de -2 a 4
 HEADING_SIZES = {"h1": "1.5em", "h2": "1.3em", "h3": "1.15em", "h4": "1.05em"}
 CSS = None  # hoja del EPUB de entrada (faithful.BookStyle): sus clases y fuentes se ven en la hoja; None con un PDF
@@ -120,6 +126,16 @@ def css_number(value, units, strict=False):
     return 0, None
 
 
+def css_color(value):
+    """QColor de un color de CSS: también rgb()/rgba(), que es como Chromium escribe los colores (QColor no los lee
+    y los dejaba en negro)."""
+    m = re.fullmatch(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)", (value or "").strip())
+    if m:
+        alpha = float(m[4]) if m[4] else 1.0
+        return QColor(*(min(255, int(m[n])) for n in (1, 2, 3)), round(255 * min(1.0, alpha)))
+    return QColor(value or "")
+
+
 def _css(v, decls):
     """Aplica declaraciones de CSS al aspecto v (las que la hoja sabe dibujar)."""
     for key, value in decls.items():
@@ -144,8 +160,10 @@ def _css(v, decls):
             v["underline"], v["strike"] = "underline" in value, "line-through" in value
         elif key == "vertical-align" and value in ("super", "sub", "baseline"):
             v["valign"] = value
-        elif key == "color" and re.fullmatch(r"#[0-9a-f]{3,8}|[a-z]+|rgb\([^)]*\)", value):
+        elif key == "color" and re.fullmatch(r"#[0-9a-f]{3,8}|[a-z]+|rgba?\([^)]*\)", value):
             v["color"] = value
+        elif key in ("background-color", "background") and re.fullmatch(r"#[0-9a-f]{3,8}|[a-z]+|rgba?\([^)]*\)", value):
+            v["background"] = None if value in ("transparent", "none") else value
         elif key == "font-family":
             first = decls[key].split(",")[0].strip().strip("\"'")
             if first.lower() not in ("serif", "sans-serif", "inherit", "monospace"):
@@ -183,7 +201,9 @@ def visual(stack, para=None):
         elif name == "rp":  # los paréntesis para lectores sin furigana: en la hoja no se ven
             v["hidden"] = True
         elif name in ("code", "tt", "kbd", "samp"):
-            v["family"] = "Consolas"
+            v["family"], v["mono"] = "Consolas", True
+        elif name == "mark":
+            v["background"], v["marked"] = MARK_COLOR, True
         elif name == "a" and _attr(raw, "href"):
             v.update(href=_attr(raw, "href"), underline=True)
         if CSS:
@@ -209,10 +229,19 @@ def look_format(v):
         f.setProperty(QTextFormat.Property.FontSizeAdjustment, step)
     if v.get("family"):
         f.setFontFamilies([v["family"]])
+    if v.get("mono"):
+        f.setProperty(MONO, True)
+    if v.get("marked"):
+        f.setProperty(MARKED, True)
+    background = css_color(v["background"]) if v.get("background") else None
+    if background is not None and background.isValid() and background.alpha():
+        f.setBackground(background)
     if v.get("hidden"):
         f.setForeground(QColor(0, 0, 0, 0))
     elif v.get("color") and not v.get("href"):
-        f.setForeground(QColor(v["color"]))
+        f.setForeground(css_color(v["color"]))
+    elif background is not None and background.isValid() and background.alpha() and not v.get("href"):
+        f.setForeground(QColor(HIGHLIGHT_INK))  # sobre el resaltado, letra oscura como en los lectores (también en oscuro)
     return f
 
 
@@ -285,7 +314,9 @@ def _still(raw, f):
              "s": f.fontStrikeOut(), "del": f.fontStrikeOut(), "strike": f.fontStrikeOut(),
              "sup": va == QTextCharFormat.VerticalAlignment.AlignSuperScript,
              "sub": va == QTextCharFormat.VerticalAlignment.AlignSubScript,
-             "sc": f.fontCapitalization() == QFont.Capitalization.SmallCaps}
+             "sc": f.fontCapitalization() == QFont.Capitalization.SmallCaps,
+             "code": bool(f.property(MONO)), "tt": bool(f.property(MONO)), "kbd": bool(f.property(MONO)),
+             "samp": bool(f.property(MONO)), "mark": bool(f.property(MARKED))}
     if name in owned:
         return owned[name]
     if name == "a" and _attr(raw, "href"):
@@ -327,6 +358,10 @@ def _wanted(f, stack, para):
         add.append("<sup>")
     if va == QTextCharFormat.VerticalAlignment.AlignSubScript and v.get("valign") != "sub":
         add.append("<sub>")
+    if f.property(MONO) and not v.get("mono"):
+        add.append("<code>")
+    if f.property(MARKED) and not v.get("marked"):
+        add.append("<mark>")
     overrides = []
     if v.get("bold") and f.fontWeight() < QFont.Weight.DemiBold:
         overrides.append("font-weight: normal")
@@ -339,6 +374,8 @@ def _wanted(f, stack, para):
         overrides.append("text-decoration: " + (" ".join(marks) or "none"))
     if v.get("valign") in ("super", "sub") and va == QTextCharFormat.VerticalAlignment.AlignNormal:
         overrides.append("vertical-align: baseline")
+    if v.get("background") and f.background().style() == Qt.BrushStyle.NoBrush:
+        overrides.append("background-color: transparent")  # «Sin resaltado» sobre un fondo del libro
     if user_style := f.property(USER_STYLE):
         overrides.append(user_style)
     if overrides:
@@ -365,8 +402,10 @@ def paragraph_look(opening):
     decls.update(_style(_attr(attrs, "style")))
     v = {}
     _css(v, decls)
+    v.pop("background", None)  # el fondo de un párrafo del CSS (p { background: #fff }) pintaba cada letra en la hoja
     return v, {"align": decls.get("text-align", "").lower(), "indent": decls.get("text-indent", "").lower(),
-               "quote": tag == "blockquote"}
+               "quote": tag == "blockquote", "above": decls.get("margin-top", "").lower(),
+               "below": decls.get("margin-bottom", "").lower()}
 
 
 def _retag(opening, tag):

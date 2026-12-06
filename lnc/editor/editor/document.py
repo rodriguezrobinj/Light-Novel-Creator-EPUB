@@ -13,7 +13,6 @@ from PySide6.QtGui import (
     QFontMetrics,
     QImage,
     QPainter,
-    QPalette,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
@@ -22,7 +21,6 @@ from PySide6.QtGui import (
     QTextImageFormat,
     QTextLength,
 )
-from PySide6.QtWidgets import QApplication
 
 from lnc.motor import convert
 
@@ -50,6 +48,7 @@ from .formats import (
     STACK,
     STACK_SEP,
     SUB,
+    TABLE_PAD,
     TABLE_ROW,
     VOID,
     VOID_CHAR,
@@ -205,14 +204,14 @@ def frame_format(f, first=False, last=False, sub=False, kind=None):
     return f
 
 
-def table_format(f, row):
-    """Fila de tabla (row: "table" o "table-head"): con fondo, como una celda, y letra fija para ver sus « | »."""
+def table_format(f, row, last=False):
+    """Fila de tabla (row: "table" o "table-head"): sitio para los bordes de sus celdas, que pinta
+    Sheet.paint_tables; Look la pone en columnas iguales. last: la última, con el espacio de párrafo debajo."""
     f.setProperty(TABLE_ROW, row)
-    f.setTopMargin(0)
-    f.setBottomMargin(2)
-    tint = QColor(QApplication.palette().color(QPalette.ColorRole.Highlight))
-    tint.setAlpha(40 if row == "table-head" else 20)
-    f.setBackground(tint)
+    f.setLeftMargin(TABLE_PAD)
+    f.setRightMargin(TABLE_PAD)
+    f.setTopMargin(TABLE_PAD / 2)
+    f.setBottomMargin(TABLE_PAD / 2 + (SPACE if last else 0))
     return f
 
 
@@ -280,7 +279,7 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
             if framed:
                 frame_format(f, *frames[i], kind=convert.box_kind(align))
             if table:
-                table_format(f, table)
+                table_format(f, table, i + 1 == len(lines) or align_of(lines[i + 1][1]) not in ("table", "table-head"))
             if ruler:  # la raya que Qt dibuja para el <hr> de HTML, a lo ancho de la hoja
                 f.setProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth,
                               QTextLength(QTextLength.Type.PercentageLength, 100))
@@ -339,7 +338,17 @@ def shape_format(f, shape):
     f.setTextIndent(indent * {"em": FONT_SIZE * 1.33, "%": 4.2}.get(unit, 1))
     f.setLeftMargin(36 if shape.get("quote") else 0)
     f.setRightMargin(36 if shape.get("quote") else 0)
+    if not f.property(FRAMED) and not f.property(TABLE_ROW):  # el recuadro y la tabla llevan sus propios márgenes
+        f.setTopMargin(_css_px(shape.get("above")) or (SPACE * 2 if f.property(HEADING) else 0))
+        f.setBottomMargin(SPACE + _css_px(shape.get("below")))
     return f
+
+
+def _css_px(value):
+    """Píxeles de la hoja de un margen de CSS (1.5em, 12px); lo demás (%, auto), 0. Con tope: un 10em no deja la
+    hoja vacía."""
+    number, unit = css_number((value or "").strip(), "(em|rem|px)?")
+    return min(120, round(number * (1 if unit == "px" else FONT_SIZE * 1.33)))
 
 
 def _canonical(line):

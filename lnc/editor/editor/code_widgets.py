@@ -21,7 +21,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QCompleter, QTextEdit, QToolTip, QWidget
 
 from lnc.motor import convert
-from lnc.qt.qtk import u16
+from lnc.qt.qtk import from_u16, u16
 
 from .changes import (
     Changes,
@@ -35,7 +35,20 @@ from .changes import (
     watch_groups,
 )
 from .css_code import CssLook, complete_css_at
-from .html_code import INDENT, clean, line_depths, pretty_line
+from .html_code import INDENT, MARKUP_TOKEN, _tag_kind, clean, line_depths, pretty_line
+
+
+MARKUP_END = {1: "-->", 2: "?>"}
+TAG_MATCH_RADIUS = 10_000
+
+
+def _after_markup(text, state):
+    """Salta un comentario o instrucción que empezó en un bloque anterior."""
+    if state not in MARKUP_END:
+        return 0
+    end = MARKUP_END[state]
+    found = text.find(end)
+    return found + len(end) if found >= 0 else -1
 
 
 class CodeLook(QSyntaxHighlighter):
@@ -99,8 +112,22 @@ class CodeLook(QSyntaxHighlighter):
                 paint(m.start(3) + a.start(1), len(a[1]), "attr")
                 paint(m.start(3) + a.start(2), 1, "punct")
                 paint(m.start(3) + a.start(3), len(a[3]), "value")
-        for m in re.finditer(r"<!--.*?-->", text, re.S):  # un bloque no trae saltos; re.S por si un día los trae
-            paint(m.start(), m.end() - m.start(), "comment")
+        previous = self.previousBlockState()
+        start = _after_markup(text, previous)
+        if previous == 1:
+            paint(0, len(text) if start < 0 else start, "comment")
+        if start < 0:
+            self.setCurrentBlockState(previous)
+            return
+        state = 0
+        for m in MARKUP_TOKEN.finditer(text, start):
+            if m[0].startswith("<!--"):
+                paint(m.start(), len(m[0]), "comment")
+                if not m[0][4:].endswith("-->"):
+                    state = 1
+            elif m[0].startswith("<?") and not m[0][2:].endswith("?>"):
+                state = 2
+        self.setCurrentBlockState(state)
 
 
 # Autocompletado de «Código HTML», como las extensiones de HTML de VS Code: etiquetas tras «<», la que cierra tras
@@ -265,6 +292,9 @@ class CodeEdit(QTextEdit):
     los colores de CodeLook, un poco de aire entre párrafos y la barra de desplazamiento siempre a la vista. Un
     QTextEdit y no un QPlainTextEdit: este no dibuja el margen de los párrafos."""
 
+    comment_marks = ("<!--", "-->")
+    match_tags = True
+
     def __init__(self, colors):
         super().__init__(objectName="code")
         self.setAcceptRichText(False)
@@ -342,6 +372,58 @@ class CodeEdit(QTextEdit):
         cursor.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.MoveAnchor, back)
         self.setTextCursor(cursor)
 
+    def comment_key(self, event, mods):
+        ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+        key = event.key()
+        if not ((key == Qt.Key.Key_Slash and mods in (ctrl, ctrl | shift))
+                or (key == Qt.Key.Key_7 and mods == ctrl | shift)):
+            return False
+        if not self.isReadOnly():
+            self.completer.popup().hide()
+            self.toggle_comment()
+        event.accept()
+        return True
+
+    def toggle_comment(self):
+        """Envuelve las líneas tocadas en un solo comentario y conserva su sangría."""
+        current, doc = self.textCursor(), self.document()
+        first = doc.findBlock(current.selectionStart())
+        last = doc.findBlock(current.selectionEnd() - 1) if current.hasSelection() else first
+        previous = first.previous().userState()
+        if previous >= 0 and previous & 1:
+            return  # el comentario ya empezó en una línea anterior
+        indent = re.match(r"[ \t]*", first.text())[0]
+        tail = last.text()
+        trailing = len(tail) - len(tail.rstrip(" \t"))
+        start = first.position() + len(indent)
+        end = max(start, last.position() + last.length() - 1 - trailing)
+        cursor = QTextCursor(doc)
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        text = cursor.selectedText()
+        opening, closing = self.comment_marks
+        closing_at = text.find(closing, len(opening) if text.startswith(opening) else 0)
+        uncomment = text.startswith(opening) and closing_at == len(text) - len(closing) and closing_at >= 0
+        if not uncomment and (opening in text or closing in text):
+            return  # las marcas de un comentario existente romperían el nuevo bloque
+        cursor.beginEditBlock()
+        if uncomment:
+            left = len(opening) + text[len(opening):].startswith(" ")
+            right = len(closing) + text[left:closing_at].endswith(" ")
+            cursor.setPosition(end - right)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            cursor.removeSelectedText()
+            cursor.setPosition(start)
+            cursor.setPosition(start + left, QTextCursor.MoveMode.KeepAnchor)
+            cursor.removeSelectedText()
+        else:
+            cursor.setPosition(end)
+            cursor.insertText(" " + closing)
+            cursor.setPosition(start)
+            cursor.insertText(opening + " ")
+        cursor.endEditBlock()
+        self.mark_line()
+
     def keyPressEvent(self, event):
         key, popup = event.key(), self.completer.popup()
         if popup.isVisible() and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab, Qt.Key.Key_Escape,
@@ -349,6 +431,8 @@ class CodeEdit(QTextEdit):
             event.ignore()  # los recoge el QCompleter: elige (activated) o cierra
             return
         mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if self.comment_key(event, mods):
+            return
         if key == Qt.Key.Key_Space and mods == Qt.KeyboardModifier.ControlModifier:
             self.suggest(force=True)
             return
@@ -549,6 +633,36 @@ class CodeEdit(QTextEdit):
             self.centerCursor()
             self.setFocus()
 
+    def tag_pair(self, position):
+        """Busca ambas etiquetas en una ventana acotada y conserva las posiciones UTF-16 de Qt."""
+        doc = self.document()
+        limit = max(0, position - TAG_MATCH_RADIUS)
+        block = doc.findBlock(limit)
+        if block.position() < limit:
+            block = block.next()  # desde un bloque entero sabemos si empieza dentro de un comentario
+        if not block.isValid() or block.position() > position:
+            return ()
+        start = block.position()
+        cursor = QTextCursor(block)
+        cursor.setPosition(min(position + TAG_MATCH_RADIUS, doc.characterCount() - 1), QTextCursor.MoveMode.KeepAnchor)
+        text = cursor.selectedText()
+        offset = _after_markup(text, block.previous().userState())
+        if offset < 0:
+            return ()
+        wide = any(ord(char) > 0xFFFF for char in text)
+        at = (lambda i: start + u16(text, i)) if wide else (lambda i: start + i)
+        here = from_u16(text, position - start) if wide else position - start
+        opened = {}
+        for m in MARKUP_TOKEN.finditer(text, offset):
+            kind, name = _tag_kind(m[0])
+            if kind == "open":
+                opened.setdefault(name, []).append(m)
+            elif kind == "close" and opened.get(name):
+                first = opened[name].pop()
+                if first.start() <= here < first.end() or m.start() <= here < m.end():
+                    return tuple((at(tag.start()), at(tag.end())) for tag in (first, m))
+        return ()
+
     def mark_line(self):
         selections = []
         line = QTextEdit.ExtraSelection()
@@ -576,6 +690,15 @@ class CodeEdit(QTextEdit):
                 sel.cursor = QTextCursor(block)
                 sel.cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
                 sel.cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+                selections.append(sel)
+        if self.match_tags:
+            tint.setAlpha(62)
+            for start, end in self.tag_pair(self.textCursor().position()):
+                sel = QTextEdit.ExtraSelection()
+                sel.format.setBackground(tint)
+                sel.cursor = QTextCursor(self.document())
+                sel.cursor.setPosition(start)
+                sel.cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
                 selections.append(sel)
         self.setExtraSelections(selections)
         self.gutter.update()  # el número de la línea del cursor, resaltado
@@ -608,6 +731,9 @@ class CodeEdit(QTextEdit):
 
 class CssEdit(CodeEdit):
     """Editor de hojas CSS con resaltado, números de línea, autocompletado de propiedades/valores y validación."""
+
+    comment_marks = ("/*", "*/")
+    match_tags = False
 
     def __init__(self, colors):
         super().__init__(colors)
@@ -657,6 +783,8 @@ class CssEdit(CodeEdit):
             event.ignore()
             return
         mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if self.comment_key(event, mods):
+            return
         if key == Qt.Key.Key_Space and mods == Qt.KeyboardModifier.ControlModifier:
             self.suggest(force=True)
             return

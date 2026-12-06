@@ -544,6 +544,30 @@ def test_synonyms():
     assert "hogar" in house and "casa" not in house and len(house) <= 12, house
     assert "hogares" in houses and "edificaciones" in houses and "linda" in pretty, (houses, pretty)
     assert ed.synonyms("xyzwq") == []
+    # Verbos conjugados: el tesauro solo trae infinitivos; salen los del infinitivo y el menú lo dice
+    lemmas = {w: ed.verb_lemma(w) for w in ("corría", "susurraron", "mirando", "mirándola", "pidió", "busqué",
+                                             "mirará", "durmieron", "leyendo", "empecé", "casas", "fue",
+                                             "vivamos")}
+    assert lemmas == {"corría": "correr", "susurraron": "susurrar", "mirando": "mirar", "mirándola": "mirar",
+                      "pidió": "pedir", "busqué": "buscar", "mirará": "mirar", "durmieron": "dormir",
+                      "leyendo": "leer", "empecé": "empezar", "casas": "casar", "fue": "",
+                      "vivamos": ""}, lemmas  # Codex: «vivar» o «vivir», no se sabe cuál: ninguno
+    # Irregulares frecuentes al narrar
+    lemmas = {w: ed.verb_lemma(w) for w in ("dijo", "dijeron", "hizo", "tuvo", "puso", "supo", "vinieron",
+                                             "pudo", "quiso", "vio", "dio", "cayó", "leyó", "oyó", "tendrá",
+                                             "diría", "pondrán", "trajo")}
+    assert lemmas == {"dijo": "decir", "dijeron": "decir", "hizo": "hacer", "tuvo": "tener", "puso": "poner",
+                      "supo": "saber", "vinieron": "venir", "pudo": "poder", "quiso": "querer", "vio": "ver",
+                      "dio": "dar", "cayó": "caer", "leyó": "leer", "oyó": "oír", "tendrá": "tener",
+                      "diría": "decir", "pondrán": "poner",
+                      "trajo": ""}, lemmas  # «traer» no está en el tesauro: nada que ofrecer
+    assert ed.synonyms_title("fue") == "Sinónimos de «ser» o «ir»", ed.synonyms_title("fue")
+    going = ed.synonyms("fue")
+    assert "anatomía" not in going and "ente" not in going, going  # de «ser», solo acepciones de verbo
+    assert set(going) & set(ed.synonyms("ser", 40)) and set(going) & set(ed.synonyms("ir", 40)), going
+    assert ed.synonyms("dijo") and ed.synonyms_title("dijo") == "Sinónimos de «decir»"
+    assert ed.synonyms("corría") and ed.synonyms_title("corría") == "Sinónimos de «correr»"
+    assert ed.synonyms_title("casas") == "Sinónimos" and "hogares" in ed.synonyms("casas")  # el sustantivo primero
     assert ed.match_case("CASA", "hogar") == "HOGAR" and ed.match_case("Casa", "hogar") == "Hogar"
     assert first.text()[0].isupper() and text == f"Una {first.text()} grande.", (first.text(), text)
 
@@ -994,6 +1018,38 @@ def test_unknown_words_reports_progress():
     assert any(w == "dijó" for w, _, _ in found), found
     assert seen and seen[0][0] > 0 and seen[-1] == (100, 100), seen
     assert all(a <= b for a, b in zip([d for d, _ in seen], [d for d, _ in seen[1:]])), seen
+
+
+def test_text_editor_themed_passes_names_and_echoes():
+    """Avisos ▾ → «Glosario y nombres» y «Ecos y repeticiones»: F8 recorre solo los suyos, como «Diálogos
+    sospechosos»; sin la opción de ecos, al acabar dice dónde se activa."""
+    from PySide6.QtGui import QTextCursor
+    from lnc.editor.texteditor.reviews import ECHO_KINDS, NAME_KINDS
+    B, I = convert.Block, convert.Issue
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Falta el punto"),
+                                      B("p", 1, "Subarú miró."), B("p", 1, "La casa y la casa."),
+                                      B("p", 1, "Emilia-san llegó.")], [0])
+    editor.issues = {1: [I("end", 1, 1, "Menor", "Falta el punto final", "", "")],
+                     2: [I("name-variant", 2, 1, "Menor", "Nombre escrito de dos formas", "", "")],
+                     3: [I("echo", 3, 1, "Menor", "Palabra repetida cerca", "", "")],
+                     4: [I("honorific", 4, 1, "Menor", "Honorífico escrito de varias formas", "", "")]}
+    sheet = editor.sheet
+    sheet.moveCursor(QTextCursor.MoveOperation.Start)
+    names = [editor.next_of(NAME_KINDS) or sheet.textCursor().block().text()]
+    names.append(editor.next_issue() or sheet.textCursor().block().text())
+    sheet.moveCursor(QTextCursor.MoveOperation.Start)
+    told = []
+    editor.tell = told.append
+    echoes = [editor.next_of(ECHO_KINDS) or sheet.textCursor().block().text()]
+    editor.issues = {}  # ya arreglados: F8 acaba la pasada
+    editor.next_issue()
+    actions = [a.text() for a in editor.issues_menu.actions()]
+    editor.win.done(0)
+    window.close()
+    assert names == ["Subarú miró.", "Emilia-san llegó."], names
+    assert echoes == ["La casa y la casa."], echoes
+    assert told and told[-1].startswith("No quedan ecos ni repeticiones") and "Opciones" in told[-1], told
+    assert any(t.startswith("Glosario y nombres") for t in actions) and any(t.startswith("Ecos") for t in actions)
 
 
 def test_text_editor_dialog_review_and_aside_shortcut():

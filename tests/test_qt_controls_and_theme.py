@@ -509,8 +509,8 @@ def test_speaker_reads_every_paragraph_with_powershell():
     if os.name != "nt":
         return
     original = speech.SPEECH_SCRIPT
-    speech.SPEECH_SCRIPT = ("[Console]::InputEncoding = [Text.Encoding]::UTF8\n"
-                         "while ($null -ne ($line = [Console]::In.ReadLine())) { [Console]::Out.WriteLine('ok') }")
+    # Speaker ya pone InputEncoding y lee la línea de la voz antes: volver a ponerlo tiraba lo ya leído
+    speech.SPEECH_SCRIPT = "while ($null -ne ($line = [Console]::In.ReadLine())) { [Console]::Out.WriteLine('ok') }"
     try:
         speaker, heard = speech.Speaker(), []
         speaker.done.connect(lambda: heard.append(1))
@@ -877,6 +877,7 @@ def test_style_guide_tokens_icons_and_no_loose_colors():
     allowed.update({path.relative_to(root).as_posix(): {"#1f6fd1", "#7e57c2", "#f08c00"}
                     for path in (root / "lnc/ventana/app").rglob("*.py")})
     editor_colors = {"formats.py": {"#2a62c8", "#888888"}, "document.py": {"#888888"}, "objects.py": {"#888888"},
+                     "sheet_look.py": {"#888888"},
                      "sheet.py": {"#888888", "#2e9d4a"}}  # marcas que no cambian con el tema
     editor_dir = root / "lnc/editor/editor"
     allowed.update({path.relative_to(root).as_posix(): editor_colors.get(path.relative_to(editor_dir).as_posix(), set())

@@ -149,6 +149,8 @@ Un icono es un **glifo de texto monocromo** que toma el color del tema. Los glif
 | `indent` | ↦ | | `ruby` | ふ | | `newline` | ↵ |
 | `code` | `</>` | | `clear` | ⌫ | | `web` | ◎ |
 | `style` | ¶ | | `table` | ▦ | | `inlink` / `files` | ⤷ / ▤ |
+| `spell` | abc | | `comment` | ❝ | | `focus` | ⛶ |
+| `side` | ◫ | | `marks` | ·¶ | | `spacing` / `reset` | ↕ / ↺ |
 
 Reglas:
 

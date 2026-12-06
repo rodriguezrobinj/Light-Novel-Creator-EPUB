@@ -1392,3 +1392,30 @@ def test_window_quality_opens_fast_and_drains_large_report():
     assert elapsed < 1.5, f"App.quality() tardó {elapsed * 1000:.1f} ms"
     assert had_pending and initial_rows < final_rows and final_rows == expected_rows, (
         had_pending, initial_rows, final_rows, expected_rows)
+
+
+def test_quality_report_broken_internal_links():
+    """Enlace interno roto: «lnc:cap:Título» de un capítulo que ya no se llama así (renombrado o unido) y «#id» que
+    no está en el libro. En el EPUB salían como «#» o a ninguna parte sin avisar. No avisa de los que sí llegan, de
+    las direcciones web ni de las anclas que pone la app al escribir (notas, títulos)."""
+    texts = ['Ver <a href="lnc:cap:Capítulo%202">el capítulo 2</a>.',      # sí existe
+             'Ver <a href="lnc:cap:Capítulo%209">el 9</a>.',               # roto
+             'Ver <a href="lnc:cap:El%20viaje">el viaje</a>.',             # título renombrado en la lista
+             'Nota <a href="#n1">1</a> y <a href="#nada">otra</a>.',       # n1 existe; nada, no
+             '<span id="n1">Aquí</span> y <a href="https://x.org/#a">web</a> y <a href="#titulo">arriba</a>.']
+    blocks = [convert.Block("heading", 1, "Capítulo 1")] + [convert.Block("p", 1, t) for t in texts] + \
+        [convert.Block("heading", 2, "Capítulo 2"), convert.Block("heading", 2, "Un subtítulo"),
+         # Codex: cada capítulo es su archivo; «#n1» del capítulo 1 no llega desde el 2, ni un subtítulo que no hay
+         convert.Block("p", 2, 'Ver <a href="#n1">1</a>, <a href="#t7">esto</a> y <a href="#t999">otro</a>.'),
+         # comillas simples y xml:id valen en XHTML; data-id no es un ancla
+         convert.Block("p", 2, """<span xml:id="x1">a</span> <span id='s1'>b</span> <a href='#s1'>s</a> """
+                               """<a href="#x1">x</a> <span data-id="d1">c</span> <a href='#d1'>d</a>""")]
+    book = convert.Book("Libro", "", b"", blocks, [0, 6])
+    found = [(i.block, i.level, i.text) for i in convert.quality_report(book) if i.kind == "broken-link"]
+    assert found == [(2, "Revisar", "lnc:cap:Capítulo 9"), (3, "Revisar", "lnc:cap:El viaje"),
+                     (4, "Revisar", "#nada"), (8, "Revisar", "#n1"), (8, "Revisar", "#t999"),
+                     (9, "Revisar", "#d1")], found
+    titled = [i.text for i in convert.quality_report(book, titles=["Capítulo 1", "El viaje"])
+              if i.kind == "broken-link"]
+    # con los títulos de la lista de la ventana: «El viaje» vale y «Capítulo 2» (renombrado) ya no
+    assert titled == ["lnc:cap:Capítulo 2", "lnc:cap:Capítulo 9", "#nada", "#n1", "#t999", "#d1"], titled

@@ -9,6 +9,164 @@ from tests.helpers import add_page, editor_book, editor_on, epub_file, epub_text
 TMP = None
 
 
+def _navigation_editor():
+    blocks = [("heading", "Capítulo uno"), ("p", "Párrafo A1."), ("break", "* * *"),
+              ("p", "Párrafo A2."), ("p", "Párrafo A3."), ("heading", "Capítulo dos"),
+              ("p", "Párrafo B1."), ("p", "Palabra exclusiva."), ("heading", "Capítulo tres"), ("p", "Final.")]
+    return editor_on([convert.Block(kind, 1, text) for kind, text in blocks], [0, 5, 8])
+
+
+def test_editor_navigation_history_restores_the_cursor_and_clears_forward():
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+
+    root, window, ed = _navigation_editor()
+    try:
+        root.update()
+        assert not ed.back_btn.isEnabled() and not ed.forward_btn.isEnabled()
+        ed.sheet.goto_source(4)
+        ed.sheet.moveCursor(QTextCursor.MoveOperation.Right)
+        original_position = ed.sheet.textCursor().position()
+        assert ed.sheet.paragraphs()[1] == 3
+        ed.mark_changed()
+        ed.pick_chapter(ed.chapter_list.item(2))
+        assert ed.current == (5, 8) and ed.back_btn.isEnabled()
+        ed.sheet.goto_source(6)
+        second_position = ed.sheet.textCursor().position()
+        QTest.keyClick(ed.sheet, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+        assert ed.current == (0, 5) and ed.sheet.textCursor().position() == original_position
+        assert not ed.back_btn.isEnabled() and ed.forward_btn.isEnabled()
+        QTest.keyClick(ed.sheet, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+        assert ed.current == (5, 8) and ed.sheet.textCursor().position() == second_position
+        ed.toggle_focus()
+        root.update()
+        assert ed.status_row.indexOf(ed.forward_btn) + 1 == ed.status_row.indexOf(ed.chapter_btn)
+        assert ed.back_btn.isVisible() and ed.forward_btn.isVisible()
+        ed.back_btn.click()
+        assert ed.current == (0, 5) and ed.forward_btn.isEnabled()
+        assert ed.find_term("exclusiva") and ed.current == (5, 8)
+        assert not ed.forward_btn.isEnabled()
+        ed.toggle_focus()
+        root.update()
+        assert ed.tabs_row.indexOf(ed.forward_btn) + 1 == ed.tabs_row.indexOf(ed.chapter_btn)
+        ed.open_section(8, 10)
+        ed.sections = [section for section in ed.sections if section[1] != 5]
+        ed.back_btn.click()
+        assert ed.current == (0, 5) and ed.sheet.textCursor().position() == original_position
+        assert not ed.back_btn.isEnabled()
+    finally:
+        ed.win.done(0)
+        window.close()
+
+
+def test_editor_navigation_history_ignores_replace_all():
+    root, window, ed = _navigation_editor()
+    try:
+        ed.sheet.goto_source(4)
+        ed.open_section(5, 8)
+        ed.find_entry.setText("Párrafo A")
+        ed.replace_entry.setText("Texto A")
+        ed.replace_everywhere()
+        assert ed.current == (5, 8) and ed.find_info.text() == "3 reemplazos"
+        ed.step_navigation(-1)
+        assert ed.sheet.textCursor().block().text() == "Texto A3."
+        ed.find_entry.setText("Párrafo B")
+        ed.replace_entry.setText("Texto")
+        ed.replace_everywhere()
+        assert ed.current == (0, 5) and ed.find_info.text() == "1 reemplazo"
+        assert not ed.back_btn.isEnabled() and ed.forward_btn.isEnabled()
+        ed.forward_btn.click()
+        assert ed.current == (5, 8) and "Texto1." in ed.sheet.toPlainText()
+    finally:
+        ed.win.done(0)
+        window.close()
+
+
+def test_editor_goto_paragraph_uses_the_status_numbering():
+    from unittest.mock import patch
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from lnc.qt import qtk
+
+    root, window, ed = _navigation_editor()
+    try:
+        root.update()
+        answers = iter(("2", "2:1", "3.1", "1:99"))
+        with patch.object(qtk, "ask_line", side_effect=lambda *_: next(answers)):
+            QTest.keyClick(ed.sheet, Qt.Key.Key_G, Qt.KeyboardModifier.ControlModifier)
+            assert ed.sheet.textCursor().block().text() == "Párrafo A2."
+            assert "párrafo 2 de 3" in ed.status.text()
+            ed.goto_position()
+            assert ed.current == (5, 8) and ed.sheet.textCursor().block().text() == "Párrafo B1."
+            ed.goto_position()
+            assert ed.current == (8, 10) and ed.sheet.textCursor().block().text() == "Final."
+            ed.goto_position()
+            assert ed.current == (8, 10) and ed.note.text() == "Párrafo fuera de rango"
+        ed.step_navigation(-1)
+        assert ed.current == (5, 8) and ed.sheet.textCursor().block().text() == "Párrafo B1."
+        ed.step_navigation(-1)
+        assert ed.current == (0, 5) and ed.sheet.textCursor().block().text() == "Párrafo A2."
+        ed.step_navigation(-1)
+        assert ed.sheet.textCursor().position() == 0 and not ed.back_btn.isEnabled()
+    finally:
+        ed.win.done(0)
+        window.close()
+
+
+def test_editor_goto_code_line_and_status_follow_html_and_css():
+    from unittest.mock import patch
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+    from lnc.qt import qtk
+    from lnc.ventana import app
+    from tests.helpers import sigil_epub
+
+    root, window = visible_window()
+    try:
+        window.pdf = sigil_epub(TMP / "Líneas de código.epub")
+        window.show_book(convert.analyze(window.pdf))
+        start = window.book.candidates[2]
+        ed = app.TextEditor(window, str(start), *window.section_bounds(start))
+        root.update()
+        ed.toggle_code()
+        ed.code.goto_line(1)
+        ed.code.moveCursor(QTextCursor.MoveOperation.Right)
+        assert ed.status.text() == "Línea 1, columna 2"
+        with patch.object(qtk, "ask_line", return_value="3"):
+            QTest.keyClick(ed.code, Qt.Key.Key_G, Qt.KeyboardModifier.ControlModifier)
+        assert ed.code.textCursor().blockNumber() == 2 and ed.status.text() == "Línea 3, columna 1"
+        QTest.keyClick(ed.code, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+        assert ed.status.text() == "Línea 1, columna 2"
+        QTest.keyClick(ed.code, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+        assert ed.status.text() == "Línea 3, columna 1"
+        with patch.object(qtk, "ask_line", return_value="999"):
+            ed.goto_position()
+        assert ed.status.text() == "Línea 3, columna 1" and ed.note.text() == "Línea fuera de rango"
+        assert ed.open_css_panel("OEBPS/Styles/style.css")
+        root.update()
+        css = ed._css_code
+        css.setFocus()
+        assert ed.css_panel_focused()
+        css.goto_line(1)
+        with patch.object(qtk, "ask_line", return_value="2"):
+            QTest.keyClick(css, Qt.Key.Key_G, Qt.KeyboardModifier.ControlModifier)
+        assert css.textCursor().blockNumber() == 1 and ed.status.text() == "Línea 2, columna 1"
+        ed.code.setFocus()
+        assert ed.status.text() == "Línea 3, columna 1"
+        ed.toggle_code()
+        assert "párrafo" in ed.status.text()
+        ed.toggle_focus()
+        ed.back_btn.click()
+        assert not ed.focused and ed.css_panel_focused()
+        assert ed.status.text() == "Línea 1, columna 1"
+    finally:
+        if window.text_editor is not None:
+            window.text_editor.win.done(0)
+        window.close()
+
+
 def test_editor_undo_of_the_whole_book():
     """Opciones → Editor → «Deshacer y rehacer»: «Todo el libro» deshace el último cambio en el capítulo que sea y lo
     abre (Ctrl+Z también); Rehacer vuelve por el mismo camino. «Por capítulo» (como antes) solo deshace el suyo."""
