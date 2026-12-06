@@ -90,6 +90,17 @@ def _keep_edges(original, proposed):
     return lead + proposed.strip() + trail if original.strip() else proposed
 
 
+def _with_breaks(raw, proposed):
+    """proposed con cada salto que la IA ve como «nueva línea» vuelto salto de línea (<br/>) o de párrafo, como los
+    de raw: insertText de Qt hace de cada uno un párrafo y partía en dos un párrafo con <br/>. Mismo largo."""
+    breaks = [c for c in raw if c in "\u2028\u2029"]
+    count = proposed.count("\n")
+    if count != len(breaks):  # la IA juntó o partió: lo nuevo, de línea solo si raw solo tenía saltos de línea
+        breaks = ["\u2028" if breaks and "\u2029" not in breaks else "\u2029"] * count
+    kinds = iter(breaks)
+    return "".join(next(kinds) if c == "\n" else c for c in proposed)
+
+
 class AssistantMixin:
     """Pide propuestas al motor de IA de Traducir sin congelar la ventana y las aplica en un paso de deshacer."""
 
@@ -518,6 +529,7 @@ class AssistantMixin:
                 cancel()
                 return
             # Solo los trozos que cambian, del último al primero: lo igual conserva su cursiva, negrita o enlace
+            real = _with_breaks(target["raw"], proposed)
             cur = QTextCursor(doc)
             cur.beginEditBlock()
             for tag, i1, i2, j1, j2 in reversed(_changes(old, proposed)):
@@ -525,7 +537,7 @@ class AssistantMixin:
                     piece = QTextCursor(doc)
                     piece.setPosition(at + qtk.u16(old, i1))
                     piece.setPosition(at + qtk.u16(old, i2), QTextCursor.MoveMode.KeepAnchor)
-                    piece.insertText(proposed[j1:j2])
+                    piece.insertText(real[j1:j2])
             cur.endEditBlock()
             cur.setPosition(at)
             cur.setPosition(at + qtk.u16(proposed, len(proposed)), QTextCursor.MoveMode.KeepAnchor)

@@ -449,10 +449,42 @@ def _accept_proposal(text, answer):
 
 
 def test_assistant_accept_keeps_line_breaks_in_paragraph():
-    """Un salto de línea (<br/>) movido por la IA sigue siendo salto de línea y no parte el párrafo en dos:
-    insertText de Qt pasa «\\n» a salto de línea, no a párrafo nuevo."""
-    line, blocks, _, _ = _accept_proposal("Uno<br/>dos tres.", "Uno dos\ntres.")
-    assert (line, blocks) == ("Uno dos<br/>tres.", 2), (line, blocks)
+    """En un párrafo con <br/>, el salto nuevo que propone la IA es otro <br/>: insertText de Qt hace párrafo de
+    cada «\\n» y lo partía en dos."""
+    line, blocks, _, _ = _accept_proposal("Uno<br/>dos.", "Uno,\ndos y\ntres.")
+    assert (line, blocks) == ("Uno,<br/>dos y<br/>tres.", 2), (line, blocks)
+
+
+def test_assistant_accept_moves_paragraph_breaks():
+    """Con dos párrafos seleccionados, el corte que la IA mueve sigue siendo de párrafo. Con <br/> y párrafos
+    mezclados, cada salto guarda su clase; en un párrafo sin saltos, uno nuevo es párrafo, como antes."""
+    B = convert.Block
+    root, window, ed = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno dos."), B("p", 1, "Tres.")], [0])
+    _configure_ai(window)
+    orig_chat = translate._chat
+    translate._chat = lambda *a, **k: json.dumps({"text": "Uno.\nDos tres."}, ensure_ascii=False)
+    try:
+        doc = ed.sheet.document()
+        cursor = QTextCursor(doc.findBlockByNumber(1))
+        last = doc.findBlockByNumber(2)
+        cursor.setPosition(last.position() + last.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+        ed.sheet.setTextCursor(cursor)
+        win = ed.open_assistant("polish")
+        _wait_assistant(root, win)
+        win.accept_btn.click()
+        root.update()
+        lines = ed.sheet.content().split("\n\n")[1:]
+        ed.win.done(0)
+    finally:
+        translate._chat = orig_chat
+        window.close()
+    assert lines == ["Uno.", "Dos tres."], lines
+    from lnc.editor.texteditor.assistant import _with_breaks
+    line, par = chr(0x2028), chr(0x2029)
+    assert _with_breaks(f"a{line}b{par}c", "a b c\nd") == f"a b c{par}d"  # la IA juntó: el nuevo, de párrafo
+    assert _with_breaks(f"a{line}b", "a\nb\nc") == f"a{line}b{line}c"  # en un solo párrafo, de línea
+    assert _with_breaks(f"a{line}b{par}c", "a\nb c\nd") == f"a{line}b c{par}d"  # mismos saltos, en orden
+    assert _with_breaks("a b", "a\nb") == f"a{par}b"
 
 
 def test_assistant_accept_same_text_changes_nothing():
