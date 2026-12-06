@@ -511,3 +511,30 @@ def test_editor_merge_after_edit_stays_in_chapter():
     window.close()
     assert current == (3, 9), current
     assert "Capítulo 2: la vuelta" in text and "Editado. Uno del 2." in text and "Capítulo 3" in text, text
+
+
+def test_editor_merge_after_editing_next_chapter():
+    """Se edita el título del capítulo siguiente, se vuelve al actual sin cerrar y se une: guardar rehace el bloque
+    de ese título y aun así se une con él (antes: «el capítulo siguiente ya no está»)."""
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.ventana import app
+
+    root, window = visible_window()
+    editor_book(window, 3)
+    window.tree.selection_set("3")
+    editor = window.edit_text()
+    editor.open_section(*window.section_bounds(6))
+    cursor = QTextCursor(editor.sheet.document().firstBlock())
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+    cursor.insertText(": el final")
+    QTextCursor(editor.sheet.document().findBlockByNumber(1)).insertText("Editado. ")
+    editor.open_section(*window.section_bounds(3))
+    editor.merge_next()
+    kind = window.tree.set("6", "inc")
+    current = editor.current
+    text = editor_dump(editor)
+    editor.win.done(0)
+    window.close()
+    assert kind == app.OFF and current == (3, 9), (kind, current)
+    assert "Capítulo 3: el final" in text and "Editado. Uno del 3." in text, text

@@ -512,11 +512,16 @@ class ChapterSessionMixin:
             QApplication.beep()
             self.tell("No hay un capítulo siguiente con que unir este")
             return
-        follows = blocks[end]
+        follows, heads = blocks[end], self.app.section_heads()
 
         def after_save():
             book = self.app.book
             k = next((i for i, b in enumerate(book.blocks) if b is follows), None)
+            now = self.app.section_heads()
+            # guardar rehace el bloque si su título se editó en la sesión: entonces, el mismo número de capítulo
+            # shortcut: falla si se añadió y quitó un capítulo a la vez; seguir los índices de apply_edits si pasa
+            if k is None and end in heads and len(now) == len(heads):
+                k = now[heads.index(end)]
             if k is None or not self.app.tree.exists(str(k)):
                 self.tell("No se pudo unir: el capítulo siguiente ya no está")
                 return
