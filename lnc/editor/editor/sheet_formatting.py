@@ -479,11 +479,11 @@ class FormattingMixin:
             if f != block.blockFormat():
                 edit.setPosition(block.position())
                 edit.setBlockFormat(f)
-        whole = QTextCursor(self.document())
-        whole.setPosition(blocks[0].position())
-        whole.setPosition(blocks[-1].position() + blocks[-1].length() - 1, QTextCursor.MoveMode.KeepAnchor)
-        self.setTextCursor(whole)
-        self.clear_format()
+        for block in blocks:  # de uno en uno: de corrido también borraba el formato de un subtítulo de en medio
+            edit.setPosition(block.position())
+            edit.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+            self.setTextCursor(edit)
+            self.clear_format()
         edit.endEditBlock()
         cursor.setPosition(anchor)
         cursor.setPosition(position, QTextCursor.MoveMode.KeepAnchor)

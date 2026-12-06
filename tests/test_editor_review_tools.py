@@ -129,6 +129,16 @@ def test_editor_spacing_and_plain_paragraph():
     assert undone == messy, undone  # un solo paso de deshacer
 
 
+def test_editor_plain_paragraph_skips_subtitle_between():
+    """«Párrafo normal» con una selección que cruza un subtítulo: limpia los párrafos y deja el subtítulo con su
+    cursiva (antes se borraba el formato de corrido, título incluido)."""
+    sheet = visual_sheet([(1, "<b>Uno</b>."), (2, "# <i>Interludio</i>"), (3, "<b>Dos</b>.")])
+    _select(sheet, 0, len(sheet.document().toPlainText()))
+    sheet.reset_paragraph()
+    lines = sheet.content().split("\n\n")
+    assert lines == ["Uno.", "# <i>Interludio</i>", "Dos."], lines
+
+
 def test_editor_plain_paragraph_in_epub_keeps_id():
     """En un EPUB, «Párrafo normal» deja <p> con el id del párrafo (los enlaces llegan a él), sin su clase; el id de
     una nota de dentro del párrafo no sube al <p>."""
