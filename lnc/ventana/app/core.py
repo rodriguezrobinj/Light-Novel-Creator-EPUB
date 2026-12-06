@@ -536,7 +536,8 @@ class App(
         self.load_settings()
         self.update_chrome()
         self.apply_theme()
-        theme.follow(qtk.app(), self.apply_theme)
+        # La señal es de la QApplication y sobrevive a la ventana: cerrada, ya no repinta widgets borrados
+        theme.follow(qtk.app(), lambda: self.closed or self.apply_theme())
         self.poller = QTimer()
         self.poller.timeout.connect(self.poll)
         self.poller.start(100)
