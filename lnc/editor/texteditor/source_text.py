@@ -94,16 +94,21 @@ class SourceTextMixin:
         return (self.text_tab is not None and shiboken6.isValid(self.side_tabs)
                 and self.side_tabs.currentIndex() == self.text_tab)
 
-    def load_source_texts(self):
-        """Lee los originales guardados del archivo de traducción del libro si cambió de fecha (mtime)."""
+    def source_text_stamp(self):
+        """Identifica el archivo que determina si existe la pestaña de texto original."""
         if not self.app.pdf:
-            self.source_mtime, self.source_done, self.source_by_tr, self.source_by_loose = None, {}, {}, {}
-            return False
+            return None
         file_path = translation_storage.path(self.app.pdf)
         try:
             st = file_path.stat()
-            stamp = (str(file_path), st.st_mtime_ns, st.st_size)
         except OSError:
+            return None
+        return str(file_path), st.st_mtime_ns, st.st_size
+
+    def load_source_texts(self):
+        """Lee los originales guardados del archivo de traducción del libro si cambió de fecha (mtime)."""
+        stamp = self.source_text_stamp()
+        if stamp is None:
             self.source_mtime, self.source_done, self.source_by_tr, self.source_by_loose = None, {}, {}, {}
             return False
         if stamp == self.source_mtime:

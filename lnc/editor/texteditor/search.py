@@ -78,6 +78,16 @@ class SearchMixin:
         bar.hide()
         return bar
 
+    def reset_find_bar(self):
+        for entry in (self.find_entry, self.replace_entry):
+            entry.clear()
+        for box in (self.whole_box, self.case_box, self.regex_box):
+            box.setChecked(False)
+        self.find_entry.setPlaceholderText("Buscar en el libro")
+        self.find_info.clear()
+        self.find_all_btn.setEnabled(True)
+        self.saved_btn.setEnabled(True)
+
     def bind_find_keys(self, code):
         """Ctrl+F y Ctrl+H en un editor de código (HTML o CSS): no pasa por Sheet.keyPressEvent, y uno de ventana
         chocaría con el de la hoja web (dos atajos iguales a la vez: Qt no dispara ninguno)."""

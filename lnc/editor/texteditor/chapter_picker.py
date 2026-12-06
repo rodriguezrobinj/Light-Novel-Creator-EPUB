@@ -4,7 +4,6 @@ import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLineEdit, QListWidget, QMenu, QToolButton, QVBoxLayout, QWidget, QWidgetAction
 
-from lnc.qt import qtk
 from lnc.qt.qtk import attach as _attach
 
 class ChapterPickerMixin:
@@ -47,7 +46,7 @@ class ChapterPickerMixin:
                 self.chapter_list.scrollToItem(current, QListWidget.ScrollHint.PositionAtCenter)
             self.chapter_filter.setFocus()
 
-        qtk.after(0, lambda: shiboken6.isValid(self.chapter_list) and ready())
+        self.later("chapter_popup", 0, lambda: self.chapter_popup.isVisible() and ready())
 
     def filter_chapters(self, text):
         for n in range(self.chapter_list.count()):

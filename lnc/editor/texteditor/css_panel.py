@@ -44,6 +44,11 @@ class CssPanelMixin:
         self._css_preview_timer.setSingleShot(True)
         self._css_preview_timer.timeout.connect(self.apply_css_preview)
 
+        self._reset_css_panel()
+        return panel
+
+    def _reset_css_panel(self):
+        self._clear_css_widgets()
         self._css_path = None
         self._css_layered = False
         self._css_original = ""
@@ -52,13 +57,8 @@ class CssPanelMixin:
         self._css_had_override = False
         self._css_saved_override = None
         self._css_errors = []
-        self._css_code = None
-        self._css_reference = None
-        self._css_header = None
-        self._css_status = None
-        panel.parts = {}
-        panel.hide()
-        return panel
+        self.css_panel.parts = {}
+        self.css_panel.hide()
 
     def _clear_css_widgets(self):
         """Vacía los widgets internos al cerrar o cambiar de archivo: cerrado no deja botones ocultos en la ventana."""

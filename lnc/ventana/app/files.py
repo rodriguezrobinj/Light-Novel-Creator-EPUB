@@ -98,6 +98,7 @@ class FilesMixin:
                                           "encima de la de la otra.")
             return
         self.close_tools(BLOCK_TOOLS + BOOK_TOOLS)  # sin cerrar, cambiarían el libro nuevo con datos del anterior
+        self.discard_spare_editor()
         path = str(Path(path).resolve())
         LOG.info("Abrir %s (%s KB)", path, Path(path).stat().st_size // 1024)
         self.settings["folder"] = str(Path(path).parent)
@@ -127,6 +128,7 @@ class FilesMixin:
         """Pone en la ventana un libro analizado. twins, report, memos y shown: sus ilustraciones repetidas, su
         informe de calidad, lo que el informe recuerda de cada párrafo y, para abrir el PDF (_analyze), la página de
         su índice impreso y los JPEG 2000 que arreglar, si ya se calcularon en el proceso de trabajo."""
+        self.discard_spare_editor()
         self.book = book
         # las palabras que revisa la ortografía del editor, ya sacadas al abrirlo (era parte de lo que tardaba)
         qtk.after(1500, lambda: self.book is book and self.spell_candidates())

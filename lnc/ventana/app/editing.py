@@ -133,7 +133,22 @@ class EditingMixin:
         item = (self.tree.selection() or (self.first_row(),))[0]
         if not item:
             return None
-        return TextEditor(self, item, *self.section_bounds(int(item)))
+        bounds = self.section_bounds(int(item))
+        spare = self.spare_editor
+        if spare is not None and spare.can_reuse():
+            self.spare_editor = None
+            spare.begin(item, *bounds)
+            editor = spare
+        else:
+            self.discard_spare_editor()
+            editor = TextEditor(self, item, *bounds)
+        editor.remember_reuse_key()
+        return editor
+
+    def discard_spare_editor(self):
+        spare, self.spare_editor = self.spare_editor, None
+        if spare is not None and shiboken6.isValid(spare.win):
+            spare.win.deleteLater()
 
     def apply_edit(self, edit, item):
         self.apply_edits([edit], item)

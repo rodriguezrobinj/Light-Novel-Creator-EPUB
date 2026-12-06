@@ -4,9 +4,264 @@ import zipfile
 import pymupdf
 from lnc.motor import convert
 
-from tests.helpers import add_page, editor_book, editor_on, epub_file, epub_text, make_novel, time_ns, visible_window
+from tests.helpers import (
+    add_page, editor_book, editor_on, epub_file, epub_text, make_novel, time_ns, visible_window, wait_for,
+)
 
 TMP = None
+
+
+def _editor_snapshot(ed):
+    """Estado de la sesión y de los controles después de mostrar la ventana."""
+    from PySide6.QtWidgets import QAbstractButton, QAbstractSlider, QComboBox, QLineEdit, QTabBar, QWidget
+
+    scalars = {name: value for name, value in vars(ed).items()
+               if type(value) in (int, float, str, bool, type(None), tuple)
+               # El reloj y la clave de la ventana reutilizable no son estado del capítulo.
+               and name not in ("opened", "reuse_key")}
+    anchors = {widget: name for name, widget in vars(ed).items() if isinstance(widget, QWidget)}
+    widgets = {}
+    for widget in ed.win.findChildren(QWidget):
+        parent = widget
+        while parent not in anchors:
+            parent = parent.parentWidget()
+        # Mover los botones de capítulo entre barras cambia su orden entre los hijos de Qt.
+        key = anchors[parent], type(widget).__name__, widget.objectName()
+        state = [widget.isVisible()]
+        if isinstance(widget, QAbstractButton):
+            state.append(widget.isChecked())
+        if isinstance(widget, (QTabBar, QComboBox)):
+            state.append(widget.currentIndex())
+        if isinstance(widget, QAbstractSlider):
+            state.append(widget.value())
+        if isinstance(widget, QLineEdit):
+            state.append(widget.text())
+        widgets.setdefault(key, []).append(tuple(state))
+    return scalars, widgets, ed.sheet.content()
+
+
+def _assert_reopened_editor_parity(accept):
+    from unittest.mock import patch
+    from PySide6.QtGui import QTextCursor
+    from lnc.editor import speech
+    from lnc.editor.texteditor import TextEditor
+    from lnc.qt.qtk import messagebox
+    from lnc.util import sidefiles
+
+    root, window = visible_window()
+    editor_book(window)
+    window.settings["speech_voice"] = "Microsoft Helena Desktop"
+    window.tree.selection_set("0")
+    ed = window.edit_text()
+    try:
+        root.update()
+        win = ed.win
+        tabs = ed.ribbon_tabs
+        with patch.object(speech, "installed_voices", return_value=(("Microsoft Helena Desktop", "es-ES"),)):
+            tabs.setCurrentIndex(next(n for n in range(tabs.count()) if tabs.tabText(n) == "Revisar"))
+            assert wait_for(lambda: ed.voice_box.currentIndex() == 1, 3)
+        ed.sheet.goto_source(1)
+        ed.sheet.moveCursor(QTextCursor.MoveOperation.EndOfBlock)
+        ed.sheet.insertPlainText(" Cambio de sesión.")
+        ed.write_draft()
+        draft = sidefiles.draft_path(window.pdf)
+        assert draft.exists()
+        ed.view_tabs.setCurrentIndex(1)
+        assert ed.code.isVisible()
+        ed.show_find_bar(True)
+        ed.find_entry.setText("Uno")
+        ed.replace_entry.setText("Dos")
+        for box in (ed.whole_box, ed.case_box, ed.regex_box):
+            box.setChecked(True)
+        ed.step_section(1)
+        assert ed.current == (3, 6)
+        ed.set_side_zoom(175)
+        ed.side_zoom.setValue(175)
+        ed.scroll.verticalScrollBar().setValue(ed.scroll.verticalScrollBar().maximum())
+        ed.text_zoom.setValue(130)
+        ed.family_box.setCurrentIndex(0)
+        ed.ribbon_tabs.setCurrentIndex(ed.ribbon_tabs.count() - 1)
+        ed.pin_ribbon(False)
+        ed.toggle_side()
+        ed.arm_painter("locked")
+        if accept:
+            ed.save()
+        else:
+            ed.toggle_focus()
+            assert ed.focused
+            ask = messagebox.askyesno
+            try:
+                messagebox.askyesno = lambda *args, **kwargs: True
+                ed.cancel()
+            finally:
+                messagebox.askyesno = ask
+        assert ed.closed and not win.isVisible() and not draft.exists()
+        assert ("Cambio de sesión." in window.book.blocks[1].html) == accept
+        review = json.loads(sidefiles.path(window.pdf, ".lnepub.json").read_text(encoding="utf-8"))
+        assert ("Cambio de sesión." in str(review["edits"])) == accept
+        assert bool(window.editor_history) == accept
+
+        window.tree.selection_set("6")
+        reused = window.edit_text()
+        assert reused is ed and reused.win is win
+        layout_jobs = {"maximize", "center", "ribbon", "panel", "source"}
+        assert wait_for(lambda: not layout_jobs.intersection(reused.pending), 3)
+        reused_state = _editor_snapshot(reused)
+        assert reused.tabs_row.indexOf(reused.chapter_btn) >= 0
+        fresh = TextEditor(window, "6", *window.section_bounds(6))
+        assert wait_for(lambda: not layout_jobs.intersection(fresh.pending), 3)
+        fresh_state = _editor_snapshot(fresh)
+        for name in sorted(reused_state[0].keys() | fresh_state[0].keys()):
+            assert name in reused_state[0] and name in fresh_state[0], name
+            assert reused_state[0][name] == fresh_state[0][name], (name, reused_state[0][name], fresh_state[0][name])
+        for key in sorted(reused_state[1].keys() | fresh_state[1].keys()):
+            assert key in reused_state[1] and key in fresh_state[1], key
+            assert reused_state[1][key] == fresh_state[1][key], (key, reused_state[1][key], fresh_state[1][key])
+        assert reused_state[2] == fresh_state[2]
+        fresh.win.done(0)
+    finally:
+        if not ed.closed:
+            ed.win.done(0)
+        window.close()
+
+
+def test_editor_reuses_window_with_a_fresh_session_after_accepting():
+    _assert_reopened_editor_parity(accept=True)
+
+
+def test_editor_reuses_window_with_a_fresh_session_after_canceling():
+    _assert_reopened_editor_parity(accept=False)
+
+
+def test_editor_discards_spare_when_its_configuration_or_book_changes():
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from lnc.editor.texteditor import TextEditor
+
+    _, window = visible_window()
+    editor_book(window)
+    window.tree.selection_set("0")
+
+    def closed_editor():
+        ed = window.edit_text()
+        assert ed.win.close()
+        assert window.spare_editor is ed
+        return ed
+
+    def deleted(ed):
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not shiboken6.isValid(ed.win)
+
+    try:
+        direct = TextEditor(window, "0", *window.section_bounds(0))
+        direct.win.done(0)
+        assert window.spare_editor is None
+        deleted(direct)
+
+        original = closed_editor()
+        window.apply_theme()
+        assert window.spare_editor is original
+        window.settings["editor_zoom"] = 150
+        themed = closed_editor()
+        assert themed is not original
+        deleted(original)
+
+        window.theme_var.set("Oscuro")
+        window.apply_theme()
+        assert window.spare_editor is None
+        deleted(themed)
+        previous_book = closed_editor()
+
+        window.show_book(convert.Book("Otro libro", "", b"", [convert.Block("heading", 1, "Otro capítulo")], [0]))
+        assert window.spare_editor is None
+        deleted(previous_book)
+        next_book = closed_editor()
+        assert next_book is not previous_book
+    finally:
+        window.close()
+    deleted(next_book)
+
+
+def test_editor_discards_spare_when_saved_originals_appear():
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from lnc.ventana.translation import storage
+
+    _, window = visible_window()
+    editor_book(window)
+    pdf = window.pdf.with_name(f"originales-{time_ns()}.pdf")
+    pdf.write_bytes(window.pdf.read_bytes())
+    window.pdf = pdf
+    try:
+        first = window.edit_text()
+        assert first.text_tab is None
+        first.win.done(0)
+        storage.path(pdf).write_text(json.dumps({"done": {"uno": {"source": "One.", "text": "Uno del 1."}}}),
+                                     encoding="utf-8")
+        reopened = window.edit_text()
+        assert reopened is not first and reopened.text_tab is not None
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not shiboken6.isValid(first.win)
+    finally:
+        window.close()
+
+
+def test_editor_reused_web_panel_ignores_responses_from_the_closed_session():
+    from unittest.mock import patch
+    from PySide6.QtCore import Signal
+    from PySide6.QtWidgets import QScrollBar, QWidget
+    from lnc.editor import webview
+
+    class WebPane(QWidget):
+        """Controles y respuestas pendientes de Chromium, sin iniciar su proceso."""
+        ready, failed, died, moved = Signal(), Signal(), Signal(), Signal()
+        menu_at, paged = Signal(object), Signal(int)
+        clicked, picked, lined = Signal(str), Signal(int), Signal(int)
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.bar = QScrollBar()
+            self.closing, self.loaded, self.initial_dump = False, False, None
+            self.waiting = {}
+
+        def page(self):
+            return self
+
+        def recovering(self):
+            return False
+
+        def load_sheet(self, files, path, text):
+            self.loaded = True
+
+        def stop(self):
+            pass
+
+        def fit(self):
+            pass
+
+    with (patch.object(webview, "available", return_value=True),
+          patch.object(webview, "WebSheet", WebPane), patch.object(webview, "EpubView", WebPane)):
+        _, window = visible_window()
+        try:
+            editor_book(window)
+            window.settings["editor_side"] = "Hoja web"
+            window.tree.selection_set("0")
+            ed = window.edit_text()
+            assert ed.web.loaded
+            old_view = ed.web
+            ed.set_side_zoom(175)
+            old_view.waiting[1] = lambda text: ed.take_web(text)
+            ed.win.done(0)
+
+            window.tree.selection_set("3")
+            reopened = window.edit_text()
+            assert reopened is ed and reopened.web is not old_view
+            assert reopened.web.loaded and not reopened.web_on
+            assert old_view.closing and not old_view.waiting
+            assert reopened.side_zoom.value() == 100
+            assert "Uno del 2." in reopened.web_lines and "Uno del 1." not in reopened.web_lines
+        finally:
+            window.close()
 
 
 def _navigation_editor():

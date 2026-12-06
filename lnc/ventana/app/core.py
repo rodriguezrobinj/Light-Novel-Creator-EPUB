@@ -180,6 +180,7 @@ class App(
         self.last_problems = None              # avisos del último EPUB generado (para el panel de serie)
         self.drag_source = None                # fila que se arrastra para moverla
         self.text_editor = None                # editor de texto abierto (TextEditor), si lo hay
+        self.spare_editor = None               # ventana de edición oculta, lista para otro capítulo
         self.result_window = None              # diálogo del último EPUB generado
         self.matches = []                      # resultados de la búsqueda: (bloque, página, texto)
         self.dark = False                      # tema oscuro activo
@@ -620,6 +621,8 @@ class App(
         """Pone el tema elegido y vuelve a pintar lo que tiene colores propios (lista, vistas previas y diálogos)."""
         self.dark = theme.apply(qtk.app(), self.theme_var.get(), self.settings.get("accent", "Azul"),
                                 theme.UI_SIZES.get(self.settings.get("ui_font"), 9))
+        if self.spare_editor is not None and not self.spare_editor.can_reuse():
+            self.discard_spare_editor()
         colors = theme.kind_colors(self.dark)
         for tag in KIND_TAG.values():
             self.tree.tag_configure(tag, font=self.fonts[tag], foreground=colors[tag])
@@ -708,8 +711,10 @@ class App(
                           "guardó."):
             return False
         if editor:
+            editor.reuse_key = None
             editor.win.done(0)
             self.save_review()  # con dónde quedó el editor (editor_at)
+        self.discard_spare_editor()
         self.poller.stop()
         self.watcher.stop()
         if self.lang_timer:  # el informe se recalcularía sobre la ventana ya cerrada

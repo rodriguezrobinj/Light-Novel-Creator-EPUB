@@ -10,8 +10,8 @@ import zipfile
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QPalette, QTextCursor
-from PySide6.QtWidgets import QApplication, QSlider, QWidget
+from PySide6.QtGui import QKeySequence, QPalette, QShortcut, QTextCursor
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QSlider, QWidget
 
 from lnc.motor import convert
 from lnc.editor import editor
@@ -57,6 +57,75 @@ def _zoom_bar(target, low, high, step, value, on_change, width=140, min_width=No
 class SidePanelMixin:
     """Dibuja el original y la vista del EPUB."""
 
+    @staticmethod
+    def _web_layout(box):
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+
+    def _build_epub_view(self):
+        from lnc.editor import webview
+        view = self.side_web = webview.EpubView(self.epub_stage)
+        row = self.epub_box.layout()
+        row.addWidget(self.epub_stage, 1)  # centrada a proporción del lector, o entera en «Libre»
+        row.addWidget(view.bar)
+        view.moved.connect(lambda: self.web_shown() and self.show_web_page(view))
+        view.page().clicked.connect(self.epub_clicked)
+        view.page().picked.connect(self.epub_picked)
+        view.page().lined.connect(self.epub_line)
+        view.paged.connect(lambda _: self.closed or (self.mark_epub(), self.tag_epub(), self.check_epub_overflows()))
+
+    def _build_web_sheet(self):
+        from lnc.editor import webview
+        view = self.web = webview.WebSheet()
+        view.dark = bool(self.app.dark_var.get() or self.app.settings.get("editor_dark", False)) or self.app.dark
+        row = self.web_box.layout()
+        row.addWidget(view, 1)
+        row.addWidget(view.bar)
+        view.show()
+        view.ready.connect(self.web_ready)
+        view.failed.connect(self.web_failed)
+        view.menu_at.connect(self.web_menu)
+        view.died.connect(self.web_died)
+        view.moved.connect(lambda: self.web_tab() and self.show_web_page(view))
+        for key, action in (("F7", lambda: self.next_change()), ("F8", lambda: self.next_issue()),
+                            ("Alt+F7", lambda: self.next_misspelling()),
+                            ("Ctrl+Shift+P", lambda: self.open_palette()),
+                            ("Ctrl+F", lambda: self.show_find_bar(False)),
+                            ("Ctrl+H", lambda: self.show_find_bar(True)), ("F9", lambda: self.toggle_nav()),
+                            # Chromium se quedaba con Esc: el editor no se cerraba (en la hoja pregunta y cierra)
+                            ("Escape", lambda: self.win.reject()),
+                            # los de la hoja (Sheet.keyPressEvent) que Chromium no tiene
+                            ("Ctrl+T", lambda: self.do("toggle_heading")), ("Ctrl+J", lambda: self.do("join_next")),
+                            ("Ctrl+D", lambda: self.do("toggle_right")),
+                            ("Ctrl+E", lambda: self.do("toggle_center")),
+                            ("Shift+F3", lambda: self.do("change_case")),
+                            ("Ctrl+Alt+K", lambda: self.show_link_bar()),
+                            ("Ctrl+Return", lambda: self.toggle_reviewed()),
+                            ("Ctrl+Alt+-", lambda: self.do("insert_symbol", "—")),
+                            ("Ctrl+Alt+.", lambda: self.do("insert_symbol", "…")),
+                            ("Ctrl+Shift+Space", lambda: self.do("insert_symbol", "\u00a0")),
+                            ("Ctrl+Alt+Q", lambda: self.do("wrap", "«", "»")),
+                            ("Ctrl+Alt+D", lambda: self.do("wrap", "—", "—")),
+                            ("Ctrl+Shift+=", lambda: self.do("toggle_sup")),
+                            ("Ctrl+=", lambda: self.do("toggle_sub")),
+                            ("Ctrl+Shift+>", lambda: self.do("grow_font", 1)),
+                            ("Ctrl+Shift+<", lambda: self.do("grow_font", -1)),
+                            ("Ctrl+Shift+C", lambda: self.copy_format_action()),
+                            ("Ctrl+Shift+V", lambda: self.paste_format_action())):
+            QShortcut(QKeySequence(key), view, action, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    @staticmethod
+    def _discard_web_view(view):
+        """Separa una vista que recibió un capítulo para que sus respuestas no lleguen a otra sesión."""
+        view.blockSignals(True)
+        view.page().blockSignals(True)
+        view.stop()
+        for widget in (view.bar, view):
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+
     def page_starts(self):
         """{página del PDF: primer bloque que empieza en ella}, solo de lo que sale en los capítulos."""
         starts = {}
@@ -70,6 +139,8 @@ class SidePanelMixin:
         capítulo con el aspecto del libro, editable) o «Texto original» (el texto previo a la traducción)."""
         web = index == 1 and self.side_web is not None
         sheet_web = index == WEB_TAB and self.web is not None
+        self.used_epub |= web
+        self.used_web |= sheet_web
         text_src = self.text_tab is not None and index == self.text_tab
         flushing = self.web is not None and self.web_on and not sheet_web
         if self.web is not None:
@@ -95,12 +166,35 @@ class SidePanelMixin:
                         self.draw_source()
                         self.update_status()
                 self.flush_web(after_leave)
-            self.web_box.setVisible(sheet_web)
             self.app.settings["editor_web"] = sheet_web  # la próxima vez, el editor abre con la misma pestaña
             self.app.save_settings()
         if self.text_tab is not None and self.app.settings.get("editor_source_text", False) != text_src:
             self.app.settings["editor_source_text"] = text_src
             self.app.save_settings()
+        self.sync_side_controls(index)
+        if sheet_web:
+            self.page_label.setText("")
+            self.refresh_web()
+        elif flushing:
+            return
+        elif web:
+            self.draw_web()
+        elif text_src:
+            self.source_drawn = None
+            self.draw_source_text()
+            self.update_status()
+        else:
+            self.drawn = None  # el cursor pudo moverse con otra pestaña a la vista: su página de ahora
+            self.draw_source()
+            self.update_status()
+
+    def sync_side_controls(self, index):
+        """Actualiza los controles de la pestaña sin escribir preferencias ni dibujar el capítulo."""
+        web = index == 1 and self.side_web is not None
+        sheet_web = index == WEB_TAB and self.web is not None
+        text_src = self.text_tab is not None and index == self.text_tab
+        if self.web is not None:
+            self.web_box.setVisible(sheet_web)
         self.scroll.setVisible(not web and not sheet_web and not text_src)
         if self.source_text_view is not None:
             self.source_text_view.setVisible(text_src)
@@ -124,21 +218,6 @@ class SidePanelMixin:
         self.side_zoom.setValue(zoom)
         self.side_zoom.blockSignals(False)
         self.zoom_label.setText(f"{zoom} %")
-        if sheet_web:
-            self.page_label.setText("")
-            self.refresh_web()
-        elif flushing:
-            return
-        elif web:
-            self.draw_web()
-        elif text_src:
-            self.source_drawn = None
-            self.draw_source_text()
-            self.update_status()
-        else:
-            self.drawn = None  # el cursor pudo moverse con otra pestaña a la vista: su página de ahora
-            self.draw_source()
-            self.update_status()
 
     def draw_web(self, text=None):
         """El capítulo de la hoja escrito como irá al EPUB (con lo cambiado y sin guardar) y dibujado por Chromium en
@@ -309,6 +388,7 @@ class SidePanelMixin:
         if len(lines) != len(self.epub_lines):
             self.epub_stale = True
             return
+        view = self.side_web
         typography, rules = self.app.typography_var.get(), convert._rules(self.app.replacements)
         whole, patched = True, False  # todo puesto tal cual irá: no hace falta rehacer el capítulo al parar
         for k, (old, new) in enumerate(zip(self.epub_lines, lines)):
@@ -321,8 +401,8 @@ class SidePanelMixin:
             whole = (whole and "[Nota:" not in new[0]
                      and convert.split_prefix(new[0])[0] == convert.split_prefix((old or [""])[0])[0])
             html = convert._replace(convert._inline(convert.split_prefix(new[0])[1]), rules) if rules else                 convert._inline(convert.split_prefix(new[0])[1])
-            self.side_web.patch(k, convert._typography(html) if typography else html,
-                                lambda: self.later("web", 300, self.draw_web))  # sin su párrafo: se rehace
+            view.patch(k, convert._typography(html) if typography else html,
+                       lambda: view is self.side_web and self.later("web", 300, self.draw_web))
         self.epub_lines = lines
         self.epub_stale = self.epub_stale or not whole  # hasta que draw_web lo rehaga
         if patched:

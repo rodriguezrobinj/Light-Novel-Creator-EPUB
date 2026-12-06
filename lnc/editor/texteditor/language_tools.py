@@ -166,7 +166,7 @@ class LanguageToolsMixin:
             self.request_suggestions()
             self.update_unknown(new)
         if proc.is_alive():
-            qtk.after(300, self.poll_spelling)
+            self.later("spell_poll", 300, self.poll_spelling)
         else:
             self.spell = None
 
