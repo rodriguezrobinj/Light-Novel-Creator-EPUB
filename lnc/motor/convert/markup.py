@@ -116,6 +116,7 @@ ALIGN_PREFIX = ({"center": CENTER, "frame": FRAME, "right": RIGHT, "frame-center
                 | {f"list-{style}": f"<lista {style}>" for style in LIST_STYLES}
                 | {f"frame{'-' + side if side else ''}:{kind}": f"<marco {kind}{' ' + word if word else ''}>"
                    for kind in BOX_KINDS for side, word in (("", ""), ("center", "centro"), ("right", "derecha"))})
+_LINE_PREFIXES = ("# ", *ALIGN_PREFIX.values())  # los de split_prefix, en su orden: se mira miles de veces por capítulo
 
 
 def table_row(body, head=False):
@@ -163,9 +164,10 @@ def split_prefix(line):
     apertura del párrafo (Block.opening). Todo el que lea líneas lo quita aquí."""
     if m := OPENING.match(line):
         return m[0], line[m.end():]
-    for prefix in ("# ", *ALIGN_PREFIX.values()):
-        if line.startswith(prefix):
-            return prefix, line[len(prefix):]
+    if line.startswith(_LINE_PREFIXES):  # casi nunca: una sola comparación antes de buscar cuál
+        for prefix in _LINE_PREFIXES:
+            if line.startswith(prefix):
+                return prefix, line[len(prefix):]
     return "", line
 # Versalitas en el libro: <small> y no <span>, que cortaría la nota (<span class="nota">…</span>) que la lleve
 SC_OPEN, SC_CLOSE = '<small class="sc">', "</small>"

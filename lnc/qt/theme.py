@@ -356,9 +356,12 @@ class FluentStyle(QProxyStyle):
         super().__init__("Fusion")
         self.c = colors(dark)
 
+    # Una vez: Qt pide medidas miles de veces al montar una ventana (3.400 al abrir el editor)
+    INDICATORS = frozenset((QStyle.PixelMetric.PM_IndicatorWidth, QStyle.PixelMetric.PM_IndicatorHeight,
+                            QStyle.PixelMetric.PM_ExclusiveIndicatorWidth, QStyle.PixelMetric.PM_ExclusiveIndicatorHeight))
+
     def pixelMetric(self, metric, option=None, widget=None):
-        if metric in (QStyle.PixelMetric.PM_IndicatorWidth, QStyle.PixelMetric.PM_IndicatorHeight,
-                      QStyle.PixelMetric.PM_ExclusiveIndicatorWidth, QStyle.PixelMetric.PM_ExclusiveIndicatorHeight):
+        if metric in self.INDICATORS:
             return self.SIZE
         return super().pixelMetric(metric, option, widget)
 
@@ -413,6 +416,9 @@ class FluentStyle(QProxyStyle):
 _style = None  # la aplicación no se queda con el estilo de Python: sin esta referencia se borraría
 
 
+# Los únicos eventos que mira _Shown.eventFilter
+_WATCHED = frozenset((QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.FocusIn, QEvent.Type.Polish,
+                      QEvent.Type.Show))
 FOCUS_RING = (QAbstractButton,)  # botones y casillas: su foco solo se ve si se llegó con Tab
 _SHORTCUT_TAIL = re.compile(r"\s*\([^()]*\)\s*$")  # atajo al final de una ayuda emergente: «Cerrar (Esc)» -> «Cerrar»
 
@@ -426,6 +432,8 @@ class _Shown(QObject):
 
     def eventFilter(self, obj, event):
         kind = event.type()  # una vez: mira cada evento de la app, y cada type() crea un enum de Python
+        if kind not in _WATCHED:  # casi todos (pintar, mover el ratón…): fuera sin más comparaciones
+            return False
         # Borde azul del foco en botones y casillas solo al llegar con el teclado: al abrir una ventana o tras un
         # clic, «Editar texto…», «Herramientas» u «Opciones…» salían recuadrados sin que nadie los eligiera
         if kind == QEvent.Type.KeyPress:
