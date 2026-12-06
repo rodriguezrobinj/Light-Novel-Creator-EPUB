@@ -422,3 +422,41 @@ def test_assistant_accept_keeps_inline_format():
         translate._chat = orig_chat
         window.close()
     assert line == "Era <i>muy</i> torpe al hablar.", line
+
+
+def _accept_proposal(text, answer):
+    """Aplica la propuesta answer de la IA sobre el párrafo text: (línea, párrafos, pasos de deshacer, aviso)."""
+    B = convert.Block
+    root, window, ed = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, text)], [0])
+    _configure_ai(window)
+    orig_chat = translate._chat
+    translate._chat = lambda *a, **k: json.dumps({"text": answer}, ensure_ascii=False)
+    try:
+        doc = ed.sheet.document()
+        ed.sheet.setTextCursor(QTextCursor(doc.findBlockByNumber(1)))
+        steps = doc.availableUndoSteps()
+        win = ed.open_assistant("polish")
+        _wait_assistant(root, win)
+        win.accept_btn.click()
+        root.update()
+        result = (ed.sheet.content().split("\n\n")[1], doc.blockCount(), doc.availableUndoSteps() - steps,
+                  ed.note.text())
+        ed.win.done(0)
+    finally:
+        translate._chat = orig_chat
+        window.close()
+    return result
+
+
+def test_assistant_accept_keeps_line_breaks_in_paragraph():
+    """Un salto de línea (<br/>) movido por la IA sigue siendo salto de línea y no parte el párrafo en dos:
+    insertText de Qt pasa «\\n» a salto de línea, no a párrafo nuevo."""
+    line, blocks, _, _ = _accept_proposal("Uno<br/>dos tres.", "Uno dos\ntres.")
+    assert (line, blocks) == ("Uno dos<br/>tres.", 2), (line, blocks)
+
+
+def test_assistant_accept_same_text_changes_nothing():
+    """Una propuesta igual al original no deja paso en Ctrl+Z ni dice «cambio aplicado»."""
+    line, _, steps, note = _accept_proposal("Era muy torpe.", "Era muy torpe.")
+    assert (line, steps) == ("Era muy torpe.", 0), (line, steps)
+    assert "sin cambios" in note, note

@@ -384,7 +384,7 @@ class AssistantMixin:
 
         def typed():
             """La propuesta tal cual: toPlainText cambiaba los espacios duros por normales."""
-            return proposal_edit.document().toRawText().replace(" ", "\n").replace(" ", "\n")
+            return proposal_edit.document().toRawText().replace("\u2029", "\n").replace("\u2028", "\n")
 
         # al retocarla, el diff cuando se para de escribir: no en cada tecla
         proposal_edit.textChanged.connect(lambda: self.later("assistant_diff", 250, update_diff))
@@ -512,8 +512,12 @@ class AssistantMixin:
                     parent=win,
                 )
                 return
-            # Solo los trozos que cambian, del último al primero: lo igual conserva su cursiva, negrita o enlace
             old, doc, at = target["text"], target["doc"], target["start"]
+            if proposed == old:  # sin paso vacío en Ctrl+Z ni «cambio aplicado»
+                self.tell(f"IA ({action_label}): sin cambios que aplicar")
+                cancel()
+                return
+            # Solo los trozos que cambian, del último al primero: lo igual conserva su cursiva, negrita o enlace
             cur = QTextCursor(doc)
             cur.beginEditBlock()
             for tag, i1, i2, j1, j2 in reversed(_changes(old, proposed)):
