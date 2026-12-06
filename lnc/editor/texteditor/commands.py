@@ -220,6 +220,11 @@ class CommandsMixin:
                 "set_align": lambda how: self.web_align(how or "left", False),
                 "toggle_justify": lambda: self.web_align("justify", True),
             })
+        # Resaltado y monoespaciada nativos, como color y letra; quitarlos (también un <mark> del libro) va por on_sheet
+        if name == "set_highlight" and args and args[0] is not None:
+            actions["set_highlight"] = lambda color: call("css", "hiliteColor", QColor(color).name())
+        if name == "toggle_mono" and not self.web_state.get("mono"):
+            actions["toggle_mono"] = lambda: call("mono", done=lambda r: r == "sheet" and self.on_sheet(self.sheet.toggle_mono))
         # Lo demás en la hoja de Qt: versalitas, recuadro, lista, unir, separador, mayúsculas, estilo y sangría
         if name not in actions:
             self.on_sheet(lambda: getattr(self.sheet, name)(*args))
@@ -231,10 +236,13 @@ class CommandsMixin:
         self.web.setFocus()
         return None
 
-    def table_dialog(self, existing=None):
+    def table_dialog(self, existing=None, synced=False):
         """Editor visual de tablas: crea una tabla nueva o edita la tabla donde está el cursor, con cuadrícula
         interactiva, plantillas de novela ligera, cabecera y orden de filas."""
-        found = existing or (None if self.web_on else self.sheet.table_at())
+        if self.web_on and not existing and not synced:  # el cursor de la web, a la hoja de Qt: así ve su tabla
+            self.web_to_sheet(lambda: self.table_dialog(synced=True))
+            return
+        found = existing or self.sheet.table_at()
         win = Dialog(self.win)
         win.setWindowTitle("Editar tabla" if found else "Tabla")
         win.resize(*theme.DIALOG["m"])

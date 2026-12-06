@@ -77,6 +77,37 @@ def _unwrap_plain_spans(text):
     return "".join(out)
 
 
+MONO_FONT = "lnc-mono"  # letra falsa de lnc.mono(): Chromium quita un <code> insertado, pero sí deshace fontName
+
+
+def _mono_spans(text):
+    """<span style="font-family: lnc-mono"> de lnc.mono() -> <code> (con el resto del estilo en su <span>)."""
+    out, stack, pos = [], [], 0
+    for m in _SPAN_TAG.finditer(text):
+        out.append(text[pos:m.start()])
+        pos = m.end()
+        if not m[1]:
+            style = re.search(r'\sstyle="([^"]*)"', m[2])
+            decls = _style_decls(html.unescape(style[1])) if style else {}
+            mono = decls.get("font-family", "").strip("\"' ") == MONO_FONT
+            if mono:
+                decls.pop("font-family")
+                rest = style_attr("; ".join(f"{k}: {v}" for k, v in decls.items()))
+                attrs = m[2].replace(style[0], f' style="{html.escape(rest)}"' if rest else "")
+                wrapped = attrs.strip() not in ("", "/")
+                out.append((f"<span{attrs}>" if wrapped else "") + "<code>")
+                stack.append("</code></span>" if wrapped else "</code>")
+            else:
+                out.append(m[0])
+                if not m[2].rstrip().endswith("/"):
+                    stack.append(None)
+        else:
+            close = stack.pop() if stack else None
+            out.append(close or m[0])
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def _sheet_head(text):
     """Recorta los elementos activos sin reescribir el CSS, los comentarios ni el CDATA."""
     out, at, raw, void = [], None, "", ""
@@ -154,7 +185,7 @@ def clean(inner):
     inner = re.sub(r'\sstyle="([^"]*)"', lambda m: f' style="{style_attr(html.unescape(m[1]))}"', inner)
     for pattern, new in INLINE_JUNK:
         inner = pattern.sub(new, inner)
-    inner = _unwrap_plain_spans(inner)
+    inner = _unwrap_plain_spans(_mono_spans(inner) if MONO_FONT in inner else inner)
     # Chromium pone espacios duros para que se vean dos espacios seguidos o uno junto a una etiqueta o al borde: esos
     # vuelven a ser espacios. Uno entre dos letras es del texto («Capítulo 1», «100 %» sin partir) y se queda
     inner = re.sub(r"(?<![^\s>])\xa0|\xa0(?![^\s<])", " ", inner.replace("&nbsp;", "\xa0"))

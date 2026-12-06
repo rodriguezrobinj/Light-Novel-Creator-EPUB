@@ -507,7 +507,7 @@ class WebMixin:
         if word and word.isalpha() and word.lower() not in {w.lower() for w in self.unknown - self.ignored_words} and self.app.spanish():
             found = editor.synonyms(word)
             if found:
-                sub = menu.addMenu("Sinónimos")
+                sub = menu.addMenu(editor.synonyms_title(word))  # «Sinónimos de «correr»»: verbo conjugado
                 for synonym in found:
                     shown = editor.match_case(word, synonym)
                     sub.addAction(shown, lambda s=shown: self.web.call("replaceWord", s))

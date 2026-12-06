@@ -744,7 +744,7 @@ class ReviewsMixin:
         if word and word.isalpha() and word not in self.unknown - self.ignored_words and self.app.spanish():
             found = editor.synonyms(word)
             if found:
-                sub = menu.addMenu("Sinónimos")
+                sub = menu.addMenu(editor.synonyms_title(word))  # «Sinónimos de «correr»»: verbo conjugado
                 for synonym in found:
                     shown = editor.match_case(word, synonym)
                     sub.addAction(shown, lambda s=shown: self.replace_word(word_cursor, s))

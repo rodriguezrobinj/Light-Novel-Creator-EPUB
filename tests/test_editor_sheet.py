@@ -667,6 +667,26 @@ def test_editor_table_columns_line_up_like_the_epub():
     assert content == "<tabla cabecera>Atributo | Valor\n\n<tabla>Nombre |\n\n<tabla>HP / MP | 100 / 50", content
 
 
+def test_editor_table_columns_measure_bold_and_italic_cells():
+    """Una celda en negrita o cursiva se medía con la letra de la fila y su raya se desviaba unos píxeles: ahora cada
+    trozo se mide con su propia letra y todas caen en la mitad."""
+    sheet = visual_sheet([(0, "<tabla>Atributo | Valor"), (1, "<tabla><b>MMMMMMMMMMMMMMMM</b> | x"),
+                          (2, "<tabla><i>WWWWWWWWWWWWWWWW</i> | y"), (3, "<tabla cabecera><b>Habilidad</b> | Nivel")])
+    sheet.resize(900, 500)
+    sheet.show()
+    doc = sheet.document()
+    sheet.settle_shown()
+    middle = doc.textWidth() / 2
+    bars, block = [], doc.firstBlock()
+    while block.isValid():
+        layout, at = block.layout(), block.text().index("|")
+        line = layout.lineForTextPosition(at)
+        bars.append(layout.position().x() + (line.cursorToX(at)[0] + line.cursorToX(at + 1)[0]) / 2)
+        block = block.next()
+    sheet.close()
+    assert all(abs(x - middle) < 1.5 for x in bars), (bars, middle)
+
+
 def test_editor_table_and_chapter_link_reach_the_epub():
     """«Tabla…»: una fila por línea («<tabla>Nivel | 5») que en el EPUB es una tabla de verdad, con su cabecera.
     «Enlace» a otro capítulo: se guarda por su título (lnc:cap:…) y en el EPUB lleva a su archivo, también en el

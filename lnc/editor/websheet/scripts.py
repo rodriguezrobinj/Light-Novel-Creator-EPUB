@@ -15,6 +15,7 @@ SHEET_CSS = """
                           font-size: 0.85em; }
 #lnc-sheet span.nota { font-size: 0.8em; color: #6b5a1e; background: #fff3cd; border-radius: 3px; padding: 0 0.3em; }
 #lnc-sheet span.nota::before { content: "Nota: "; font-weight: bold; }
+#lnc-sheet [style*="lnc-mono"] { font-family: Consolas, monospace !important; }
 #lnc-sheet p.tabla { text-indent: 0; margin: 0; padding: 0.15em 0.5em; font-family: monospace;
                      background: #f3f3f3; border-left: 1px solid #bbbbbb; border-right: 1px solid #bbbbbb; }
 #lnc-sheet p.tabla.cabecera { font-weight: bold; background: #e6e6e6; border-top: 1px solid #bbbbbb; }
@@ -221,7 +222,7 @@ SHEET_JS = DIFF_JS + r"""
               tag: b ? b.tagName.toLowerCase() : '', align: align === 'start' ? 'left' : align,
               indent: b ? getComputedStyle(b).textIndent : '', i: b ? index(b) : -1, home: b ? lnc.homeOf(b) : -1,
               sc: !!(at && at.closest('small.sc')), frame: !!(b && b.closest('.marco')),
-              mono: !!(at && at.closest('code, tt, kbd, samp')),
+              mono: !!(at && at.closest('code, tt, kbd, samp, [style*="lnc-mono"]')),
               // el párrafo del cursor, para la barra de «Mostrar cambios»: su texto, si cambió y si es nuevo
               text: b ? b.textContent : '', edited: !!(b && lnc.orig && lnc.edited(b)),
               fresh: !!(b && lnc.orig && !lnc.orig.has(b)), obj: !!(b && b.classList.contains('lnc-obj')),
@@ -345,6 +346,15 @@ SHEET_JS = DIFF_JS + r"""
     css: function (name, value) {  // color o letra: un <span style>
       sheet.focus(); document.execCommand('styleWithCSS', false, true); document.execCommand(name, false, value);
       document.execCommand('styleWithCSS', false, false);
+    },
+    // Monoespaciada en el deshacer de Chromium: insertHTML quita un <code> que lo ocupa todo, así que va con una
+    // letra falsa (websheet.MONO_FONT) que el volcado vuelve <code>
+    mono: function () {
+      var s = getSelection(), r = s.rangeCount ? s.getRangeAt(0) : null;
+      if (!r || r.collapsed) return 'sheet';  // sin elegir: el formato para lo que se escriba, en la hoja de Qt
+      if (block(r.startContainer) !== block(r.endContainer)) return 'sheet';  // varios párrafos: la hoja de Qt
+      lnc.css('fontName', 'lnc-mono');
+      return '';
     },
     size: function (em) {  // tamaño en em: Chromium solo sabe 1-7; se marca con una letra falsa y se cambia
       sheet.focus(); document.execCommand('styleWithCSS', false, true);

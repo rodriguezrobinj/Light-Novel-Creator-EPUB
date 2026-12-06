@@ -1154,11 +1154,22 @@ def test_websheet_review_tools_from_the_web():
             ed = web_editor(window, 0)
             _web_select(ed, "Uno del 1.", 0, 3)
             ed.do("toggle_mono")
+            native = [not ed.web_busy]  # nativo en Chromium: sin recargar la web desde la hoja de Qt
+            wait_for(lambda: "<code>" in (js(ed.web, "document.getElementById('lnc-sheet').innerHTML") or ""), 10)
+            ed.flush_web(lambda: None)
             mono = wait_for(lambda: not ed.web_busy and "<code>Uno</code> del 1." in editor_dump(ed), 15)
             _web_select(ed, "Dos del 1.", 4, 7)
             ed.do("set_highlight", "#c8f7c5")
-            lit = wait_for(lambda: not ed.web_busy and
-                           '<span style="background-color: #c8f7c5">del</span>' in editor_dump(ed), 15)
+            native.append(not ed.web_busy)
+            wait_for(lambda: "background-color" in (js(ed.web, "document.getElementById('lnc-sheet').innerHTML") or ""), 10)
+            ed.flush_web(lambda: None)
+            lit = wait_for(lambda: not ed.web_busy and any(
+                f'<span style="background-color: {c}">del</span>' in editor_dump(ed)
+                for c in ("#c8f7c5", "rgb(200, 247, 197)")), 15)  # Chromium lo escribe en rgb()
+            ed.do("undo")  # Ctrl+Z de Chromium quita el resaltado nativo
+            wait_for(lambda: "background-color" not in (js(ed.web, "document.getElementById('lnc-sheet').innerHTML") or ""), 10)
+            ed.flush_web(lambda: None)
+            undone = wait_for(lambda: not ed.web_busy and "background-color" not in editor_dump(ed), 15)
             wait_for(lambda: ed.web.loaded and not ed.web_busy, 15)
             ed.activate_web()
             wait_for(lambda: ed.web_on, 10)
@@ -1191,7 +1202,55 @@ def test_websheet_review_tools_from_the_web():
             texteditor.reviews._ask_note = original
     assert mono, "monoespaciado desde la web"
     assert lit, "resaltado desde la web"
+    assert native == [True, True], f"monoespaciado y resaltado recargaban la web: {native}"
+    assert undone, "Ctrl+Z de la web no quitó el resaltado nativo"
     assert hard, "el espacio duro entre dos letras no llegó a la hoja"
     assert commented, window.comments
     assert spelled, "falta siguiente desde la web"
     assert hidden, "ocultar el panel con la hoja web activa"
+
+
+def test_websheet_mono_marker_becomes_code():
+    """lnc.mono() marca con una letra falsa (insertHTML quitaba el <code>): el volcado la vuelve <code>, con el resto
+    del estilo en su <span> y lo de dentro intacto."""
+    from lnc.editor.websheet import clean
+    assert clean('<span style="font-family: lnc-mono;">Uno</span> del 1.') == "<code>Uno</code> del 1."
+    assert clean('<span style="color: red; font-family: lnc-mono">a <b>b</b> <span style="color: blue">c</span>'
+                 '</span> d') == '<span style="color: red"><code>a <b>b</b> <span style="color: blue">c</span>' \
+                                 '</code></span> d'
+    assert clean('<span style="color: red">x</span>') == '<span style="color: red">x</span>'
+
+
+def test_websheet_table_dialog_edits_the_table_under_the_web_cursor():
+    """Insertar → Tabla… con el cursor de la hoja web en una tabla abría «Tabla» para crear otra: ahora pasa el
+    cursor a la hoja de Qt y edita la del cursor («Editar tabla»)."""
+    from PySide6.QtCore import QTimer
+    with with_chromium():
+        root, window = visible_window()
+        try:
+            from tests.helpers import editor_book
+            editor_book(window, 1)
+            ed = web_editor(window, 0)
+            ed.on_sheet(lambda: ed.sheet.set_table([["Atributo", "Valor"], ["Nivel", "7"]], head=True))
+            wait_for(lambda: not ed.web_busy and "Nivel" in (js(ed.web, "document.body.textContent") or ""), 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            _web_select(ed, "Nivel", 1, 1)
+            seen = []
+
+            def close_dialog():
+                win = getattr(ed, "table_window", None)
+                if win is not None and win.isVisible():
+                    seen.append(win.windowTitle())
+                    win.reject()
+                    poll.stop()
+            poll = QTimer()
+            poll.timeout.connect(close_dialog)
+            poll.start(50)
+            ed.table_dialog()
+            wait_for(lambda: seen, 15)
+            poll.stop()
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert seen == ["Editar tabla"], seen

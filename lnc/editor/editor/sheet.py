@@ -273,9 +273,7 @@ def table_columns(look, text, at, head):
     cae en el borde de su columna, y la raya se esconde (su borde lo dibuja Sheet.paint_tables). La cabecera, en
     negrita. Solo se pinta: el texto sigue con sus « | »."""
     doc = look.document()
-    font = QFont(doc.defaultFont())
     if head:
-        font.setBold(True)
         bold = QTextCharFormat()
         bold.setFontWeight(QFont.Weight.Bold)
         look.setFormat(0, at(len(text)), bold)
@@ -283,13 +281,30 @@ def table_columns(look, text, at, head):
     bars = [m.start() + m.group().index("|") for m in convert.TABLE_CELL.finditer(text)]
     if row <= 0 or not bars:
         return
-    # shortcut: mide con la letra de la fila, sin la negrita o cursiva puesta en la celda; desvía la raya unos píxeles
-    metrics, pushed = QFontMetricsF(font), 0.0
+    # Cada trozo con su letra: una celda en negrita o cursiva medida con la de la fila desviaba la raya unos píxeles
+    runs, it = [], look.currentBlock().begin()
+    while not it.atEnd():
+        fragment = it.fragment()
+        it += 1
+        f = fragment.charFormat().font().resolve(doc.defaultFont())
+        if head:
+            f.setBold(True)
+        runs.append((fragment.text(), QFontMetricsF(f)))
+
+    def advance(n):  # ancho de las n primeras letras de la fila
+        width = 0.0
+        for chunk, metrics in runs:
+            width += metrics.horizontalAdvance(chunk[:n])
+            n -= len(chunk)
+            if n <= 0:
+                break
+        return width
+    pushed = 0.0
     for k, bar in enumerate(bars, 1):
         if bar == 0:  # primera celda vacía: no hay letra que ensanchar
             continue
         edge = k * row / (len(bars) + 1) - TABLE_PAD  # en coordenadas del texto de la fila
-        extra = edge - metrics.horizontalAdvance(text[:bar]) - metrics.horizontalAdvance("|") / 2 - pushed
+        extra = edge - advance(bar) - (advance(bar + 1) - advance(bar)) / 2 - pushed
         if extra > 0:  # celda más ancha que su columna: la raya va donde caiga
             f = QTextCharFormat(look.format(at(bar - 1)))
             f.setFontLetterSpacingType(QFont.SpacingType.AbsoluteSpacing)

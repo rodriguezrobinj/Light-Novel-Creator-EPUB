@@ -13,11 +13,8 @@ WORD = re.compile(r"\w+")  # como (?<!\w)palabra(?!\w): «abc1» no es «abc»
 _thesaurus = None  # {palabra en minúsculas: [[sinónimos de cada acepción]]}, leído la primera vez que se pide
 
 
-def synonyms(word, limit=12):
-    """Sinónimos de word del tesauro de LibreOffice (OpenThesaurus-es, dict/th_es_v2.dat), sin repetir ni la
-    propia palabra, alternando sus acepciones («casa»: vivienda, hogar, edificio…) para que las 12 no sean de
-    una sola. El tesauro solo trae lemas: si no está, se prueba el singular y el masculino.
-    shortcut: las formas verbales conjugadas («corría») no tienen sinónimos; con Hunspell se podría buscar su infinitivo."""
+def _load_thesaurus():
+    """{palabra en minúsculas: [[sinónimos de cada acepción]]} del tesauro, leído la primera vez."""
     global _thesaurus
     if _thesaurus is None:
         _thesaurus = {}
@@ -33,11 +30,79 @@ def synonyms(word, limit=12):
             for line in lines[i + 1:i + 1 + n]:
                 found.append([re.sub(r"\s*\(.*?\)", "", w).strip() for w in line.split("|")[1:]])  # «necio (fig.)»
             i += 1 + n
-    low = word.lower()
-    # (lema, ¿plural?, ¿femenino?): lo hallado vuelve a la forma de word («casas» → «hogares», «bonita» → «linda»)
+    return _thesaurus
+
+
+# Terminaciones de los verbos regulares -> infinitivos que se prueban (el tesauro solo trae infinitivos)
+_VERB_FORMS = (
+    ("ando ado ada ados adas aba abas ábamos abais aban aste asteis aron ara aras áramos arais aran ase ases "
+     "ásemos aseis asen é ó as a an amos áis", ("ar",)),
+    ("iendo yendo ido ida idos idas ía ías íamos íais ían í iste ió imos isteis ieron yó yeron iera ieras iéramos "
+     "ierais ieran iese ieses iésemos ieseis iesen ís", ("er", "ir")),
+    ("o e es en emos éis", ("ar", "er", "ir")),
+)
+_ENDINGS = sorted(((e, infs) for forms, infs in _VERB_FORMS for e in forms.split()), key=lambda x: -len(x[0]))
+_FUTURE = ("é", "ás", "á", "emos", "éis", "án", "ía", "ías", "íamos", "íais", "ían")  # tras el infinitivo: «mirará»
+_CLITIC = re.compile(r"(?:me|te|se|nos|os)?(?:lo|la|los|las|le|les)$|(?:me|te|se|nos)$")  # «mirándola», «sentarse»
+_PLAIN = str.maketrans("áéíóú", "aeiou")
+
+
+def verb_lemma(word):
+    """Infinitivo de una forma verbal regular que no está en el tesauro («corría» → «correr», «susurraron» →
+    «susurrar», «mirándola» → «mirar», «pidió» → «pedir»), o "" si no se halla.
+    shortcut: solo verbos regulares y cambios de raíz (e→ie/i, o→ue/u, c→qu, g→gu, z→c); los irregulares («fue»,
+    «hizo», «tuvo») siguen sin sinónimos; con el lematizador de Hunspell se cubrirían."""
+    thesaurus, low = _load_thesaurus(), word.lower()
+    if low in thesaurus:
+        return ""
+    bases = [low] + [low[:m.start()].translate(_PLAIN) for m in [_CLITIC.search(low)] if m and m.start() >= 3]
+    for base in bases:
+        if base in thesaurus and base.endswith(("ar", "er", "ir")):  # «sentarse» → «sentar»
+            return base
+        for end in _FUTURE:
+            if base.endswith(end) and base[:-len(end)] in thesaurus and base[:-len(end)].endswith(("ar", "er", "ir")):
+                return base[:-len(end)]
+        for end, infs in _ENDINGS:
+            stem = base[:-len(end)]
+            if not base.endswith(end) or len(stem) < 2:
+                continue
+            # (raíz, infinitivos que admite): e→i y o→u solo pasan en los de -ir («pidió» es «pedir», no «peder»)
+            ir = tuple(i for i in infs if i == "ir")
+            stems = [(stem, infs), (re.sub(r"ie(?=[^aeiou]*$)", "e", stem), infs),
+                     (re.sub(r"ue(?=[^aeiou]*$)", "o", stem), infs), (re.sub(r"i(?=[^aeiou]*$)", "e", stem), ir),
+                     (re.sub(r"u(?=[^aeiou]*$)", "o", stem), ir), (re.sub(r"qu$", "c", stem), infs),
+                     (re.sub(r"gu$", "g", stem), infs), (re.sub(r"c$", "z", stem), infs)]
+            for root, allowed in stems:
+                for inf in allowed:
+                    if root + inf in thesaurus:
+                        return root + inf
+    return ""
+
+
+def _synonym_keys(word):
+    """([(lema, ¿plural?, ¿femenino?)] que se buscan en el tesauro, infinitivo si es un verbo conjugado o "")."""
+    thesaurus, low = _load_thesaurus(), word.lower()
+    # lo hallado vuelve a la forma de word («casas» → «hogares», «bonita» → «linda»)
     tries = [(low, False, False)] + ([(low[:-2], True, False), (low[:-1], True, False)] if low.endswith("es")
                                      else [(low[:-1], True, False)] if low.endswith("s") else [])
     tries += [(key[:-1] + "o", plural, True) for key, plural, _ in tries if key.endswith("a")]
+    if not any(thesaurus.get(key) for key, _, _ in tries) and (lemma := verb_lemma(word)):
+        return [(lemma, False, False)], lemma
+    return tries, ""
+
+
+def synonyms_title(word):
+    """Título del submenú: «Sinónimos de «correr»» si salen los del infinitivo de un verbo conjugado."""
+    lemma = _synonym_keys(word)[1]
+    return f"Sinónimos de «{lemma}»" if lemma else "Sinónimos"
+
+
+def synonyms(word, limit=12):
+    """Sinónimos de word del tesauro de LibreOffice (OpenThesaurus-es, dict/th_es_v2.dat), sin repetir ni la
+    propia palabra, alternando sus acepciones («casa»: vivienda, hogar, edificio…) para que las 12 no sean de
+    una sola. El tesauro solo trae lemas: si no está, se prueba el singular, el masculino y el infinitivo
+    (verb_lemma: los de un verbo conjugado salen en infinitivo)."""
+    low, (tries, _) = word.lower(), _synonym_keys(word)
     out = []
     for key, plural, feminine in tries:
         senses = _thesaurus.get(key, [])
