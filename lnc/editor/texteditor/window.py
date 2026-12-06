@@ -35,19 +35,25 @@ from lnc.ventana.pages import DEVICES
 from lnc.ventana.report import issue_key as _issue_key
 from lnc.util.sidefiles import images as _images
 
+from .assistant import AssistantMixin
+from .chapter_picker import ChapterPickerMixin
 from .chapter_session import ChapterSessionMixin
 from .code_view import CodeViewMixin
 from .commands import CommandsMixin
 from .css_panel import CssPanelMixin
 from .epub_device import EPUB_DEVICES, EPUB_FREE, EpubDeviceMixin, _EpubStage
 from .language_tools import LanguageToolsMixin
+from .navigation_history import NavigationHistoryMixin
 from .navigator import NavigatorMixin
+from .picture_actions import PictureActionsMixin
 from .reviews import ReviewsMixin, _log_work
 from .ribbon import RibbonMixin
 from .search import SearchMixin
 from .settings import EDITOR_DEFAULTS, EDITOR_SIDES, LOG, REGEX_ERRORS, WEB_TAB
 from .side_panel import SidePanelMixin, _zoom_bar
+from .side_source import SideSourceMixin
 from .source_text import SourceTextMixin, _SourceTextView
+from .view_toggles import ViewTogglesMixin
 from .web import WebMixin
 
 
@@ -59,10 +65,15 @@ DRAFT_MS = 5000  # el editor escribe su borrador este tiempo después del primer
 
 class TextEditor(
     RibbonMixin,
+    ChapterPickerMixin,
+    ViewTogglesMixin,
     SearchMixin,
     CommandsMixin,
+    PictureActionsMixin,
     ReviewsMixin,
+    AssistantMixin,
     NavigatorMixin,
+    NavigationHistoryMixin,
     CssPanelMixin,
     LanguageToolsMixin,
     WebMixin,
@@ -70,6 +81,7 @@ class TextEditor(
     EpubDeviceMixin,
     SourceTextMixin,
     SidePanelMixin,
+    SideSourceMixin,
     ChapterSessionMixin,
 ):
     """Editor del texto como Word, capítulo a capítulo: la cinta dice en qué capítulo se está y lleva a los
@@ -98,6 +110,7 @@ class TextEditor(
         QShortcut(QKeySequence("F11"), win, self.toggle_focus)  # también con el foco fuera de la hoja
         QShortcut(QKeySequence("Ctrl+Shift+P"), win, self.open_palette)
         self.reading, self.speaker = None, None  # párrafo que se lee en voz alta (QTextBlock) y la voz (Speaker)
+        self.assistant_window = None  # cuadro del asistente IA, si está abierto
         self.painter_format, self.painter_mode = None, None  # formato copiado y modo de brocha ('once' | 'locked')
         self.colors = theme.colors(app.dark)
         editor.objects.IMAGES = _images()
@@ -124,6 +137,7 @@ class TextEditor(
         self.unknown, self.checked, self.ignored_words, self.suggestions = set(app.unknown), set(), set(), {}
         self.sections = self.outline()
         self.current = None
+        self.init_navigation_history()
         column = QVBoxLayout(win)
         column.setContentsMargins(0, 0, 0, 8)
         column.setSpacing(0)
@@ -152,6 +166,7 @@ class TextEditor(
         desk_row.addWidget(sheet, 20)
         # Vista «Código HTML» (Vista → Código): el mismo capítulo como su HTML, en lugar de la hoja
         self.code = editor.CodeEdit(theme.code_colors(app.dark))  # con números de línea y colores de código
+        self.bind_find_keys(self.code)
         # lo quitado entero en el código: las ilustraciones con su imagen, la de la hoja. Con la hoja, no con self: el
         # editor y su código se tenían el uno al otro (un ciclo que solo libera el recolector, a destiempo)
         self.code.look.images = lambda n, sheet=self.sheet: editor.object_image(sheet.document(), n)
@@ -441,6 +456,7 @@ class TextEditor(
             self.side_tabs.setCurrentIndex(self.text_tab)
         self.forwarding, self.side_keys = False, qtk._Filter(self.win, self.side_key)
         QApplication.instance().installEventFilter(self.side_keys)
+        QApplication.instance().focusChanged.connect(self.navigation_focus_changed)
         if self.web is not None:
             QApplication.instance().focusChanged.connect(self.on_focus)
             sheet.textChanged.connect(lambda: not self.web_on and self.web_tab()
@@ -464,6 +480,7 @@ class TextEditor(
         sheet.redoAvailable.connect(lambda _: self.sync_undo())
         self.code.undoAvailable.connect(lambda _: self.sync_undo())
         self.code.redoAvailable.connect(lambda _: self.sync_undo())
+        self.code.cursorPositionChanged.connect(self.update_code_position)
         sheet.textChanged.connect(lambda: self.later("extra", 250, self.refresh_marks))
         sheet.textChanged.connect(lambda: self.later("spell", 1000, self.check_new_words))
         # La pestaña EPUB: lo escrito, al momento en su párrafo (patch_epub); rehecha entera, al parar de escribir
@@ -492,6 +509,7 @@ class TextEditor(
         win.show()
         qtk.after(0, self.maximize)
         self.update_tools()
+        self.sync_assistant_menu()
         # el original del panel, tras pintarse la ventana: dibujar su página alargaba lo que la ventana no responde
         qtk.after(0, lambda: not self.closed and shiboken6.isValid(self.win) and self.draw_source())
         sheet.setFocus()
@@ -736,8 +754,10 @@ class TextEditor(
         self.pending.clear()
         self._stop_css_timers()
         self.revert_css_provisional()
+        self.close_assistant()
         self.closed = True
         QApplication.instance().removeEventFilter(self.side_keys)
+        QApplication.instance().focusChanged.disconnect(self.navigation_focus_changed)
         if self.web is not None and shiboken6.isValid(self.web):  # lo que Chromium conteste ya no tiene a quién
             self.web.closing = True
             self.web_poll.stop()
@@ -762,8 +782,6 @@ class TextEditor(
 
     def update_status(self):
         """«Página 34 del PDF · párrafo 12 de 80 · 3.412 palabras»."""
-        count, current, words = self.sheet.paragraphs()
-        where = f"párrafo {current} de {count}" if current else f"{count} párrafo{'' if count == 1 else 's'}"
         page = self.app.book.blocks[self.source_block()].page
         starts = self.page_starts()
         if self.text_tab_shown():
@@ -775,6 +793,10 @@ class TextEditor(
         else:
             self.prev_page.setEnabled(any(p < page for p in starts))
             self.next_page.setEnabled(any(p > page for p in starts))
+        if self.update_code_position():
+            return
+        count, current, words = self.sheet.paragraphs()
+        where = f"párrafo {current} de {count}" if current else f"{count} párrafo{'' if count == 1 else 's'}"
         source = "del original" if self.app.book.origin else "del PDF"
         if self.app.book.origin:  # la página en la que está, no la primera de su archivo
             page = self.source_page(self.source_block()) + 1

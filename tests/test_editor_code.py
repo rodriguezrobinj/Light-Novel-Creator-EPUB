@@ -1235,3 +1235,56 @@ def test_css_editor_own_css_of_a_pdf_book_goes_after_the_app_css():
     assert again == ("p { text-indent: 3em; }\n", start[2]), again
     assert all(s.endswith("p { text-indent: 3em; }\n") for s in sheets.values()), sheets
     assert sheets["Clásico"] != sheets["Novela ligera"]  # el estilo sigue cambiando la hoja
+
+
+def test_find_bar_searches_code_view_and_css_panel():
+    """Ctrl+F con la vista Código HTML busca en el código (etiquetas, clases), no en la hoja oculta, y vuelve al
+    principio al acabarse; con el foco en el panel de CSS, busca y reemplaza en la hoja de estilo."""
+    from lnc.ventana import app
+    src = sigil_epub(TMP / "Sigil buscar en el código.epub")
+    root, window = visible_window()
+    try:
+        window.pdf = src
+        window.show_book(convert.analyze(src))
+        k = window.book.candidates[2]
+        window.tree.selection_set(str(k))
+        ed = app.TextEditor(window, str(k), *window.section_bounds(k))
+        ed.toggle_code()
+        root.update()
+        ed.show_find_bar(False)
+        in_code = (ed.find_entry.placeholderText(), ed.find_all_btn.isEnabled())
+        ed.find_entry.setText("<p")
+        hits, lines = [], []
+        for _ in range(2):
+            hits.append(ed.find(1) and ed.code.textCursor().selectedText())
+            lines.append(ed.code.textCursor().blockNumber())
+        while ed.find(1) and ed.code.textCursor().blockNumber() > lines[-1]:
+            lines.append(ed.code.textCursor().blockNumber())
+        wrapped = ed.code.textCursor().blockNumber() == lines[0]  # al acabarse, otra vez el primero
+        sheet_untouched = not ed.sheet.textCursor().hasSelection()
+        ed.toggle_code()
+        root.update()
+        ed.toggle_files()
+        ed.show_file("OEBPS/Styles/style.css")
+        root.update()
+        css = ed.css_panel.parts["code"]
+        ed.css_panel_focused = lambda: True  # fuera de pantalla el foco no siempre llega al panel
+        ed.show_find_bar(True)
+        ed.css_panel_focused = lambda: False  # el foco ya está en la barra
+        in_css = ed.find_entry.placeholderText()
+        ed.find_entry.setText("{")
+        found_css = ed.find(1) and css.textCursor().selectedText()
+        before = css.toPlainText()
+        ed.replace_entry.setText("{=")
+        ed.replace_everywhere()
+        braces = before.count("{")
+        replaced = (ed.find_info.text(), css.toPlainText().count("{="))
+        css.undo()  # un solo paso
+        undone = css.toPlainText() == before
+        ed.win.done(0)
+    finally:
+        window.close()
+    assert in_code == ("Buscar en el código", False), in_code
+    assert hits == ["<p", "<p"] and len(lines) > 1 and wrapped and sheet_untouched, (hits, lines, wrapped)
+    assert in_css == "Buscar en el CSS" and found_css == "{", (in_css, found_css)
+    assert replaced[0].endswith(("reemplazo", "reemplazos")) and replaced[1] == braces and undone, (replaced, braces)

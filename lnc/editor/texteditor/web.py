@@ -9,7 +9,7 @@ from pathlib import Path
 import shiboken6
 from PySide6.QtCore import QEventLoop, QMimeData, QTimer
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QLabel, QMenu, QWidgetAction
+from PySide6.QtWidgets import QApplication, QLabel, QMenu, QWidgetAction
 
 from lnc.motor import convert
 from lnc.editor import editor
@@ -203,6 +203,7 @@ class WebMixin:
                 pictures[line.strip()] = (Path(editor.objects.IMAGES) / m[2]).read_bytes()
         files, objects, path, head, body = websheet.sources(self.app.book, start, end, lines, pictures,
                                                             self.app.horizontal_var.get())
+        self.version_web_pictures(files, objects)
         if "webview" in self.pending:  # una carga para ver, pendiente: esta la sustituye
             qtk.cancel(self.pending.pop("webview"))
         css = faithful.HORIZONTAL_CSS if self.app.book.vertical and self.app.horizontal_var.get() else ""
@@ -286,6 +287,8 @@ class WebMixin:
             self.web_undo(self.web_state["wants"] == "redo")
         if self.web_state.get("wants") == "paste":  # varios párrafos o una ilustración: los pega la hoja de Qt
             self.web.call("takePasted", done=self.web_paste)
+        elif self.web_state.get("wants") == "paste_plain":
+            self.do("paste_plain")
         wants = str(self.web_state.get("wants") or "").split()
         if len(wants) == 3 and wants[0] == "objeto" and wants[2].isdigit():  # Retroceso o Supr junto a un objeto
             n, back = int(wants[2]), wants[1] == "atrás"
@@ -475,10 +478,13 @@ class WebMixin:
             self.web_menu_more(menu, info, word, page.selectedText())
             for item in (("Deshacer", QWebEnginePage.WebAction.Undo), ("Rehacer", QWebEnginePage.WebAction.Redo),
                          None, ("Cortar", QWebEnginePage.WebAction.Cut), ("Copiar", QWebEnginePage.WebAction.Copy),
-                         ("Pegar", QWebEnginePage.WebAction.Paste), None,
+                         ("Pegar", QWebEnginePage.WebAction.Paste), ("Pegar sin formato\tCtrl+Alt+V", None), None,
                          ("Seleccionar todo", QWebEnginePage.WebAction.SelectAll)):
                 if item is None:
                     menu.addSeparator()
+                elif item[1] is None:
+                    menu.addAction(item[0], lambda: self.do("paste_plain")).setEnabled(
+                        bool(QApplication.clipboard().text().strip()))
                 else:
                     menu.addAction(item[0], lambda a=item[1]: page.triggerAction(a))
             menu.popup(self.web.mapToGlobal(pos))
@@ -490,10 +496,7 @@ class WebMixin:
         con el cursor donde se pulsó (lnc.at lo puso)."""
         token = convert.TOKEN.fullmatch(info.get("token", ""))
         if token and token[1] == "Ilustración":
-            k = int(token[2])
-            menu.addAction("Cambiar ilustración…", lambda: self.on_sheet(lambda: self.change_picture(k))).setToolTip(
-                "Para moverla, córtala (Ctrl+X) y pégala donde vaya")
-            menu.addSeparator()
+            self.picture_menu(menu, int(token[2]), on_web=True)
         if info.get("home") is None:
             return
         block = self.web_block(info["home"])
@@ -515,6 +518,7 @@ class WebMixin:
         if target:
             menu.addAction("Añadir al glosario de la serie", lambda t=target: self.add_to_glossary(t))
             menu.addAction("Ver todas las apariciones en el libro", lambda t=target: self.find_all_in_book(t))
+        self.assistant_menu(menu, block, on_web=True)
         if menu.actions() and not menu.actions()[-1].isSeparator():
             menu.addSeparator()
 

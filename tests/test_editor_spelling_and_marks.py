@@ -552,6 +552,20 @@ def test_synonyms():
                       "pidió": "pedir", "busqué": "buscar", "mirará": "mirar", "durmieron": "dormir",
                       "leyendo": "leer", "empecé": "empezar", "casas": "casar", "fue": "",
                       "vivamos": ""}, lemmas  # Codex: «vivar» o «vivir», no se sabe cuál: ninguno
+    # Irregulares frecuentes al narrar
+    lemmas = {w: ed.verb_lemma(w) for w in ("dijo", "dijeron", "hizo", "tuvo", "puso", "supo", "vinieron",
+                                             "pudo", "quiso", "vio", "dio", "cayó", "leyó", "oyó", "tendrá",
+                                             "diría", "pondrán", "trajo")}
+    assert lemmas == {"dijo": "decir", "dijeron": "decir", "hizo": "hacer", "tuvo": "tener", "puso": "poner",
+                      "supo": "saber", "vinieron": "venir", "pudo": "poder", "quiso": "querer", "vio": "ver",
+                      "dio": "dar", "cayó": "caer", "leyó": "leer", "oyó": "oír", "tendrá": "tener",
+                      "diría": "decir", "pondrán": "poner",
+                      "trajo": ""}, lemmas  # «traer» no está en el tesauro: nada que ofrecer
+    assert ed.synonyms_title("fue") == "Sinónimos de «ser» o «ir»", ed.synonyms_title("fue")
+    going = ed.synonyms("fue")
+    assert "anatomía" not in going and "ente" not in going, going  # de «ser», solo acepciones de verbo
+    assert set(going) & set(ed.synonyms("ser", 40)) and set(going) & set(ed.synonyms("ir", 40)), going
+    assert ed.synonyms("dijo") and ed.synonyms_title("dijo") == "Sinónimos de «decir»"
     assert ed.synonyms("corría") and ed.synonyms_title("corría") == "Sinónimos de «correr»"
     assert ed.synonyms_title("casas") == "Sinónimos" and "hogares" in ed.synonyms("casas")  # el sustantivo primero
     assert ed.match_case("CASA", "hogar") == "HOGAR" and ed.match_case("Casa", "hogar") == "Hogar"

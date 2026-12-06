@@ -209,6 +209,9 @@ SHEET_JS = DIFF_JS + r"""
       var redo = e.keyCode === 89;
       if (!document.queryCommandEnabled(redo ? 'redo' : 'undo')) { e.preventDefault(); lnc.wanted = redo ? 'redo' : 'undo'; }
     }
+    else if (e.ctrlKey && e.altKey && !e.shiftKey && e.keyCode === 86 && !e.getModifierState('AltGraph')) {
+      e.preventDefault(); lnc.wanted = 'paste_plain';
+    }
     else if (e.ctrlKey && !e.altKey && !e.shiftKey && keys[e.keyCode]) { e.preventDefault(); document.execCommand(keys[e.keyCode]); }
   });
   window.lnc = {

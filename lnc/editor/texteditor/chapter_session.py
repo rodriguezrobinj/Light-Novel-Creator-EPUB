@@ -89,18 +89,25 @@ class ChapterSessionMixin:
         """Muestra el capítulo start..end en la hoja (el ya editado si se visitó) y lo dice en la cinta. quiet: solo
         lo carga, de paso (Reemplazar todo recorre el libro): sin maquetarlo ni dibujar el original, las marcas o la
         cinta; el capítulo al que se vuelve lo hace todo."""
-        if self.code.isVisible() and self.current and (start, end) != self.current:
+        changing = self.current is not None and (start, end) != self.current
+        if self.web_on and changing:
+            # Lo escrito y el cursor pasan a Qt antes de abrir el capítulo siguiente.
+            def opened():
+                self.web_done()
+                self.open_section(start, end, focus, quiet)
+                if not quiet and self.current == (start, end) and start >= 0 and self.web_tab():
+                    self.load_web(active=True)
+
+            self.sync_navigation_cursor(opened)
+            return
+        previous = self.navigation_location(self.code_target()) if changing else None
+        if self.code.isVisible() and changing:
             # el código es del capítulo de ahora: lo escrito pasa a él y se vuelve a la hoja (si no, la tecla
             # siguiente lo volcaba sobre el otro); con un error se avisa y se sigue aquí para arreglarlo
             self.toggle_code()
             if self.code.isVisible():
                 return
-        if getattr(self, "web_on", False) and self.current and (start, end) != self.current:
-            # con la hoja web: lo escrito pasa a su capítulo, se abre el otro y se sigue escribiendo en la web;
-            # «Contenido» (la lista de capítulos) solo en la hoja
-            self.flush_web(lambda: (self.web_done(), self.open_section(start, end, focus),
-                                    start >= 0 and self.web_tab() and self.load_web(active=True)))
-            return
+        self.track_section_navigation(previous, (start, end), quiet)
         if self.reading is not None:
             self.stop_reading()
         if getattr(self, "painter_mode", None) is not None and self.current and (start, end) != self.current:
@@ -552,6 +559,8 @@ class ChapterSessionMixin:
         self.load_issues()
         self.item, self.current = item, None
         self.sections = self.outline()
+        self.navigation_before_quiet = None
+        self.sync_navigation_history()
         self.open_section(*self.app.section_bounds(int(item)), int(item))
 
     def keep_history(self):

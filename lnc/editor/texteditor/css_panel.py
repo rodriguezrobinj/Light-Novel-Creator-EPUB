@@ -124,6 +124,7 @@ class CssPanelMixin:
         column.addLayout(_row(header, 1, close_btn))
 
         code = editor.CssEdit(theme.code_colors(self.app.dark))
+        self.bind_find_keys(code)
         reference = None
         if layered:
             original_css, current_css = "", overrides.get(path, "")  # «Restablecer»: sin CSS propio
@@ -159,6 +160,7 @@ class CssPanelMixin:
 
         code.setPlainText(current_css)
         code.textChanged.connect(self._on_css_text_changed)
+        code.cursorPositionChanged.connect(self.update_code_position)
 
         self._css_path = path
         self._css_layered = layered
@@ -187,6 +189,7 @@ class CssPanelMixin:
         self.check_css_panel()
         self._show_css_panel()
         code.setFocus()
+        self.sync_navigation_history()
         return True
 
     def _show_css_panel(self):
@@ -408,6 +411,8 @@ class CssPanelMixin:
         if hasattr(self, "css_panel") and shiboken6.isValid(self.css_panel):
             self.css_panel.hide()
             self._clear_css_widgets()
+            self.sync_navigation_history()
+            self.update_status()
 
     def confirm_close_css(self):
         """Si el panel de CSS tiene cambios sin guardar, pregunta si guardarlos. False si el usuario cancela."""

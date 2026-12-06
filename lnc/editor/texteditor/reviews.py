@@ -714,10 +714,7 @@ class ReviewsMixin:
         block = here.block()
         for name in editor.objects_of(block):
             if name.startswith("Ilustración "):
-                k = int(name.split()[1])
-                menu.addAction("Cambiar ilustración…", lambda k=k: self.change_picture(k)).setToolTip(
-                    "Para moverla, córtala (Ctrl+X) y pégala donde vaya")
-                menu.addSeparator()
+                self.picture_menu(menu, int(name.split()[1]))
         offset = here.position() - block.position()
         colors = theme.level_colors(self.app.dark)  # de texto: el naranja del subrayado se leía a 3:1
         for issue in self.block_issues(block):
@@ -767,12 +764,15 @@ class ReviewsMixin:
         if target:
             menu.addAction("Añadir al glosario de la serie", lambda t=target: self.add_to_glossary(t))
             menu.addAction("Ver todas las apariciones en el libro", lambda t=target: self.find_all_in_book(t))
+        self.assistant_menu(menu, block)
         if menu.actions() and not menu.actions()[-1].isSeparator():
             menu.addSeparator()
         selection = sheet.textCursor().hasSelection()
         for item in (("Deshacer", sheet.undo, doc.isUndoAvailable()), ("Rehacer", sheet.redo, doc.isRedoAvailable()),
                      None, ("Cortar", sheet.cut, selection), ("Copiar", sheet.copy, selection),
-                     ("Pegar", sheet.paste, sheet.canPaste()), None, ("Seleccionar todo", sheet.selectAll, True)):
+                     ("Pegar", sheet.paste, sheet.canPaste()),
+                     ("Pegar sin formato\tCtrl+Alt+V", sheet.paste_plain, bool(QApplication.clipboard().text().strip())),
+                     None, ("Seleccionar todo", sheet.selectAll, True)):
             if item is None:
                 menu.addSeparator()
             else:

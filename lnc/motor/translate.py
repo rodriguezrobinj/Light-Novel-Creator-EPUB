@@ -729,6 +729,99 @@ def propose(name, sample, src, dst, api_key="", model="", base="", names=(), tex
     return terms, [f"{a}: {b}" for a, b in clean[1]]
 
 
+def assist(name, action, text, src="auto", dst="es", api_key="", model="", base="", before=(), after=(), source="",
+           glossary=(), notes=""):
+    """Propuesta de la IA para un párrafo o selección del editor: "retranslate" (desde source), "polish" (español
+    natural sin cambiar sentido ni nombres) o "dialogue" (puntuación de diálogo con raya — según la RAE). Devuelve
+    solo el texto propuesto."""
+    engine = ENGINES.get(name)
+    if not engine or "model" not in engine:
+        raise TranslateError("Elige un motor de IA (OpenAI, Claude, Gemini…) en Traducir.")
+    target, source = LANG_NAMES.get(dst, dst), (source or "").strip()
+    if action == "retranslate":
+        if not source:
+            raise TranslateError("No hay texto original guardado para retraducir este párrafo.")
+        rules = [
+            f"You are a professional literary translator of light novels. Retranslate the original text from "
+            f"{LANG_NAMES.get(src, src)} into natural, fluent {target}.",
+            "- Translate meaning, tone and intent accurately, using everyday words a young reader of light novels expects.",
+            "- Keep character names and glossary terms exact.",
+            "- If the current translation is only a fragment of the original, return only the retranslation of that fragment.",
+        ]
+        if dst == "es":
+            rules.append("- In Spanish, use em dashes (—) for dialogue and opening ¿ and ¡ marks according to RAE rules.")
+    elif action == "polish":
+        rules = [
+            f"You are a literary editor of light novels writing in {target}. Polish the given text so it reads "
+            f"naturally and fluently in {target}.",
+            "- Do not change the meaning, tone, speaker, plot details or character names.",
+            "- Avoid stiff, literal or bookish phrasing; keep everyday light novel prose.",
+        ]
+    elif action == "dialogue":
+        rules = [
+            "You are a Spanish copyeditor following RAE rules for narrative dialogue punctuation.",
+            "- Fix only dialogue punctuation: open dialogue lines with an em dash (—) attached to the first word, "
+            "set off narrator incisos with em dashes (—dijo él—), use opening ¿ and ¡, and replace dialogue quotation "
+            "marks («», \"\", “”) with em dashes where appropriate.",
+            "- Do NOT change, add or remove any words, names or meaning; adjust punctuation and capitalization after "
+            "dashes only as required by RAE rules.",
+        ]
+    else:
+        raise TranslateError(f"Acción de asistente no reconocida: {action}.")
+    rules += [
+        "- Keep any inline markers or tags unchanged if present. Do not explain or add notes.",
+        '- Reply only with a JSON object with a single key "text" containing the proposed text.',
+    ]
+    pairs, names = [], []
+    for item in glossary or ():
+        if isinstance(item, str):
+            if item.strip():
+                names.append(item.strip())
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            a, b = str(item[0]).strip(), str(item[1]).strip()
+            if a and b:
+                pairs.append((a, b))
+            elif a or b:
+                names.append(a or b)
+    if pairs:
+        rules.append("Glossary (always use these translations):\n" + "\n".join(f"{a} = {b}" for a, b in pairs))
+    if names:
+        rules.append("Names to keep unchanged:\n" + ", ".join(dict.fromkeys(names)))
+    if (notes or "").strip():
+        rules.append("Characters and style notes (always follow them):\n" + notes.strip())
+    system = "\n".join(rules)
+    parts = []
+    prev = [str(p).strip() for p in (before or ()) if str(p).strip()][-2:]
+    nxt = [str(p).strip() for p in (after or ()) if str(p).strip()][:2]
+    if prev:
+        parts.append("Previous paragraphs (context only, do not include them in the reply):\n" + "\n".join(prev))
+    if action == "retranslate":
+        parts.append("Original text to retranslate:\n" + source)
+        if (text or "").strip():
+            parts.append("Current translation (for reference):\n" + text)
+    else:
+        parts.append("Text to edit:\n" + text)
+    if nxt:
+        parts.append("Following paragraphs (context only, do not include them in the reply):\n" + "\n".join(nxt))
+    user = "\n\n".join(parts)
+    reply = _chat(name, engine, system, user, api_key, model or engine.get("model", ""), base or engine.get("base", ""))
+    try:
+        data = _json(reply)
+        proposed = data.get("text")
+        if not (isinstance(proposed, str) and proposed.strip()):
+            only = [v for v in data.values() if isinstance(v, str) and v.strip()]
+            if len(data) == 1 and only:
+                proposed = only[0]
+            else:
+                raise _Mismatch()
+    except _Mismatch:
+        raise TranslateError(f"{name} no devolvió una propuesta que se entienda. Prueba otro modelo.") from None
+    out = _fix(source or text, proposed)
+    if "\n" not in text:
+        out = " ".join(line.strip() for line in out.splitlines() if line.strip())
+    return out
+
+
 def models(name, api_key="", base=""):
     """Modelos que la API del motor ofrece hoy con esa clave, ordenados: los de ENGINES envejecen."""
     engine = ENGINES[name]

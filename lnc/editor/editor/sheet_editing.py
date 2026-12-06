@@ -281,17 +281,17 @@ class EditingMixin:
         reemplazarla no avanzaría."""
         doc = cursor.document() or self.document()  # el de cursor: también una copia (vista previa de Reemplazar)
         if not regex:
-            return doc.find(term, cursor, self._flags(backward, whole, case))
+            return doc.find(term, cursor, EditingMixin._flags(backward, whole, case))  # también para el código
         # \w y \b con tildes, como re de Python («Ver todos», la hoja web): sin esto «canción» eran dos palabras
         unicode = QRegularExpression.PatternOption.UseUnicodePropertiesOption
         expr = QRegularExpression(rf"(?<!\w)(?:{term})(?!\w)" if whole else term,
                                   unicode if case else unicode | QRegularExpression.PatternOption.CaseInsensitiveOption)
-        found = doc.find(expr, cursor, self._flags(backward))
+        found = doc.find(expr, cursor, EditingMixin._flags(backward))
         while not found.isNull() and not found.hasSelection():  # vacía: la siguiente («a*» en «baaa» halla «aaa»)
             step = QTextCursor(found)
             if not step.movePosition(QTextCursor.MoveOperation.Left if backward else QTextCursor.MoveOperation.Right):
                 return QTextCursor()
-            found = doc.find(expr, step, self._flags(backward))
+            found = doc.find(expr, step, EditingMixin._flags(backward))
         return QTextCursor() if found.isNull() else found
 
     @staticmethod

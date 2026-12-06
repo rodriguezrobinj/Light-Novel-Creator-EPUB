@@ -11,6 +11,7 @@ import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QTextCursor
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -169,17 +170,16 @@ class CommandsMixin:
         cambió."""
         if not self.app.replace_image(k, parent=parent or self.win):
             return False
-        pictures = self.pictures(k, k + 1)
-        if k in pictures:
-            self.sheet.refresh_picture(k, pictures[k])
-        self.drawn = None
-        self.draw_source()
-        if self.web is not None:
-            # la marca [Ilustración k] no cambia en all_lines: invalida para que la hoja web cargue la imagen nueva
-            self.web_rev = None
-            if self.web_tab() and not self.web_on:
-                self.refresh_web()
+        self.refresh_illustration(k)
         return True
+
+    def paste_plain_web(self):
+        """Solo se manda a Chromium el texto, aunque el portapapeles también tenga HTML."""
+        text = QApplication.clipboard().text()
+        if text.strip():
+            self.web.call("cmd", "insertText", text)
+        else:
+            QApplication.beep()
 
     def do(self, name, *args):
         """Una acción de la cinta en la hoja a la vista: la de Qt o la web (WEB_ACTIONS); lo que la web aún no hace
@@ -188,6 +188,9 @@ class CommandsMixin:
             # recién pulsada la hoja, aún llega lo de la web: a Chromium, un Ctrl+Z no llegaba a la hoja o volvía tarde
             # y deshacía fuera de orden
             self.leaving.append((name, args))
+            return None
+        if self.code.isVisible() and name == "paste_plain" and not self.web_on:  # en el código a la vista, no en
+            self.code.insertPlainText(QApplication.clipboard().text())       # la hoja oculta
             return None
         if self.code.isVisible() and name in ("undo", "redo") and not self.web_on:  # el deshacer del código
             done = getattr(self.code, name)()
@@ -205,6 +208,7 @@ class CommandsMixin:
             "toggle_sup": lambda: call("cmd", "superscript"), "toggle_sub": lambda: call("cmd", "subscript"),
             "clear_format": lambda: call("cmd", "removeFormat"), "insert_line_break": lambda: call("cmd", "insertLineBreak"),
             "undo": lambda: self.web_undo(False), "redo": lambda: self.web_undo(True),
+            "paste_plain": self.paste_plain_web,
             "insert_symbol": lambda text: call("cmd", "insertText", text),
             "wrap": lambda a, b: call("wrap", a, b),
             "insert_note": lambda: call("cmd", "insertText", "[Nota: ]"),

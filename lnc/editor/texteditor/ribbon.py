@@ -6,23 +6,8 @@ import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication,
-    QCheckBox,
-    QComboBox,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLineEdit,
-    QListWidget,
-    QMenu,
-    QSizePolicy,
-    QStackedWidget,
-    QTabBar,
-    QLayout,
-    QToolButton,
-    QVBoxLayout,
-    QWidget,
-    QWidgetAction,
+    QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLayout,
+    QMenu, QSizePolicy, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 from lnc.motor import convert
@@ -246,8 +231,11 @@ class RibbonMixin:
             return False
 
         qtk.watch(self.format_painter_btn, painter_event)
-        # Un único grupo «Edición» reúne Deshacer/Rehacer, Buscar y Copiar formato
-        self.edit_group = group("Edición", [undo_col, self.find_btn, self.format_painter_btn])
+        # con glifo: al estrecharse la cinta pierde el texto (con él, a 1200 px la cinta se compactaba un nivel más)
+        paste_plain = tool("Sin formato", "Pegar sin formato: solo el texto, sin cursiva, colores ni enlaces "
+                           "(Ctrl+Alt+V)", lambda: self.do("paste_plain"), glyph="clear", level=1)
+        paste_plain.setAccessibleName("Pegar sin formato")
+        self.edit_group = group("Edición", [undo_col, self.find_btn, self.format_painter_btn, paste_plain])
         self.bold_btn = tool("N", "Negrita (Ctrl+N)", lambda: self.do("toggle_bold"), True, bold_font)
         self.italic_btn = tool("K", "Cursiva (Ctrl+K)", lambda: self.do("toggle_italic"), True, italic_font)
         self.case_btn = tool("Aa Mayúsculas", "Mayúsculas y minúsculas (Mayús+F3)", lambda: self.do("change_case"), short="Aa",
@@ -452,6 +440,9 @@ class RibbonMixin:
         # pequeños y en dos filas: grandes, «Revisar» pasaba a ser la pestaña más ancha y la cinta no se estrechaba
         group("Corrección", [tool("Ortografía", "Siguiente palabra subrayada desde el cursor, con sus sugerencias "
                                   "(Alt+F7)", self.next_misspelling, glyph="spell", level=2)], [self.grammar_btn])
+        self.assistant_btn = qtk.menu_button("IA", self.build_assistant_menu())
+        self.assistant_btn.setToolTip("Asistente IA sobre la selección o el párrafo del cursor")
+        group("Asistente", [self.assistant_btn])
         group("Estadísticas", [tool("Estadísticas…", "Palabras, párrafos, minutos de lectura y diálogo del capítulo y "
                                   "del libro", lambda: self.flush_web(self.show_stats) if self.web_on else self.show_stats(),
                                   icon="stats")])
@@ -527,12 +518,14 @@ class RibbonMixin:
         QShortcut(QKeySequence("Ctrl+PgDown"), self.win, lambda: self.step_section(1))
         self.chapter_btn = QToolButton(objectName="menu")  # ▾ como los demás botones con menú
         self.chapter_btn.setToolTip("Ir a otro capítulo")
+        self.back_btn = self.history_button("←", "Atrás (Alt+←)", "Atrás", -1)
+        self.forward_btn = self.history_button("→", "Adelante (Alt+→)", "Adelante", 1)
         self.review_btn = tool("✓", "Marca el capítulo como revisado y pasa al siguiente sin revisar (Ctrl+Intro)",
                                self.toggle_reviewed, True)
         # fijo: el tema solo nombra al mostrarse un botón sin letras, y este pasa de «✓ Revisado · 3/25» a «✓» al
         # compactarse la cinta (abierto ancho y luego estrechado, el lector leía «marca de verificación»)
         self.review_btn.setAccessibleName("Marca el capítulo como revisado y pasa al siguiente sin revisar")
-        self.tabs_row = _row(tabs, 1, self.chapter_btn, self.review_btn, spacing=6)
+        self.tabs_row = _row(tabs, 1, self.back_btn, self.forward_btn, self.chapter_btn, self.review_btn, spacing=6)
         column.addLayout(self.tabs_row)
         column.addWidget(pages)
         self.chapters_popup()
@@ -580,6 +573,8 @@ class RibbonMixin:
         pal = getattr(self.win, "_palette_window", None)
         if pal and shiboken6.isValid(pal) and hasattr(pal, "recolor"):
             pal.recolor(dark)
+        if getattr(self, "assistant_window", None) is not None and shiboken6.isValid(self.assistant_window):
+            self.assistant_window.recolor()
 
     def glyph_color(self, glyph):
         """Color del glifo de un botón de la cinta: ▲ en el rojo de aviso, como en el resto de la app; lo demás, tinta."""
@@ -671,62 +666,6 @@ class RibbonMixin:
             for layout in [row] + row.parentWidget().findChildren(QLayout):
                 layout.invalidate()
 
-    def chapters_popup(self):
-        """Lista de capítulos bajo el botón: pequeña, con scroll y un filtro. Un menú de una acción por capítulo
-        (Mitsuha 1: 34) se repartía en columnas por toda la pantalla: es un menú con la lista dentro, del botón
-        como los demás ▾. Como ventana suelta, el clic en el botón para cerrarla la volvía a abrir."""
-        pop = self.chapter_popup = QMenu(self.win)
-        box = QWidget()
-        column = QVBoxLayout(box)
-        column.setContentsMargins(6, 6, 6, 6)
-        self.chapter_filter = QLineEdit()
-        self.chapter_filter.setPlaceholderText("Buscar capítulo")
-        self.chapter_filter.textChanged.connect(self.filter_chapters)
-        self.chapter_filter.returnPressed.connect(self.pick_first_chapter)
-        self.chapter_list = QListWidget()
-        self.chapter_list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.chapter_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.chapter_list.itemClicked.connect(self.pick_chapter)
-        self.chapter_list.itemActivated.connect(self.pick_chapter)
-        column.addWidget(self.chapter_filter)
-        column.addWidget(self.chapter_list, 1)
-        box.setFixedSize(460, 380)
-        action = QWidgetAction(pop)
-        action.setDefaultWidget(box)
-        pop.addAction(action)
-        pop.aboutToShow.connect(self.show_chapters)
-        self.chapter_btn.setMenu(pop)
-        self.chapter_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        _attach(self.chapter_btn, pop)  # bajo el botón, o encima en la barra de abajo (pantalla completa)
-
-    def show_chapters(self):
-        """Al abrirse la lista: sin filtro, con «•» en los cambiados y el capítulo de ahora a la vista."""
-        self.mark_changed()
-        self.chapter_filter.clear()
-
-        def ready():  # ya visible: antes no se desplaza ni toma el foco
-            current = self.chapter_list.currentItem()
-            if current:
-                self.chapter_list.scrollToItem(current, QListWidget.ScrollHint.PositionAtCenter)
-            self.chapter_filter.setFocus()
-
-        qtk.after(0, lambda: shiboken6.isValid(self.chapter_list) and ready())
-
-    def filter_chapters(self, text):
-        for n in range(self.chapter_list.count()):
-            item = self.chapter_list.item(n)
-            item.setHidden(bool(text) and text.lower() not in item.text().lower())
-
-    def pick_first_chapter(self):
-        item = next((self.chapter_list.item(n) for n in range(self.chapter_list.count())
-                     if not self.chapter_list.item(n).isHidden()), None)
-        if item:
-            self.pick_chapter(item)
-
-    def pick_chapter(self, item):
-        self.chapter_popup.hide()
-        self.open_section(*self.sections[item.data(Qt.ItemDataRole.UserRole)][1:3])
-
     def icon_separators(self):
         """Los separadores dibujados del libro, como icono (convert.trace_svg): la opción «Icono del original» de la
         ventana. La pestaña EPUB lo enseña ya."""
@@ -748,90 +687,6 @@ class RibbonMixin:
         extra = (palette.Command("Modo concentración", "Vista › Modo concentración", "F11",
                                  True, "", self.toggle_focus),)
         return palette.show(self, extra=extra)
-
-    def toggle_focus(self):
-        """F11: modo concentración, solo la hoja a pantalla completa, sin cinta, barras ni paneles. Se cambia de
-        capítulo con dos flechas a los lados de la hoja, y el capítulo y Revisado pasan a la barra de abajo (sin
-        ellos no había cómo cambiar de capítulo). F11 o Esc vuelven como estaba."""
-        if not self.focused and self.code.isVisible():  # pantalla completa: solo la hoja, sin el código
-            self.toggle_code()
-            if self.code.isVisible():  # el código tiene un error: se arregla antes
-                return
-        if not self.focused and self.web_on:  # la hoja web se oculta: lo escrito en ella, a la hoja
-            self.flush_web(lambda: (self.web_done(), self.sheet.setFocus()))
-        self.focused = not self.focused
-        self.drop_ribbon()
-        for button in (self.focus_prev, self.focus_next):
-            button.setVisible(self.focused)
-        self.set_text_zoom(self.text_zoom.value())  # el ancho elegido en pantalla completa, solo en ella
-        if not self.focused:
-            self.desk.unsetCursor()
-        self.show_chapter(next((n for n, s in enumerate(self.sections) if s[1:3] == self.current), None))
-        if self.focused:  # tras los avisos, que tienen su sitio fijo: no se mueven al cambiar el texto
-            self.status_row.insertWidget(2, self.chapter_btn)
-            self.status_row.insertWidget(3, self.review_btn)
-        else:  # a su sitio en la fila de las pestañas: tras las pestañas y el espacio
-            self.tabs_row.insertWidget(2, self.chapter_btn)
-            self.tabs_row.insertWidget(3, self.review_btn)
-        if self.focused:
-            self.before_focus = [w for w in (self.ribbon_bar, self.side, self.nav_box, self.files, self.css_panel,
-                                             self.view_tabs, self.find_frame,
-                                             self.link_frame, self.split_frame, self.issue_frame, self.resume_frame)
-                                 if not w.isHidden()]
-            for widget in self.before_focus:
-                widget.hide()
-            self.win.showFullScreen()
-            self.tell("Modo concentración: F11 o Esc para salir")
-        else:
-            for widget in self.before_focus:
-                widget.show()
-            # De pantalla completa a maximizada de golpe, Windows la dejaba más ancha que la pantalla
-            self.win.showNormal()
-            qtk.after(0, lambda: shiboken6.isValid(self.win) and self.win.showMaximized())
-            self.note.setText("")
-        self.focus_page()
-
-    def fit_ribbon_to_view(self):
-        """La cinta, solo con lo que vale: con el código a la vista, Vista y Deshacer (el deshacer del código: con la
-        pestaña entera apagada se quedaba gris aunque hubiera qué deshacer); si se escribe en la hoja web, toda."""
-        on = not self.code.isVisible() or self.web_on
-        if not on and self.painter_mode is not None:
-            self.disarm_painter()
-        keep = (self.undo_btn, self.redo_btn, self.edit_group)
-        for n in range(self.ribbon_pages.count() - 1):
-            page = self.ribbon_pages.widget(n)
-            page.setEnabled(True)
-            for child in page.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
-                if child not in keep:
-                    child.setEnabled(on)
-        self.sync_undo()
-
-    def toggle_marks(self):
-        """Vista → «Marcas»: las marcas de formato en la hoja, recordadas."""
-        on = self.marks_btn.isChecked()
-        self.sheet.show_marks(on)
-        self.app.settings["editor_marks"] = on
-        self.app.save_settings()
-
-    def side_shown(self):
-        return not self.side.isHidden() and self.split.sizes()[4] > 0
-
-    def toggle_side(self):
-        """Vista → «Panel lateral»: oculta o muestra el panel de la derecha de un clic, sin arrastrar el divisor.
-        Con la hoja web activa, lo escrito en ella pasa antes a la hoja."""
-        if self.side_shown():
-            if self.web_on:
-                self.flush_web(lambda: (self.web_done(), self.toggle_side()))
-                return
-            self.side.hide()
-        else:
-            self.side.show()
-            sizes = self.split.sizes()
-            if sizes[4] <= 0:  # plegado con el divisor: la mitad de la hoja
-                sizes[4] = sizes[2] = max(sizes[2], 2) // 2
-                self.split.setSizes(sizes)
-            self.later("panel", 80, self.redraw)
-        self.side_btn.setChecked(self.side_shown())
 
     def update_tools(self):
         """La cinta sigue al cursor, como en Word: N y K marcadas si lo están, y el estilo del párrafo."""

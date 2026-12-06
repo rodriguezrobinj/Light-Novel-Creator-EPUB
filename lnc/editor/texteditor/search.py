@@ -6,7 +6,7 @@ import json
 
 import shiboken6
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from lnc.editor.editor.sheet_editing import EditingMixin
 from lnc.motor import convert
 from lnc.qt import qtk
 from lnc.qt import theme
@@ -65,7 +66,7 @@ class SearchMixin:
             (widget.toggled if widget is self.regex_box else widget.textChanged).connect(lambda _: self.regex_error())
         close = _button("✕", lambda: (bar.hide(), self.focus_page()))
         close.setToolTip("Cerrar (Esc)")
-        all_btn = _button("Ver todos", self.show_all_matches)
+        all_btn = self.find_all_btn = _button("Ver todos", self.show_all_matches)
         all_btn.setToolTip("Lista de todos los resultados del libro")
         bar.setLayout(_row(self.find_entry, qtk.ArrowButton(-1, lambda: self.find(-1), "Anterior"),
                            qtk.ArrowButton(1, lambda: self.find(1), "Siguiente"),
@@ -77,11 +78,46 @@ class SearchMixin:
         bar.hide()
         return bar
 
+    def bind_find_keys(self, code):
+        """Ctrl+F y Ctrl+H en un editor de código (HTML o CSS): no pasa por Sheet.keyPressEvent, y uno de ventana
+        chocaría con el de la hoja web (dos atajos iguales a la vez: Qt no dispara ninguno)."""
+        for key, replace in (("Ctrl+F", False), ("Ctrl+H", True)):
+            QShortcut(QKeySequence(key), code, lambda r=replace: self.show_find_bar(r),
+                      context=Qt.ShortcutContext.WidgetShortcut)
+
+    def code_target(self):
+        """El editor de código donde está el usuario: el panel de CSS con el foco o la vista Código HTML; None si
+        es la hoja (o la web)."""
+        css = getattr(self, "_css_code", None)
+        if self.css_panel_focused() and css is not None and shiboken6.isValid(css):
+            return css
+        return self.code if self.code.isVisible() else None
+
+    def find_code(self):
+        """El editor de código donde busca la barra (el que tenía el foco al abrirla, si sigue a la vista), o None:
+        la hoja y los demás capítulos."""
+        target = getattr(self, "find_in", None)
+        if target is not None and shiboken6.isValid(target) and target.isVisible():
+            return target
+        if target is not None:  # se cerró (el panel de CSS): seguir en el libro cambiaría sin avisar qué se reemplaza
+            self.find_in = None
+            self.find_frame.hide()
+            self.tell("Se cerró el código en el que buscabas: Ctrl+F para buscar de nuevo")
+            QApplication.beep()
+            return False
+        return self.code if self.code.isVisible() else None
+
     def show_find_bar(self, replace):
+        self.find_in = self.code_target()  # antes de hide_bars: el foco aún está en el código
         self.hide_bars()
         self.find_frame.show()
-        cursor = self.sheet.textCursor()
-        chosen = self.web.page().selectedText() if self.web_on else cursor.selectedText()
+        cursor = (self.find_in or self.sheet).textCursor()
+        chosen = self.web.page().selectedText() if self.web_on and not self.find_in else cursor.selectedText()
+        in_code = self.find_in is not None
+        self.find_entry.setPlaceholderText("Buscar en el CSS" if in_code and self.find_in is not self.code
+                                           else "Buscar en el código" if in_code else "Buscar en el libro")
+        for widget in (self.find_all_btn, self.saved_btn):  # recorren el libro, no el código
+            widget.setEnabled(not in_code)
         if chosen and "\u2029" not in chosen and "\n" not in chosen:
             self.find_entry.setText(chosen)
         (self.replace_entry if replace and self.find_entry.text() else self.find_entry).setFocus()
@@ -129,6 +165,11 @@ class SearchMixin:
         term = self.find_entry.text()
         if not term or self.regex_error():
             return False
+        code = self.find_code()
+        if code is False:
+            return False
+        if code is not None:
+            return self.code_find(code, term, delta)
         if self.web_on:
             self.web_find(delta)
             return True
@@ -148,6 +189,34 @@ class SearchMixin:
         self.find_info.setText("Sin resultados")
         QApplication.beep()
         return False
+
+    def code_find(self, code, term, delta):
+        """Siguiente (o anterior) aparición en el editor de código; al acabarse, vuelve a empezar en él: el código
+        es solo el de este capítulo (o la hoja de estilo)."""
+        whole, case, regex = self.find_options()
+        found = EditingMixin._find(code, term, code.textCursor(), delta < 0, whole, case, regex)
+        if found.isNull():
+            start = QTextCursor(code.document())
+            start.movePosition(QTextCursor.MoveOperation.End if delta < 0 else QTextCursor.MoveOperation.Start)
+            found = EditingMixin._find(code, term, start, delta < 0, whole, case, regex)
+        if found.isNull():
+            self.find_info.setText("Sin resultados")
+            QApplication.beep()
+            return False
+        code.setTextCursor(found)
+        code.ensureCursorVisible()
+        self.find_info.setText("")
+        return True
+
+    def code_replace_all(self, code, term, new):
+        """Reemplazar todo en el editor de código, sin vista previa (es un solo texto a la vista): un paso de
+        deshacer."""
+        hits = EditingMixin.matches(code, term, new, *self.find_options())
+        edit = QTextCursor(code.document())
+        edit.beginEditBlock()
+        EditingMixin.apply_matches(code.document(), hits)
+        edit.endEditBlock()
+        self.find_info.setText(convert.counted(len(hits), "reemplazo"))
 
     def web_find(self, delta, fresh=False, count=None, pattern=None):
         """Buscar en la hoja web: la expresión de Python sobre el texto de cada párrafo (lo mismo que en la hoja) y
@@ -197,7 +266,24 @@ class SearchMixin:
 
     def replace_one(self):
         """Cambia la aparición elegida y busca la siguiente, como Word."""
-        if self.regex_error():
+        term = self.find_entry.text()
+        if not term or self.regex_error():
+            return
+        code = self.find_code()
+        if code is False:
+            return
+        if code is not None:  # lo elegido, si es un resultado, cambia; luego al siguiente
+            cursor, (whole, case, regex) = code.textCursor(), self.find_options()
+            # resultado de verdad: el que hallaría Buscar desde su inicio («Palabra completa»: no «foo» en «foobar»)
+            start = QTextCursor(code.document())
+            start.setPosition(cursor.selectionStart())
+            hit = EditingMixin._find(code, term, start, False, whole, case, regex)
+            if cursor.hasSelection() and (hit.selectionStart(), hit.selectionEnd()) == (cursor.selectionStart(),
+                                                                                         cursor.selectionEnd()):
+                text = EditingMixin._replacement(term, self.replace_entry.text(), cursor, case, regex)
+                if text is not None:
+                    cursor.insertText(text)
+            self.find(1)
             return
         if self.web_on:
             self.web_replace()
@@ -228,6 +314,11 @@ class SearchMixin:
         paso de su deshacer."""
         term, new = self.find_entry.text(), self.replace_entry.text()
         if not term or self.regex_error():
+            return
+        if (code := self.find_code()) is False:
+            return
+        if code is not None:
+            self.code_replace_all(code, term, new)
             return
         if self.web_on:  # en las hojas de Qt de cada capítulo, con lo escrito en la web, y luego otra vez la web
             self.flush_web(lambda: (self.web_done(), self.replace_everywhere(), self.load_web()))

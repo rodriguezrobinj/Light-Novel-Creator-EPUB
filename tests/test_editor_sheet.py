@@ -1413,6 +1413,86 @@ def test_editor_sheet_has_no_empty_paragraphs_after_style_change():
     assert empty == 0, empty
 
 
+def test_editor_sheet_joins_lists_left_together():
+    """Borrar el párrafo entre dos listas numeradas del mismo estilo las une, como salen en el EPUB (1, 2, 3, 4 y
+    no 1, 2 / 1, 2); Ctrl+Z devuelve el párrafo y las dos listas de una vez. De otro estilo, siguen aparte."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
+
+    from lnc.editor import editor
+    from lnc.qt import qtk
+
+    qtk.app()
+    sheet = editor.Sheet()
+    lines = [(1, "<lista decimal>Uno"), (2, "<lista decimal>Dos"), (3, "En medio."), (4, "<lista decimal>Tres"),
+             (5, "<lista decimal>Cuatro"), (6, "Fin."), (7, "<lista disc>Punto")]
+    sheet.set_content(lines, {})
+    doc = sheet.document()
+
+    def numbers():
+        """(lista, número) de cada párrafo en lista."""
+        out, block = [], doc.firstBlock()
+        while block.isValid():
+            group = block.textList()
+            out.append(group and (group.objectIndex(), group.itemNumber(block)))
+            block = block.next()
+        return out
+
+    def delete_paragraph(n):
+        c = QTextCursor(doc.findBlockByNumber(n))
+        c.setPosition(doc.findBlockByNumber(n + 1).position(), QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(c)
+        sheet.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier))
+        steps.append(len(added))
+
+    steps, added = [], []
+    doc.undoCommandAdded.connect(lambda: added.append(1))
+
+    before = numbers()
+    delete_paragraph(2)
+    joined = numbers()
+    delete_paragraph(4)  # «Fin.»: la de viñetas sigue aparte
+    other = numbers()
+    sheet.undo()
+    sheet.undo()
+    back = numbers()
+    assert before[0][0] != before[3][0], before
+    assert steps == [1, 2], steps  # la unión, en el mismo paso que el borrado
+    assert [n for _, n in joined[:4]] == [0, 1, 2, 3] and len({g for g, _ in joined[:4]}) == 1, joined
+    assert other[4][0] != other[0][0] and other[4][1] == 0, other
+    assert back == before and sheet.content() == "\n\n".join(line for _, line in lines), (back, sheet.content())
+
+
+def test_editor_sheet_pastes_plain_text():
+    """Ctrl+Alt+V pega solo el texto: lo copiado de la web con cursiva, color y enlace llega sin nada de eso; Ctrl+V
+    lo sigue pegando con su formato. Un solo Ctrl+Z lo quita."""
+    from PySide6.QtCore import QMimeData, Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
+    from PySide6.QtWidgets import QApplication
+
+    from lnc.editor import editor
+    from lnc.qt import qtk
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Antes: ")], {})
+    sheet.moveCursor(QTextCursor.MoveOperation.End)
+    mime = QMimeData()
+    mime.setHtml('<i>hola</i> <span style="color:red">gran</span> <a href="https://x.es">mundo</a>')
+    mime.setText("hola gran mundo")
+    QApplication.clipboard().setMimeData(mime)
+    sheet.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_V,
+                                  Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
+    plain = sheet.content()
+    sheet.undo()
+    undone = sheet.content()
+    sheet.paste()
+    formatted = sheet.content()
+    assert plain == "Antes: hola gran mundo", plain
+    assert undone == "Antes: ", undone
+    assert "<i>hola</i>" in formatted, formatted
+
+
 def test_editor_sheet_aligns_inside_frames_and_makes_lists():
     """En un recuadro el texto iba siempre a la izquierda y pegado; ahora se centra o va a la derecha («<marco
     centro>») y sus párrafos se separan un poco. Los párrafos elegidos se vuelven lista de viñetas o numerada
