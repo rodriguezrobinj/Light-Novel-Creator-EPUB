@@ -1392,3 +1392,58 @@ def test_translate_retries_without_temperature_the_model_rejects():
         server.shutdown()
     assert got == ["Hola, amigo."], got
     assert "temperature" in sent[0] and "temperature" not in sent[-1], sent
+
+
+def test_window_translate_review_mid_batch_does_not_undo_hand_fixes():
+    """«Revisar con IA» en camino, la ventana cerrada (se oculta para terminarlo) y otra «Traducir» abierta sobre el
+    mismo libro: lo que llega va a la nueva, que es la que guarda. Antes la oculta guardaba su copia vieja encima y
+    se perdía lo corregido a mano en la nueva."""
+    import threading
+    import time
+    from lnc.ventana import translation
+    from lnc.motor import translate
+    from lnc.util import sidefiles
+
+    root, window = versioned_window()
+    translation.path(window.pdf).unlink(missing_ok=True)
+    original, gate, entered = translate._post, threading.Event(), threading.Event()
+
+    def reviewer(url, headers, body):
+        entered.set()
+        gate.wait(10)
+        return {"choices": [{"message": {"content": "{}"}}]}
+
+    translate._post = FakeAI()
+    try:
+        old = window.translate_book()
+        parts = old.parts
+        parts["src"].setCurrentIndex(parts["src"].findData("es"))
+        parts["dst"].setCurrentIndex(parts["dst"].findData("en"))
+        parts["engine"].setCurrentIndex(parts["engine"].findText("DeepSeek"))
+        parts["engine"].activated.emit(parts["engine"].currentIndex())
+        parts["key"].setText("k")
+        parts["run"]()
+        wait_translation(root, old)
+        translate._post = reviewer
+        parts["review"]()
+        assert entered.wait(5), "la revisión no llegó a pedirse"  # cerrar antes no dejaría nada en camino
+        parts["close"]()  # con el lote en camino: solo se oculta
+        root.update()
+        work = parts["work"]
+        window.translate_window = None  # como al volver a este libro desde otro: otra ventana, no la oculta
+        new = window.translate_book()
+        k = next(iter(new.parts["done"]))
+        new.parts["done"][k] = {"text": "CORREGIDO A MANO", "hand": True, "src": "es", "dst": "en"}
+        sidefiles.write_json(translation.path(window.pdf), {"src": "es", "dst": "en", "done": new.parts["done"]})
+        gate.set()
+        end = time.time() + 10
+        while work["thread"] is not None and time.time() < end:
+            root.update()
+            time.sleep(0.02)
+        root.update()
+        saved = translation.read(window.pdf)["done"][k]["text"]
+    finally:
+        gate.set()
+        translate._post = original
+        window.close()
+    assert saved == "CORREGIDO A MANO", saved
