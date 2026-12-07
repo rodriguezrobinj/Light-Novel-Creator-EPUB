@@ -1717,6 +1717,16 @@ def test_editor_visual_table_create_edit_templates_and_delete():
             dlg.parts["table"].item(r, 1).setText("<i>S</i>")
             dlg.parts["table"].setCurrentCell(r, 0)
             dlg.parts["move_up"]()
+            # N pone la negrita en la celda elegida y otra vez la quita
+            dlg.parts["bold"]()
+            assert dlg.parts["table"].item(r - 1, 0).text() == "<b>Rango</b>"
+            dlg.parts["bold"]()
+            assert dlg.parts["table"].item(r - 1, 0).text() == "Rango"
+            # la vista previa: la tabla con su formato entre los párrafos de alrededor
+            dlg.parts["render"]()
+            shown = dlg.parts["preview"].toPlainText()
+            assert "Antes." in shown and "Rango" in shown and "Después." in shown, shown
+            assert "<i>" not in shown and "Atributo" in shown, shown
             dlg.parts["ok"].click()
 
         QTimer.singleShot(0, drive_insert)
