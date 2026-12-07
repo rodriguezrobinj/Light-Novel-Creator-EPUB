@@ -117,21 +117,71 @@ ALIGN_PREFIX = ({"center": CENTER, "frame": FRAME, "right": RIGHT, "frame-center
                 | {f"frame{'-' + side if side else ''}:{kind}": f"<marco {kind}{' ' + word if word else ''}>"
                    for kind in BOX_KINDS for side, word in (("", ""), ("center", "centro"), ("right", "derecha"))})
 _LINE_PREFIXES = ("# ", *ALIGN_PREFIX.values())  # los de split_prefix, en su orden: se mira miles de veces por capítulo
+# Opciones de una tabla del editor, en este orden: alineación del texto (sin ella, a la izquierda) y bordes quitados.
+# Van en la alineación de cada fila («table-head:centro sin-verticales») y en su prefijo («<tabla cabecera centro …>»)
+TABLE_ALIGNS = {"centro": "center", "derecha": "right", "justificado": "justify"}
+TABLE_BORDERS = {"sin-arriba": "Arriba", "sin-abajo": "Abajo", "sin-izquierda": "Izquierda", "sin-derecha": "Derecha",
+                 "sin-horizontales": "Entre filas", "sin-verticales": "Entre columnas"}  # opción -> su casilla
+TABLE_OPTIONS = (*TABLE_ALIGNS, *TABLE_BORDERS)
+TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|" + "|".join(TABLE_OPTIONS) + "))*)>")
 
 
-def table_row(body, head=False):
+def table_align(head=False, options=()):
+    """Alineación (Block.align) de una fila de tabla: "table", "table-head" y sus opciones tras «:»."""
+    chosen = " ".join(o for o in TABLE_OPTIONS if o in options)
+    return ("table-head" if head else "table") + (":" + chosen if chosen else "")
+
+
+def table_options(align):
+    """(cabecera, [opciones]) de la alineación de una fila de tabla."""
+    kind, _, chosen = align.partition(":")
+    return kind == "table-head", chosen.split()
+
+
+def align_prefix(align):
+    """Prefijo de línea de una alineación (ALIGN_PREFIX, y las tablas con sus opciones); "" si no lleva."""
+    if align.startswith("table"):
+        head, options = table_options(align)
+        return "<tabla" + " cabecera" * head + "".join(" " + o for o in options) + ">"
+    return ALIGN_PREFIX.get(align, "")
+
+
+def prefix_align(prefix):
+    """Alineación de un prefijo de línea, al revés que align_prefix; "" si no es de una."""
+    if m := TABLE_PREFIX.fullmatch(prefix):
+        words = m[1].split()
+        return table_align("cabecera" in words, words)
+    return next((a for a, p in ALIGN_PREFIX.items() if p == prefix), "")
+
+
+def table_row(body, head=False, options=(), first=True, last=True):
     """Fila de tabla del editor («Nivel | 5») en XHTML: una tabla de una fila de ancho fijo, para que las de un mismo
-    número de columnas casen unas con otras (el escritor fiel parchea párrafo a párrafo, sin agruparlos)."""
+    número de columnas casen unas con otras (el escritor fiel parchea párrafo a párrafo, sin agruparlos). options:
+    las de TABLE_OPTIONS, en estilo de cada celda; first/last: si es la primera o la última fila de su tabla."""
     tag = "th" if head else "td"
+    parts = TABLE_CELL.split(body)
     cells, carried = [], ""
-    for cell in TABLE_CELL.split(body):
+    for n, cell in enumerate(parts):
         # una negrita que cruza celdas («<b>A | B</b>», Ctrl+B en la fila entera) se cierra y se reabre en cada una:
         # partida tal cual daba <td><b>A</td><td>B</b></td>, XHTML roto
         cell = carried + cell.strip()
         opened = _unclosed(cell)
-        cells.append(f"<{tag}>{cell}{''.join(f'</{name}>' for name, _ in reversed(opened))}</{tag}>")
+        style = _cell_style(options, first, last, n == 0, n == len(parts) - 1)
+        cells.append(f"<{tag}{style}>{cell}{''.join(f'</{name}>' for name, _ in reversed(opened))}</{tag}>")
         carried = "".join(whole for _, whole in opened)
     return f'<table class="tabla"><tr>{"".join(cells)}</tr></table>'
+
+
+def _cell_style(options, first, last, left, right):
+    """style="…" de una celda con las opciones de su tabla; "" si va como dice table.tabla en BASE_CSS. Cada fila es
+    su propia tabla: la de debajo no repite la raya de arriba (dos tablas seguidas no juntan sus bordes: salía doble)."""
+    rules = [f"text-align: {TABLE_ALIGNS[o]}" for o in options if o in TABLE_ALIGNS]
+    gone = {"top": "sin-arriba" in options if first else True,
+            "bottom": ("sin-abajo" if last else "sin-horizontales") in options,
+            "left": ("sin-izquierda" if left else "sin-verticales") in options,
+            "right": ("sin-derecha" if right else "sin-verticales") in options}
+    rules += [f"border-{side}: 0" for side, off in gone.items() if off]
+    return f' style="{"; ".join(rules)}"' if rules else ""
 
 
 def _unclosed(text):
@@ -164,6 +214,8 @@ def split_prefix(line):
     apertura del párrafo (Block.opening). Todo el que lea líneas lo quita aquí."""
     if m := OPENING.match(line):
         return m[0], line[m.end():]
+    if line.startswith("<tabla") and (m := TABLE_PREFIX.match(line)):  # con sus opciones: no caben en la lista
+        return m[0], line[m.end():]
     if line.startswith(_LINE_PREFIXES):  # casi nunca: una sola comparación antes de buscar cuál
         for prefix in _LINE_PREFIXES:
             if line.startswith(prefix):
@@ -187,7 +239,7 @@ def _line(b, k):
         text = NOTE.sub(r"[Nota: \1]", b.html).replace(SC_OPEN, "<sc>").replace(SC_CLOSE, "</sc>")
         return b.opening + line_unescape(text)
     if b.kind == "p":
-        prefix = ALIGN_PREFIX.get(b.align, "")
+        prefix = align_prefix(b.align)
         text = line_unescape(NOTE.sub(r"[Nota: \1]", b.html).replace(SC_OPEN, "<sc>").replace(SC_CLOSE, "</sc>"))
         return prefix + (HASH + text[1:] if not prefix and text.startswith("# ") else text)
     if b.kind == "heading":  # su nota, como en un párrafo: salía como <span class="nota"> y se rehacía al guardar
@@ -310,7 +362,7 @@ def edit_section(book, start, end, text, folder=None, exact=False):
             new.append(Block("break", page, html.escape(line, quote=False)))
         else:
             prefix, rest = split_prefix(line)
-            align = next((a for a, p in ALIGN_PREFIX.items() if p == prefix), "")
+            align = prefix_align(prefix)
             new.append(Block("p", page, _inline(rest.strip() if align else line), align=align))
         if j in origin and new[-1].kind in ("p", "heading") and not (m or line in same):
             old_k, was = origin[j]

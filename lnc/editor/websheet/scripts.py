@@ -52,6 +52,8 @@ SHEET_CSS = ("""
 #lnc-sheet p.tabla { text-indent: 0; margin: 0; padding: 0.15em 0.5em; font-family: monospace;
                      background: #f3f3f3; border-left: 1px solid #bbbbbb; border-right: 1px solid #bbbbbb; }
 #lnc-sheet p.tabla.cabecera { font-weight: bold; background: #e6e6e6; border-top: 1px solid #bbbbbb; }
+#lnc-sheet p.tabla.centro { text-align: center; } #lnc-sheet p.tabla.derecha { text-align: right; }
+#lnc-sheet p.tabla.justificado { text-align: justify; }
 html { background: #ffffff; } body { margin: 24px 36px !important; }
 """)
 

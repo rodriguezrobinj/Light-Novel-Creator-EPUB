@@ -853,7 +853,8 @@ def test_editor_table_and_chapter_link_reach_the_epub():
     chapter1 = epub_file(faithful_out, "OEBPS/Text/capitulo01.xhtml")
     assert lines[:2] == ["Estado:", "<tabla cabecera>Columna 1 | Columna 2"], lines
     assert "<table class=\"tabla\"><tr><th>Columna 1</th><th>Columna 2</th></tr></table>" in first, first
-    assert "<td>Nivel</td><td>5</td>" in first and 'href="sec002.xhtml"' in first, first
+    # la fila de debajo no repite la raya de arriba: dos tablas seguidas no juntan sus bordes y salía doble
+    assert '<td style="border-top: 0">Nivel</td>' in first and 'href="sec002.xhtml"' in first, first
     assert not convert.check_epub(out), convert.check_epub(out)
     assert '<a href="capitulo02.xhtml">Tercero</a>' in chapter1, chapter1
 
@@ -1690,7 +1691,7 @@ def test_editor_sheet_aligns_inside_frames_and_makes_lists():
 def test_editor_visual_table_create_edit_templates_and_delete():
     """Editor visual de tablas: crea una tabla con celdas vacías y formato, la detecta con table_at, permite editar
     filas/columnas/orden y plantillas en un solo deshacer, ofrece «Editar tabla…» en el clic derecho y llega al EPUB."""
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QTimer, Qt
     from PySide6.QtGui import QTextCursor
     from lnc.ventana import app
     from lnc.editor import editor
@@ -1733,7 +1734,7 @@ def test_editor_visual_table_create_edit_templates_and_delete():
         ed.table_dialog()
         lines = ed.sheet.content().split("\n\n")
         assert lines[1] == "Antes." and lines[-1] == "Después.", lines
-        assert lines[2] == "<tabla cabecera>Atributo | Valor", lines
+        assert lines[2] == "<tabla cabecera sin-verticales>Atributo | Valor", lines  # la plantilla trae su formato
         assert any("<i>S</i>" in ln for ln in lines), lines
 
         # Cursor dentro de la tabla -> table_at la detecta y clic derecho ofrece «Editar tabla…» y «Quitar tabla»
@@ -1755,12 +1756,32 @@ def test_editor_visual_table_create_edit_templates_and_delete():
             dlg.parts["head"].setChecked(False)
             dlg.parts["add_col"]()
             dlg.parts["table"].item(0, 2).setText("Notas")
+            # formato: texto centrado y sin rayas entre columnas, en la cuadrícula y en la vista previa
+            dlg.parts["aligns"].button(1).setChecked(True)
+            dlg.parts["borders"]["sin-verticales"].setChecked(False)
+            assert dlg.parts["options"]() == ["centro", "sin-verticales"], dlg.parts["options"]()
+            assert dlg.parts["table"].item(0, 0).textAlignment() & Qt.AlignmentFlag.AlignHCenter
+            dlg.parts["render"]()
+            assert "Notas" in dlg.parts["preview"].toPlainText()
             dlg.parts["ok"].click()
 
         QTimer.singleShot(0, drive_edit)
         ed.table_dialog()
         edited_lines = ed.sheet.content().split("\n\n")
-        assert edited_lines[2].startswith("<tabla>") and "Notas" in edited_lines[2], edited_lines
+        assert edited_lines[2].startswith("<tabla centro sin-verticales>") and "Notas" in edited_lines[2], edited_lines
+        assert all(line.startswith("<tabla centro sin-verticales>") for line in edited_lines[2:-1]), edited_lines
+        assert ed.sheet.table_at(ed.sheet.document().findBlockByNumber(2))[3:] == (False, ["centro", "sin-verticales"])
+
+        # al volver a abrirla, el cuadro trae su formato
+        def drive_reopen():
+            dlg = ed.table_window
+            assert dlg.parts["options"]() == ["centro", "sin-verticales"], dlg.parts["options"]()
+            assert not dlg.parts["borders"]["sin-verticales"].isChecked()
+            dlg.parts["cancel"].click()
+
+        ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().findBlockByNumber(2)))
+        QTimer.singleShot(0, drive_reopen)
+        ed.table_dialog()
         ed.sheet.undo()
         assert ed.sheet.content() == before_edit
 
@@ -1822,6 +1843,50 @@ def test_table_row_closes_tags_in_each_cell():
     assert row == ('<table class="tabla"><tr><td><b>A</b></td><td><b><i>B</i></b></td><td><b><i>C</i></b></td>'
                    "<td>D</td></tr></table>"), row
     assert convert.table_row("Nivel | 5", head=True) == '<table class="tabla"><tr><th>Nivel</th><th>5</th></tr></table>'
+
+
+def test_table_options_reach_the_line_the_code_view_and_the_epub():
+    """«Tabla…» con formato: la alineación del texto y los bordes quitados van en el prefijo de cada fila
+    («<tabla cabecera centro sin-verticales>»), vuelven igual de la hoja y de «Código HTML», y en el EPUB son el
+    estilo de cada celda según su sitio (borde de fuera o de dentro)."""
+    from lnc.qt import qtk
+
+    from lnc.editor import editor
+
+    align = convert.table_align(True, ["sin-verticales", "centro", "otra"])
+    assert align == "table-head:centro sin-verticales", align
+    assert convert.align_prefix(align) == "<tabla cabecera centro sin-verticales>"
+    assert convert.prefix_align("<tabla cabecera centro sin-verticales>") == align
+    assert convert.prefix_align("<tabla>") == "table" and convert.align_prefix("table") == "<tabla>"
+    assert convert.split_prefix("<tabla derecha sin-abajo>A | B") == ("<tabla derecha sin-abajo>", "A | B")
+    # fila del medio sin rayas entre filas ni columnas: solo los lados de fuera
+    middle = convert.table_row("A | B", False, ["sin-horizontales", "sin-verticales"], first=False, last=False)
+    assert middle == ('<table class="tabla"><tr><td style="border-top: 0; border-bottom: 0; border-right: 0">A</td>'
+                      '<td style="border-top: 0; border-bottom: 0; border-left: 0">B</td></tr></table>'), middle
+    ET.fromstring(middle)
+    last = convert.table_row("A", False, ["justificado", "sin-abajo"], first=False, last=True)
+    assert last == '<table class="tabla"><tr><td style="text-align: justify; border-top: 0; border-bottom: 0">A</td></tr></table>'
+    # «Código HTML»: la clase con las opciones, y de vuelta la misma línea
+    line = "<tabla cabecera centro sin-arriba>Nivel | 5"
+    assert editor.to_code(line) == '<p class="tabla cabecera centro sin-arriba">Nivel | 5</p>'
+    assert editor.from_code(editor.to_code(line)) == line
+    # la hoja: set_table la pone en todas sus filas, table_at la lee y dump la devuelve
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Estado:")], {})
+    sheet.set_table([["Nivel", "5"], ["HP", "10"]], head=True, options=["derecha", "sin-izquierda"])
+    lines = sheet.content().split("\n\n")
+    assert lines[1:] == ["<tabla cabecera derecha sin-izquierda>Nivel | 5", "<tabla derecha sin-izquierda>HP | 10"], lines
+    assert sheet.table_at(sheet.document().findBlockByNumber(2))[3:] == (True, ["derecha", "sin-izquierda"])
+    # el EPUB: cada celda con su estilo; la primera fila guarda su raya de arriba, la segunda no la repite
+    blocks = [convert.Block("heading", 1, "Capítulo 1")] + [
+        convert.Block("p", 1, convert._inline(convert.split_prefix(x)[1]), align=editor.align_of(x)) for x in lines]
+    out = TMP / "Tabla con formato.epub"
+    convert.write_epub(convert.Book("Tablas", "", b"", blocks, [0]), [(0, "Capítulo 1")], out, contents=False)
+    page = next(epub_file(out, n) for n in zipfile.ZipFile(out).namelist() if n.endswith("sec001.xhtml"))
+    assert '<th style="text-align: right; border-left: 0">Nivel</th>' in page, page
+    assert '<td style="text-align: right; border-top: 0">10</td>' in page, page
+    assert not convert.check_epub(out), convert.check_epub(out)
 
 
 def test_editor_regex_replace_sees_lookarounds():

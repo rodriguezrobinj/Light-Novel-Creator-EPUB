@@ -51,7 +51,7 @@ from lnc.ventana.rows import OFF, ON, plan as _plan, title_text as _title_text
 from lnc.util.sidefiles import draft_path as _draft_path, file_size as _file_size, images as _images
 from lnc.qt.theme import MARK_COLORS
 
-from . import assistant, css_panel, epub_device, language_tools, reviews, source_text, window
+from . import assistant, css_panel, epub_device, language_tools, reviews, source_text, tables, window
 from .assistant import ASSISTANT_ACTIONS, AssistantMixin
 from .css_panel import CSS_DEFAULT_WIDTH, CSS_MIN_WIDTH, CSS_PREVIEW_MS, CssPanelMixin
 from .epub_device import EPUB_DEVICES, EPUB_FREE, EpubDeviceMixin, _EpubStage

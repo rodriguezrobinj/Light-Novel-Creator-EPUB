@@ -29,6 +29,21 @@ CODE_OBJECT = re.compile(r'<img\s+src="(?:ilustracion-(\d+)\.jpg|([0-9a-f]{16}\.
 HALF_TAG = re.compile(r"</?(?:[A-Za-z][\w:.-]*(?:\s[^<>]*)?)?(?=<|$)")
 
 
+def code_opening(align):
+    """Etiqueta de apertura de una línea con esa alineación en «Código HTML»; una tabla, con sus opciones de clase."""
+    if align.startswith("table"):
+        head, options = convert.table_options(align)
+        return '<p class="tabla' + " cabecera" * head + "".join(" " + o for o in options) + '">'
+    return CODE_CLASSES.get(align, "<p>")
+
+
+def code_align(opening):
+    """Alineación de una etiqueta de apertura de «Código HTML», al revés que code_opening; "" si no es de una."""
+    if m := re.fullmatch(r'<p class="tabla((?: [\w-]+)*)">', opening):
+        return convert.prefix_align(f"<tabla{m[1]}>")
+    return next((a for a, o in CODE_CLASSES.items() if o == opening), "")
+
+
 def code_object(token):
     """[Ilustración N], [Imagen nombre] o [Separador N] -> su etiqueta en «Código HTML» (CODE_OBJECT)."""
     if m := convert.PICTURE.fullmatch(token):
@@ -57,7 +72,7 @@ def to_code(text):
         elif prefix == "# ":
             opening = "<h1>"
         else:
-            opening = CODE_CLASSES.get(align_of(line), "<p>")
+            opening = code_opening(align_of(line))
         out.append(f"{opening}{inner}</{convert.OPENING.match(opening)[1]}>")
     return "\n".join(out)
 
@@ -136,7 +151,7 @@ def _read_line(line, kept=()):
                                  .replace(convert.SC_CLOSE, "</sc>"))
     opening = f"<{tag}{attrs}>"
     prefix = (opening if opening in kept else "" if opening == "<p>" else "# " if opening == "<h1>" else
-              convert.ALIGN_PREFIX.get(next((a for a, o in CODE_CLASSES.items() if o == opening), ""), "") or opening)
+              convert.align_prefix(code_align(opening)) or opening)
     if tag != "pre":
         text = text.strip()
     result = prefix + (convert.HASH + text[1:] if not prefix and text.startswith("# ") else text)

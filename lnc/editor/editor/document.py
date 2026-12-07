@@ -174,8 +174,7 @@ def align_format(f, how=None):
 
 def align_of(line):
     """Alineación de una línea de section_text, como Block.align: "", "center", "frame-right", "list-decimal"…"""
-    prefix = convert.split_prefix(line)[0]
-    return next((a for a, p in convert.ALIGN_PREFIX.items() if p == prefix), "")
+    return convert.prefix_align(convert.split_prefix(line)[0])
 
 
 def side_of(align):
@@ -211,7 +210,7 @@ def frame_format(f, first=False, last=False, sub=False, kind=None):
 
 
 def table_format(f, row, last=False):
-    """Fila de tabla (row: "table" o "table-head"): sitio para los bordes de sus celdas, que pinta
+    """Fila de tabla (row: su alineación, convert.table_align): sitio para los bordes de sus celdas, que pinta
     Sheet.paint_tables; Look la pone en columnas iguales. last: la última, con el espacio de párrafo debajo."""
     f.setProperty(TABLE_ROW, row)
     f.setLeftMargin(TABLE_PAD)
@@ -271,7 +270,7 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
         scene = not raw and not token and bool(bare) and bool(convert.SCENE_BREAK.fullmatch(bare))
         ruler = not raw and bool(convert.RULE_LINE.fullmatch(bare))  # <hr>: se ve como una raya
         drawn = pictures.get(f"título {k}") if heading and k is not None else None
-        table = align if align in ("table", "table-head") else None
+        table = align if align.startswith("table") else None
         special = bool(token or heading or scene or centered or framed or right or listed or opened or table or ruler)
         if i or (special and cursor.block().length() > 1):
             cursor.insertBlock(QTextBlockFormat(), _plain_format())
@@ -287,7 +286,7 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
             if framed:
                 frame_format(f, *frames[i], kind=convert.box_kind(align))
             if table:
-                table_format(f, table, i + 1 == len(lines) or align_of(lines[i + 1][1]) not in ("table", "table-head"))
+                table_format(f, table, i + 1 == len(lines) or not align_of(lines[i + 1][1]).startswith("table"))
             if ruler:  # la raya que Qt dibuja para el <hr> de HTML, a lo ancho de la hoja
                 f.setProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth,
                               QTextLength(QTextLength.Type.PercentageLength, 100))
@@ -382,7 +381,7 @@ def _lines(block):
     align = f.property(TABLE_ROW) or (f"frame-{side}".rstrip("-") + (f":{kind}" if kind else "") if f.property(FRAMED)
              else f"list-{list_style(block)}" if block.textList() else side)
     opening = f.property(OPENING)
-    prefix = opening if opening else "# " if heading else convert.ALIGN_PREFIX.get(align, "")
+    prefix = opening if opening else "# " if heading else convert.align_prefix(align)
     para = paragraph_look(opening)[0] if opening else {}
     out, seq = [], []
 
@@ -693,7 +692,7 @@ class DocumentMixin:
 
     def table_at(self, block=None):
         """Si block (o el cursor) está en una tabla de la hoja, devuelve (primer_bloque, último_bloque, [[celdas]],
-        tiene_cabecera); si no, None."""
+        tiene_cabecera, [opciones de convert.TABLE_OPTIONS]); si no, None."""
         here = block if block is not None else self.textCursor().block()
         if not here.isValid() or not here.blockFormat().property(TABLE_ROW):
             return None
@@ -702,11 +701,9 @@ class DocumentMixin:
             start = start.previous()
         while end.next().isValid() and end.next().blockFormat().property(TABLE_ROW):
             end = end.next()
-        rows_data, has_head, cur = [], False, start
+        has_head, options = convert.table_options(start.blockFormat().property(TABLE_ROW))
+        rows_data, cur = [], start
         while cur.isValid():
-            kind = cur.blockFormat().property(TABLE_ROW)
-            if cur == start:
-                has_head = kind == "table-head"
             raw = _lines(cur)
             body = convert.split_prefix(raw[0])[1] if raw else cur.text()
             cells = [c.strip() for c in convert.TABLE_CELL.split(body)]
@@ -716,18 +713,19 @@ class DocumentMixin:
             cur = cur.next()
         width = max((len(r) for r in rows_data), default=1)
         rows_data = [r + [""] * (width - len(r)) for r in rows_data]
-        return start, end, rows_data, has_head
+        return start, end, rows_data, has_head, options
 
-    def set_table(self, rows_data, head=True, replace=None):
+    def set_table(self, rows_data, head=True, replace=None, options=()):
         """Inserta o sustituye una tabla ([[celda, …], …]) en un solo paso de deshacer. Si replace=(inicio, fin)
-        está dado, sustituye esas filas contiguas; si rows_data está vacío, borra la tabla."""
+        está dado, sustituye esas filas contiguas; si rows_data está vacío, borra la tabla. options: las de
+        convert.TABLE_OPTIONS (alineación del texto y bordes quitados), en todas sus filas."""
         if not rows_data:
             if replace:
                 self.delete_table(replace)
             return
         lines = []
         for idx, row in enumerate(rows_data):
-            prefix = convert.ALIGN_PREFIX["table-head"] if head and idx == 0 else convert.ALIGN_PREFIX["table"]
+            prefix = convert.align_prefix(convert.table_align(head and idx == 0, options))
             cells = [re.sub(r"\s*\|\s*", " / ", str(c).replace("\n", " ").strip()) for c in row]
             lines.append((None, prefix + " | ".join(cells)))
         cursor = self.textCursor()
@@ -739,7 +737,7 @@ class DocumentMixin:
             cursor.removeSelectedText()
             first_block = cursor.block()
             first_fmt = QTextBlockFormat()
-            table_format(first_fmt, "table-head" if head else "table")
+            table_format(first_fmt, convert.table_align(head, options))
             cursor.setBlockFormat(first_fmt)
             insert_lines(cursor, lines, self.pictures)
             # si el primer bloque quedó vacío por el salto inicial de insert_lines, se limpia
