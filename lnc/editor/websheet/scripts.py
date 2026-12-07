@@ -609,8 +609,9 @@ SHEET_JS = DIFF_JS + r"""
     },
     // El párrafo del cursor con la banda de la hoja de Qt: un div fuera de la hoja, detrás del texto (el HTML de la
     // hoja no cambia). Lo pone el cursor al moverse aquí, o here(n) cuando se escribe en la otra hoja
-    here: function (n, scroll, color) {
+    here: function (n, scroll, color, cell) {
       lnc.hereAt = n;
+      lnc.hereCell = cell === undefined ? -1 : cell;
       if (color) lnc.hereColor = color;
       lnc.placeHere(scroll);
     },
@@ -622,12 +623,16 @@ SHEET_JS = DIFF_JS + r"""
       var b = lnc.hereAt === undefined ? null : sheet.children[lnc.hereAt];
       if (!b) { mark.style.display = 'none'; return; }
       var r = b.getBoundingClientRect(), s = sheet.getBoundingClientRect(), o = root.getBoundingClientRect();
-      mark.style.cssText = 'position:absolute;pointer-events:none;z-index:0;border-radius:4px;background:' +
-        (lnc.hereColor || 'rgba(31,111,209,0.1)') + ';left:' + (s.left - o.left - 10) + 'px;top:' +
-        (r.top - o.top - 3) + 'px;width:' + (s.width + 20) + 'px;height:' + (r.height + 6) + 'px';
+      // fila de tabla: solo la celda del cursor (la hoja de Qt hace igual)
+      var cell = b.classList.contains('tabla') ? b.querySelectorAll('.lnc-cell')[lnc.hereCell] : null;
+      var box = cell ? cell.getBoundingClientRect() : null;
+      var x = box ? box.left : s.left - 10, w = box ? box.width : s.width + 20, pad = box ? 0 : 3;
+      mark.style.cssText = 'position:absolute;pointer-events:none;z-index:0;border-radius:' + (box ? 0 : 4) +
+        'px;background:' + (lnc.hereColor || 'rgba(31,111,209,0.1)') + ';left:' + (x - o.left) + 'px;top:' +
+        (r.top - o.top - pad) + 'px;width:' + w + 'px;height:' + (r.height + 2 * pad) + 'px';
       var d = mark.getBoundingClientRect();  // donde quedó de verdad: se corrige lo que desplace su contenedor
-      mark.style.top = (parseFloat(mark.style.top) + r.top - 3 - d.top) + 'px';
-      mark.style.left = (parseFloat(mark.style.left) + s.left - 10 - d.left) + 'px';
+      mark.style.top = (parseFloat(mark.style.top) + r.top - pad - d.top) + 'px';
+      mark.style.left = (parseFloat(mark.style.left) + x - d.left) + 'px';
       if (scroll) b.scrollIntoView({block: 'center'});
     },
     takeText: function () { var t = lnc.dirty ? sheet.innerText : ''; lnc.dirty = false; return t; },
@@ -652,7 +657,11 @@ SHEET_JS = DIFF_JS + r"""
   lnc.rehome();
   document.addEventListener('selectionchange', function () {
     var b = here();
-    if (b) { lnc.hereAt = index(b); lnc.placeHere(false); }
+    if (!b) return;
+    var s = window.getSelection(), at = s.rangeCount ? s.getRangeAt(0).startContainer : null;
+    var c = at && (at.nodeType === 1 ? at : at.parentElement).closest('.lnc-cell');
+    lnc.hereCell = c ? Array.prototype.indexOf.call(b.querySelectorAll('.lnc-cell'), c) : -1;
+    lnc.hereAt = index(b); lnc.placeHere(false);
   });
   sheet.addEventListener('input', function () { lnc.placeHere(false); });
   addEventListener('resize', function () { lnc.placeHere(false); });

@@ -480,7 +480,8 @@ class SidePanelMixin:
                 self.code.setTextCursor(QTextCursor(block))
                 self.code.centerCursor()
         if self.web_tab() and not self.web_on and self.web.loaded:
-            self.web.call("here", self.web_index(self.sheet.textCursor().block()), True, self.here_color())
+            self.web.call("here", self.web_index(self.sheet.textCursor().block()), True, self.here_color(),
+                          self.here_cell())
         if self.text_tab_shown():
             self.draw_source_text()
 
@@ -488,6 +489,12 @@ class SidePanelMixin:
         """La banda del párrafo del cursor de la hoja (Sheet.paintEvent), en CSS."""
         c = QApplication.palette().color(QPalette.ColorRole.Highlight)
         return f"rgba({c.red()},{c.green()},{c.blue()},0.1)"
+
+    def here_cell(self):
+        """Columna de la celda del cursor de la hoja, para que la banda de la web marque solo esa; -1 fuera de una."""
+        cursor = self.sheet.textCursor()
+        table = editor.table_of(cursor.block())
+        return -1 if table is None else table.cellAt(cursor).column()
 
     def step_page(self, delta):
         """◀ ▶ bajo el PDF: la hoja va al primer párrafo de la página anterior o siguiente (abriendo su capítulo si

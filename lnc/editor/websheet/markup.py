@@ -40,9 +40,13 @@ def _cells(line, code):
     opening, inner = re.fullmatch(r"(<p[^>]*>)(.*)</p>", code, re.S).groups()
     parts = convert.TABLE_CELL.split(inner)
     options = convert.table_options(convert.prefix_align(convert.split_prefix(line)[0]))[1]
+    widths = convert.col_widths(options, len(parts)) or [None] * len(parts)
     cells = []
-    for part, letter in zip(parts, convert.cell_aligns(options, len(parts))):
-        style = "" if letter == "i" else f' style="text-align: {convert.CELL_ALIGNS[letter]}"'
+    for part, letter, width in zip(parts, convert.cell_aligns(options, len(parts)), widths):
+        # flex-grow con su %: las columnas se reparten el ancho como en el EPUB
+        rules = ([f"flex-grow: {width}"] if width else []) + (
+            [f"text-align: {convert.CELL_ALIGNS[letter]}"] if letter != "i" else [])
+        style = f' style="{"; ".join(rules)}"' if rules else ""
         cells.append(f'<span class="lnc-cell"{style}>{part}</span>')
     return opening + '<span class="lnc-bar" contenteditable="false"> | </span>'.join(cells) + "</p>"
 

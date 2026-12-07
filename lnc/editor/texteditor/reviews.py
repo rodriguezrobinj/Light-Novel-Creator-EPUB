@@ -77,6 +77,51 @@ def _work_summary(work, today):
     return out
 
 
+def _cell_tag(line):
+    """"th" o "td" si la línea es una fila de tabla (cabecera o no); None si no lo es."""
+    prefix = convert.split_prefix(line)[0]
+    return ("th" if " cabecera" in prefix else "td") if prefix.startswith("<tabla") else None
+
+
+def _shown(text):
+    """Líneas del editor (una por «\\n») como se leen: sin marcas, y las celdas de una fila separadas por un
+    tabulador, que _change_html vuelve a poner en su casilla."""
+    return "\n".join("\t".join(editor.plain_line(c) for c in convert.table_cells(convert.split_prefix(line)[1]))
+                     if _cell_tag(line) else editor.plain_line(line) for line in text.split("\n"))
+
+
+def _change_html(pieces, text, skip, tint):
+    """HTML de un lado de «Todos los cambios»: los trozos de word_diff (sin los de skip) con lo cambiado tintado; cada
+    línea en su renglón y las filas de tabla en una tabla, celda a celda (antes salía «A | B <tabla>C | D»)."""
+    lines = [[""]]
+    for t, tag in pieces:
+        if tag == skip:
+            continue
+        for n, part in enumerate(t.split("\n")):
+            if n:
+                lines.append([""])
+            for m, bit in enumerate(part.split("\t")):
+                if m:
+                    lines[-1].append("")
+                if bit:
+                    lines[-1][-1] += (f'<span style="background-color:{tint[tag]}">{html.escape(bit)}</span>' if tag
+                                      else html.escape(bit))
+    out, table = [], False
+    for cells, kind in zip(lines, map(_cell_tag, text.split("\n"))):
+        if table and kind == "th":  # una cabecera empieza otra tabla
+            out.append("</table>")
+            table = False
+        if kind and not table:
+            out.append('<table width="100%" cellspacing="0" cellpadding="3" border="1" '
+                       'style="border-collapse: collapse; border-color: #888888">')
+        elif table and not kind:
+            out.append("</table>")
+        table = bool(kind)
+        out.append("<tr>" + "".join(f"<{kind}>{c}</{kind}>" for c in cells) + "</tr>" if kind
+                   else f"<div>{'&#9;'.join(cells)}</div>")
+    return "".join(out) + "</table>" * table
+
+
 def _duration(minutes):
     """«45 min», «1 h 05 min»."""
     minutes = round(minutes)
@@ -633,11 +678,8 @@ class ReviewsMixin:
                          '<table width="100%" cellspacing="0" cellpadding="4">')
             for before, after, line in diffs:
                 count += 1
-                pieces = versions.word_diff(editor.plain_line(before), editor.plain_line(after))
-                old = "".join(f'<span style="background-color:{tint[tag]}">{html.escape(t)}</span>' if tag
-                              else html.escape(t) for t, tag in pieces if tag != "new")
-                new = "".join(f'<span style="background-color:{tint[tag]}">{html.escape(t)}</span>' if tag
-                              else html.escape(t) for t, tag in pieces if tag != "old")
+                pieces = versions.word_diff(_shown(before), _shown(after))
+                old, new = _change_html(pieces, before, "new", tint), _change_html(pieces, after, "old", tint)
                 go = f'<a href="{start}-{end}-{line}">{line + 1}</a>'  # el n.º del párrafo, como GitHub: lleva a él
                 parts.append("<tr>" + (side(old, "−", solid("removed_line")) if before else side("", "", base.name()))
                              + (side(new, go, solid("added_line")) if after else side("", go, base.name())) + "</tr>"

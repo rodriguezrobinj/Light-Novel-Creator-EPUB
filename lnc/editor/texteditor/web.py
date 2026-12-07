@@ -166,7 +166,8 @@ class WebMixin:
                 self.web_marks()
             elif self.show_changes_action.isChecked():
                 self.web.call("setChanges", *self.web_changes())
-            self.web.call("here", self.web_index(self.sheet.textCursor().block()), False, self.here_color())
+            self.web.call("here", self.web_index(self.sheet.textCursor().block()), False, self.here_color(),
+                          self.here_cell())
         self.web.call("splice", ops[::-1], done=done)
 
     def activate_web(self):
@@ -225,7 +226,8 @@ class WebMixin:
         """La hoja web cargó: sus marcas, el cursor en el párrafo del de la hoja y lo que esperaba (buscar)."""
         # volcado inicial devuelto síncronamente por SHEET_JS antes de cualquier tecla (evita carrera con web_base)
         self.web_base = self.web_text(self.web.initial_dump) if self.web.initial_dump else "\n\n".join(self.web_lines or [])
-        self.web.call("here", self.web_index(self.sheet.textCursor().block()), not self.web_on, self.here_color())
+        self.web.call("here", self.web_index(self.sheet.textCursor().block()), not self.web_on, self.here_color(),
+                      self.here_cell())
         if self.web_on and self.leaving is None:  # tras un clic en la hoja de Qt, el cursor se queda allí
             self.web.setFocus()
         self.web_marks()

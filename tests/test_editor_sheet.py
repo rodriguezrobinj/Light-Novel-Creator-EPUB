@@ -915,6 +915,94 @@ def test_editor_table_rows_map_to_one_web_line():
     assert lines[hp.blockNumber()] == ["<tabla>HP | ñandú"] and lines[nandu.blockNumber()] == []
 
 
+def test_editor_table_columns_widen_by_dragging_their_edge():
+    """Como en Word: sobre el borde entre dos columnas el ratón pasa a la flecha de ensanchar, y arrastrándolo las
+    dos se reparten su ancho. Se guarda en cada fila («anchos-…»), llega al EPUB con el ancho de cada celda, sobrevive
+    a «Editar tabla» y a una fila nueva, y es un deshacer."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent, QTextCursor
+    from PySide6.QtWidgets import QApplication
+
+    from lnc.editor.editor.sheet_tables import cell_box, table_of
+
+    sheet = visual_sheet([(0, "Antes."), (1, "<tabla cabecera>Atributo | Valor"), (2, "<tabla>Nivel | 1"),
+                          (3, "Después.")])
+    sheet.resize(700, 500)
+    sheet.show()
+    sheet.settle_shown()
+    doc = sheet.document()
+    before = sheet.content()
+    table = table_of(_cell_block(doc, "Nivel"))
+    left, right = cell_box(table.cellAt(1, 0)), cell_box(table.cellAt(1, 1))
+    edge = QPointF((left.right() + right.left()) / 2, left.center().y())
+    view = sheet.viewport()
+
+    def mouse(kind, point, button=Qt.MouseButton.LeftButton, buttons=Qt.MouseButton.LeftButton):
+        QApplication.sendEvent(view, QMouseEvent(kind, point, view.mapToGlobal(point), button, buttons,
+                                                 Qt.KeyboardModifier.NoModifier))
+
+    nothing = Qt.MouseButton.NoButton
+    mouse(QEvent.Type.MouseMove, QPointF(left.center().x(), edge.y()), nothing, nothing)
+    over_text = view.cursor().shape()
+    mouse(QEvent.Type.MouseMove, edge, nothing, nothing)
+    over_edge = view.cursor().shape()
+    span = right.right() - left.left()
+    mouse(QEvent.Type.MouseButtonPress, edge)
+    mouse(QEvent.Type.MouseMove, QPointF(left.left() + span * 0.7, edge.y()), nothing)
+    mouse(QEvent.Type.MouseButtonRelease, QPointF(left.left() + span * 0.7, edge.y()), buttons=nothing)
+    mouse(QEvent.Type.MouseMove, QPointF(left.left() + 5, edge.y()), nothing, nothing)
+    over_text = (over_text, view.cursor().shape())  # al salir del borde, el de antes
+    lines = sheet.content().split("\n\n")
+    widths = [round(w.rawValue()) for w in table.format().columnWidthConstraints()]
+    selected = sheet.textCursor().hasSelection()
+    # una fila nueva y «Editar tabla» (sin cambiar columnas) la conservan
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "1")))
+    sheet.split_here()
+    with_row = sheet.content().split("\n\n")[3]
+    sheet.undo()
+    found = sheet.table_at()
+    sheet.set_table(found[2], head=found[3], replace=found[:2], options=found[4], aligns=found[5])
+    edited = sheet.content().split("\n\n")[1:3]
+    sheet.undo()
+    sheet.undo()
+    undone = sheet.content()
+    sheet.close()
+    assert over_text == (Qt.CursorShape.IBeamCursor,) * 2 and over_edge == Qt.CursorShape.SplitHCursor, (
+        over_text, over_edge)
+    assert lines[1:3] == ["<tabla cabecera anchos-70-30>Atributo | Valor", "<tabla anchos-70-30>Nivel | 1"], lines
+    assert widths == [70, 30] and not selected, (widths, selected)
+    assert with_row == "<tabla anchos-70-30> | ", with_row
+    assert edited == lines[1:3], edited
+    assert undone == before, undone
+    epub = convert.table_row("Nivel | 1", options=["anchos-70-30"])
+    assert '<td style="width: 70%">Nivel</td><td style="width: 30%">1</td>' in epub, epub
+    assert convert.prefix_align("<tabla sin-verticales anchos-25-75>") == "table:sin-verticales anchos-25-75"
+    assert convert.col_widths(["anchos-25-75"], 3) is None  # otro número de columnas: iguales
+
+
+def test_editor_current_cell_band_marks_only_its_cell():
+    """La banda del párrafo del cursor, en una tabla, marca solo su celda (antes no se veía: se pintaba arriba del
+    todo, con la posición de dentro de la celda)."""
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor.editor.sheet_tables import cell_box, table_of
+
+    sheet = visual_sheet([(0, "Antes."), (1, "<tabla>Nivel | 1"), (2, "Después.")])
+    sheet.resize(700, 500)
+    sheet.show()
+    sheet.settle_shown()
+    doc = sheet.document()
+    one = _cell_block(doc, "1")
+    sheet.setTextCursor(QTextCursor(one))
+    band = sheet.current_band()
+    cell, other = cell_box(table_of(one).cellAt(0, 1)), cell_box(table_of(one).cellAt(0, 0))
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "Antes.")))
+    outside = sheet.current_band()
+    sheet.close()
+    assert band.contains(cell) and band.left() > other.right(), (band, cell, other)
+    assert outside.width() > cell.width() * 1.8, outside
+
+
 def test_editor_table_borders_and_alignment_in_the_sheet():
     """La hoja dibuja solo los bordes que la tabla no quitó, en cada celda (sin-verticales: ni la raya del medio),
     y cada celda con su alineación, como en el EPUB."""

@@ -202,6 +202,10 @@ class EditingMixin:
         while a > 0 and (a == b or i == j or tied(a - 1)):
             a -= 1
             i -= len(old[a])
+        if any(table_of(doc.findBlockByNumber(k)) is not None for k in range(max(a - 1, 0), min(b + 1, n))):
+            # una tabla en el tramo: rehecho dentro de una celda, las filas nuevas se metían en ella (al reabrir el
+            # editor tras aceptar una tabla, replay_history la rompía). La hoja entera, como al cargar
+            a, b, i, j = 0, n, 0, len(lines)
         before, kept, last, block = [], {}, None, doc.findBlockByNumber(a)  # kept: tipo de los títulos de ahora
         for k in range(a - 1, -1, -1):  # el bloque del libro del párrafo de antes: lo heredan los nuevos
             last = source_of(doc.findBlockByNumber(k))

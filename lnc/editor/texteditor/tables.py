@@ -79,9 +79,13 @@ def show(ed, found=None):
     for option, box in borders.items():
         box.setToolTip(f"Borde: {box.text().lower()}")
 
+    widths = [o for o in init_options if convert.COL_WIDTHS.fullmatch(o)]  # los de arrastrar los bordes en la hoja
+
     def options():
-        """Los bordes quitados (convert.TABLE_BORDERS): la alineación va en cada celda (letters)."""
-        return [option for option, box in borders.items() if not box.isChecked()]
+        """Los bordes quitados (convert.TABLE_BORDERS) y los anchos, si siguen las mismas columnas: la alineación va
+        en cada celda (letters)."""
+        kept = [o for o in widths if convert.col_widths([o], grid.columnCount())]
+        return [option for option, box in borders.items() if not box.isChecked()] + kept
 
     def letter(item):
         flags = item.textAlignment() if item is not None else 0
@@ -289,12 +293,15 @@ def show(ed, found=None):
 
     def render():
         data, has_head, chosen = read_grid(), head.isChecked(), options()
-        width = 100 // max(1, grid.columnCount())
         row_options = [chosen + convert.align_options(letters(r)) for r in range(len(data))]
 
         def cell(m):
             # Qt no lee table.tabla (BASE_CSS) ni «border-top: 0»: el borde entero y cada lado quitado con «none»
             style = re.sub(r"border-(\w+): 0", r"border-\1-style: none", m[2] or "")
+            # ni el ancho en style: en su atributo
+            width = re.search(r"width: (\d+)%", style)
+            width = width[1] if width else 100 // max(1, grid.columnCount())
+            style = re.sub(r"width: \d+%;? ?", "", style)
             shade = ' bgcolor="#eeeeee"' if m[1] == "th" else ""
             return f'<{m[1]} width="{width}%"{shade} style="border: 1px solid #888888; {style}">'
         # Las filas del EPUB (una tabla cada una) en una sola: Qt deja hueco entre tablas seguidas
