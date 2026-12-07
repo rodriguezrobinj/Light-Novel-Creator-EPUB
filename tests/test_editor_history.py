@@ -606,6 +606,61 @@ def test_window_editor_undo_survives_accept():
     assert back[1] == "Uno." and again == "Primero: Uno.", (back, again)
 
 
+def test_window_editor_reopens_an_accepted_table_whole():
+    """Aceptar una tabla nueva (con anchos de columna) y reabrir el editor: rehacer su deshacer (replay_history)
+    cambiaba los párrafos desde dentro de una celda y la tabla salía rota, todo metido en una celda (sin anchos,
+    IndexError). Ahora sale igual, y Ctrl+Z la quita y Ctrl+Y la devuelve."""
+    from lnc.ventana import app
+    from PySide6.QtGui import QTextCursor
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 1, "Dos.")], [0])
+    editor.sheet.setTextCursor(QTextCursor(editor.sheet.document().findBlockByNumber(1)))
+    editor.sheet.set_table([["Atributo", "Valor"], ["Nivel", "1"]], head=True, options=["anchos-30-70"])
+    accepted = editor.sheet.content()
+    editor.save()
+    root.update()
+    editor = app.TextEditor(window, "0", *window.section_bounds(0))
+    reopened = editor.sheet.content()
+    editor.sheet.undo()
+    undone = editor.sheet.content()
+    editor.sheet.redo()
+    redone = editor.sheet.content()
+    editor.win.done(0)
+    window.close()
+    assert "<tabla cabecera anchos-30-70>Atributo | Valor" in accepted, accepted
+    assert reopened == accepted, reopened
+    assert "tabla" not in undone and redone == accepted, (undone, redone)
+
+
+def test_window_all_changes_shows_a_new_table_as_a_table():
+    """«Ver todos los cambios» con una tabla puesta: sus filas salían en un renglón, «Columna 1 | Columna 2
+    <tabla>Celda 1 | …». Ahora van en una tabla, cada celda en su casilla, y una celda cambiada se tinta sola."""
+    from lnc.ventana import app
+    from PySide6.QtGui import QTextCursor
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 2, "Dos.")], [0])
+    editor.sheet.setTextCursor(QTextCursor(editor.sheet.document().findBlockByNumber(1)))
+    editor.sheet.set_table([["Columna 1", "Columna 2"], ["Celda 1", "Celda 2"], ["ABC", "CDF"]], head=True)
+    editor.show_all_changes()
+    view = editor.changes_window.findChild(app.QTextBrowser)
+    shown, page = view.toPlainText(), view.toHtml()
+    editor.changes_window.close()
+    editor.win.done(0)
+    window.close()
+    assert "<tabla" not in shown and "|" not in shown, shown
+    assert "Celda 1\nCelda 2" in shown or "Celda 1\tCelda 2" in shown, repr(shown)
+    assert page.count("<table") >= 2, page  # la de los cambios y, dentro, la de la tabla puesta
+    from lnc.editor.texteditor import reviews
+    from lnc.ventana import versions
+    before, after = "<tabla>Nivel | 1\nDos.", "<tabla>Nivel | 2\nDos."
+    pieces = versions.word_diff(reviews._shown(before), reviews._shown(after))
+    tint = {"old": "#f00", "new": "#0f0"}
+    new = reviews._change_html(pieces, after, "old", tint)
+    assert new == ('<table width="100%" cellspacing="0" cellpadding="3" border="1" style="border-collapse: collapse; '
+                   'border-color: #888888"><tr><td>Nivel</td><td><span style="background-color:#0f0">2</span></td>'
+                   '</tr></table><div>Dos.</div>'), new
+
+
 def test_window_editor_title_format_reaches_the_epub():
     """Cursiva o versalitas puestas en el título de un capítulo en el editor llegan al <h1> del EPUB, siguen al
     reabrir el editor y vuelven con la revisión. La fila y el índice, sin formato. Antes se perdían al aceptar: la

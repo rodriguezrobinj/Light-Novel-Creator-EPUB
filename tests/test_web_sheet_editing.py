@@ -1283,6 +1283,42 @@ def test_websheet_table_dialog_edits_the_table_under_the_web_cursor():
     assert seen == ["Editar tabla"], seen
 
 
+def test_websheet_table_band_marks_the_cell_and_widths_show():
+    """Hoja web: la banda del cursor en una tabla marca solo su celda (antes la fila entera), con el cursor en la web
+    o en la hoja de Qt; y las columnas ensanchadas en la hoja («anchos-70-30») se ven igual de anchas."""
+    from PySide6.QtGui import QTextCursor
+    band = ("(function(){var m=document.getElementById('lnc-here').getBoundingClientRect(),c=document."
+            "querySelectorAll('#lnc-sheet p.tabla')[1].querySelectorAll('.lnc-cell');var a=c[0].getBoundingClientRect()"
+            ",b=c[1].getBoundingClientRect();return [Math.round(m.left-b.left),Math.round(m.width-b.width),"
+            "Math.round(a.width/(a.width+b.width)*100)].join(',')})()")
+    with with_chromium():
+        root, window = visible_window()
+        try:
+            from tests.helpers import editor_book
+            editor_book(window, 1)
+            ed = web_editor(window, 0)
+            ed.on_sheet(lambda: ed.sheet.set_table([["Atributo", "Valor"], ["Nivel", "7"]], head=True,
+                                                   options=["anchos-70-30"]))
+            wait_for(lambda: not ed.web_busy and "Nivel" in (js(ed.web, "document.body.textContent") or ""), 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            _web_select(ed, "7", 0, 1)
+            from_web = wait_for(lambda: (js(ed.web, band) or "").startswith("0,0,"), 10) and js(ed.web, band)
+            _web_select(ed, "Atributo", 0, 1)  # la banda, a otra celda
+            ed.sheet.setFocus()  # clic en la hoja de Qt
+            ed.on_focus(ed.web, ed.sheet)
+            left = wait_for(lambda: not ed.web_on, 15)
+            ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().findBlock(
+                ed.sheet.table_at()[1].position())))  # «7», en la hoja de Qt
+            ed.follow_cursor()
+            from_sheet = wait_for(lambda: (js(ed.web, band) or "").startswith("0,0,"), 10) and js(ed.web, band)
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert left and from_sheet and from_web, (left, from_sheet, from_web)
+    assert 66 <= int(from_web.split(",")[2]) <= 74, from_web
+
+
 def test_websheet_ruby_menu_and_cancel_keeps_the_page():
     """Hoja web: el clic derecho sobre un furigana ofrece «Editar furigana…» y «Quitar furigana», como la hoja de
     Qt. Cancelar el cuadro no recarga Chromium (se perdía su rehacer); cambiar la lectura sí la vuelve a cargar."""

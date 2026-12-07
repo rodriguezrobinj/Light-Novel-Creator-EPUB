@@ -127,14 +127,32 @@ CELL_ALIGN = re.compile(r"alinear-[icdj]+")
 TABLE_BORDERS = {"sin-arriba": "Arriba", "sin-abajo": "Abajo", "sin-izquierda": "Izquierda", "sin-derecha": "Derecha",
                  "sin-horizontales": "Entre filas", "sin-verticales": "Entre columnas"}  # opción -> su casilla
 TABLE_OPTIONS = (*TABLE_ALIGNS, *TABLE_BORDERS)
-TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|alinear-[icdj]+|" + "|".join(TABLE_OPTIONS) + "))*)>")
+COL_WIDTHS = re.compile(r"anchos(?:-\d{1,3})+")  # ancho de cada columna en %, arrastrando su borde: «anchos-30-70»
+TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|alinear-[icdj]+|anchos(?:-\d{1,3})+|" + "|".join(TABLE_OPTIONS)
+                          + "))*)>")
 
 
 def table_align(head=False, options=()):
     """Alineación (Block.align) de una fila de tabla: "table", "table-head" y sus opciones tras «:»."""
     chosen = ([o for o in TABLE_ALIGNS if o in options] + [o for o in options if CELL_ALIGN.fullmatch(o)][:1]
-              + [o for o in TABLE_BORDERS if o in options])
+              + [o for o in TABLE_BORDERS if o in options] + [o for o in options if COL_WIDTHS.fullmatch(o)][:1])
     return ("table-head" if head else "table") + (":" + " ".join(chosen) if chosen else "")
+
+
+def table_kept(options):
+    """Las opciones de toda la tabla (bordes quitados y anchos), sin la alineación, que es de cada celda."""
+    return [o for o in options if o in TABLE_BORDERS or COL_WIDTHS.fullmatch(o)]
+
+
+def col_widths(options, count):
+    """[% de cada una] de las count columnas según su «anchos-…», o None si no lleva o es de otro número de ellas."""
+    widths = next(([int(n) for n in o.split("-")[1:]] for o in options if COL_WIDTHS.fullmatch(o)), None)
+    return widths if widths and len(widths) == count and all(widths) else None
+
+
+def widths_option(widths):
+    """«anchos-…» de esos % (enteros que suman 100)."""
+    return "anchos-" + "-".join(str(w) for w in widths)
 
 
 def cell_aligns(options, count):
@@ -156,8 +174,8 @@ def align_options(codes):
 
 
 def with_cell_aligns(options, codes):
-    """options con la alineación cambiada por la de esas letras (los bordes, igual)."""
-    return [o for o in options if o in TABLE_BORDERS] + align_options(codes)
+    """options con la alineación cambiada por la de esas letras (los bordes y los anchos, igual)."""
+    return table_kept(options) + align_options(codes)
 
 
 def table_options(align):
@@ -188,9 +206,9 @@ def table_row(body, head=False, options=(), first=True, last=True):
     las de TABLE_OPTIONS, en estilo de cada celda; first/last: si es la primera o la última fila de su tabla."""
     tag = "th" if head else "td"
     parts = table_cells(body)
-    codes = cell_aligns(options, len(parts))
-    cells = [f"<{tag}{_cell_style(options, first, last, n == 0, n == len(parts) - 1, codes[n])}>{cell}</{tag}>"
-             for n, cell in enumerate(parts)]
+    codes, widths = cell_aligns(options, len(parts)), col_widths(options, len(parts))
+    cells = [f"<{tag}{_cell_style(options, first, last, n == 0, n == len(parts) - 1, codes[n], widths and widths[n])}>"
+             f"{cell}</{tag}>" for n, cell in enumerate(parts)]
     return f'<table class="tabla"><tr>{"".join(cells)}</tr></table>'
 
 
@@ -207,11 +225,11 @@ def table_cells(body):
     return cells
 
 
-def _cell_style(options, first, last, left, right, code="i"):
-    """style="…" de una celda con las opciones de su tabla y la letra de su alineación; "" si va como dice table.tabla
-    en BASE_CSS. Cada fila es su propia tabla: la de debajo no repite la raya de arriba (dos tablas seguidas no juntan
-    sus bordes: salía doble)."""
-    rules = [f"text-align: {CELL_ALIGNS[code]}"] if code != "i" else []
+def _cell_style(options, first, last, left, right, code="i", width=None):
+    """style="…" de una celda con las opciones de su tabla, la letra de su alineación y su ancho en % (table-layout:
+    fixed: cada fila, su propia tabla, casa con las demás); "" si va como dice table.tabla en BASE_CSS. Cada fila es
+    su propia tabla: la de debajo no repite la raya de arriba (dos tablas seguidas no juntan sus bordes: salía doble)."""
+    rules = ([f"width: {width}%"] if width else []) + ([f"text-align: {CELL_ALIGNS[code]}"] if code != "i" else [])
     gone = {"top": "sin-arriba" in options if first else True,
             "bottom": ("sin-abajo" if last else "sin-horizontales") in options,
             "left": ("sin-izquierda" if left else "sin-verticales") in options,

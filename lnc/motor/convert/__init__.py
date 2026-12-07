@@ -138,6 +138,7 @@ from .markup import (
     CELL_ALIGN,
     CELL_ALIGNS,
     CENTER,
+    COL_WIDTHS,
     ESCAPED_LT,
     FRAME,
     HASH,
@@ -188,6 +189,7 @@ from .markup import (
     align_prefix,
     box_kind,
     cell_aligns,
+    col_widths,
     double_quoted,
     edit_section,
     is_rule,
@@ -201,8 +203,10 @@ from .markup import (
     split_prefix,
     table_align,
     table_cells,
+    table_kept,
     table_options,
     table_row,
+    widths_option,
     with_cell_aligns,
 )
 from .memo import MEMO_SIZE, _memo

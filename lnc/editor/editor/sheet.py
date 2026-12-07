@@ -47,6 +47,7 @@ from .formats import (
     MIME,
     OPENING,
     ORIGINAL,
+    TABLE_PAD,
     VOID,
     VOID_CHAR,
     WHOLE,
@@ -58,7 +59,7 @@ from .sheet_lists import ListMixin
 from .sheet_links import LinkMixin
 from .sheet_look import Look, REPAINT_BATCH
 from .sheet_painter import PainterMixin
-from .sheet_tables import TableMixin, table_of
+from .sheet_tables import TableMixin, cell_box, table_of
 
 
 class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, PainterMixin, EditingMixin, TableMixin,
@@ -78,6 +79,9 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
         # Fondo tenue del párrafo del cursor: el original lo recuadra, y en la hoja no se veía dónde se estaba.
         # Del acento del tema, casi transparente: sigue al tema aunque cambie con el editor abierto
         self.mark_current = False  # TextEditor lo enciende
+        self.column_drag = None  # (tabla, columna, x) del borde de columna que se arrastra (TableMixin)
+        self.column_hover = None  # el cursor del ratón de antes de pasar sobre ese borde, para devolverlo
+        self.viewport().setMouseTracking(True)  # el cursor de ensanchar al pasar sobre ese borde
         self.foreign = None  # k -> bytes de la ilustración k si es de otro capítulo, o None (TextEditor), para adopt
         self.cursorPositionChanged.connect(lambda: self.mark_current and self.viewport().update())
         self.origins = {}  # documento -> [(bloque, línea)] tal como se cargó
@@ -334,11 +338,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
                         under.fillRect(band, tint)
             under.end()
         if self.mark_current:  # debajo del texto: antes de que QTextEdit lo pinte
-            block = self.textCursor().block()
-            text = block.layout().boundingRect().translated(block.layout().position())  # el texto, sin márgenes
-            margin = doc.documentMargin()
-            width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
-            band = QRectF(margin - 10 - dx, text.top() - 3 - dy, width - 2 * margin + 20, text.height() + 6)
+            band = self.current_band().translated(-dx, -dy)
             under = QPainter(self.viewport())
             under.setRenderHint(QPainter.RenderHint.Antialiasing)
             under.setPen(Qt.PenStyle.NoPen)
@@ -351,6 +351,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
         painter = QPainter(self.viewport())
         layout = doc.documentLayout()
         self.paint_frames(painter, doc, dx, dy, event.rect(), under=False)
+        self.paint_column_drag(painter)
         if self.marks:
             self.paint_anchors(painter, event.rect())
         if self.look.changes and self.look.removed:
@@ -372,6 +373,19 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
                 height = box.height() - block.blockFormat().topMargin() - block.blockFormat().bottomMargin()
                 painter.fillRect(QRectF(x, top, 3, max(height, 4)), self.bar_color)
         painter.end()
+
+    def current_band(self):
+        """Rectángulo (del documento) de la banda del párrafo del cursor: a lo ancho de la hoja o, en una tabla, solo
+        su celda."""
+        doc, block = self.document(), self.textCursor().block()
+        table = table_of(block)
+        if table is not None:
+            pad = TABLE_PAD / 2
+            return cell_box(table.cellAt(block.position())).adjusted(-pad, -pad, pad, pad)
+        text = block.layout().boundingRect().translated(block.layout().position())  # el texto, sin márgenes
+        margin = doc.documentMargin()
+        width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
+        return QRectF(margin - 10, text.top() - 3, width - 2 * margin + 20, text.height() + 6)
 
     def paint_frames(self, painter, doc, dx, dy, area, under=False):
         """Cada grupo de párrafos seguidos en recuadro, con el aspecto de su tipo en el EPUB (juego, carta, nota,

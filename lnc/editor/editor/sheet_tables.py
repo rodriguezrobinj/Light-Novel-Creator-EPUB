@@ -5,9 +5,9 @@ La cabecera y los bordes son de la tabla (su formato, TABLE_ROW); la alineación
 
 import re
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import (QBrush, QColor, QTextBlockFormat, QTextCursor, QTextFrameFormat, QTextLength,
-                           QTextTableFormat)
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import (QBrush, QColor, QPalette, QPen, QTextBlockFormat, QTextCursor, QTextFrameFormat,
+                           QTextLength, QTextTableFormat)
 from PySide6.QtWidgets import QApplication
 
 from lnc.motor import convert
@@ -20,6 +20,8 @@ HEAD_TINT = QColor(128, 128, 128, 40)  # la cabecera, como el gris de table.tabl
 ALIGN_FLAGS = {"i": Qt.AlignmentFlag.AlignLeft, "c": Qt.AlignmentFlag.AlignHCenter,
                "d": Qt.AlignmentFlag.AlignRight, "j": Qt.AlignmentFlag.AlignJustify}
 _SIDES = ("Top", "Bottom", "Left", "Right")
+EDGE_GRIP = 4  # píxeles a cada lado del borde entre dos columnas que lo cogen para ensanchar
+MIN_COLUMN_PX = 24  # una columna no se estrecha más que esto al arrastrar
 
 
 def table_of(block):
@@ -28,9 +30,25 @@ def table_of(block):
 
 
 def table_options(table):
-    """(cabecera, [bordes quitados de convert.TABLE_BORDERS]) de la tabla."""
+    """(cabecera, [bordes quitados de convert.TABLE_BORDERS y sus «anchos-…»]) de la tabla."""
     head, options = convert.table_options(table.format().property(TABLE_ROW) or "table")
-    return head, [o for o in options if o in convert.TABLE_BORDERS]
+    return head, convert.table_kept(options)
+
+
+def column_widths(table):
+    """% de cada columna: los de sus «anchos-…» o, sin ellos, iguales."""
+    cols = table.columns()
+    return convert.col_widths(table_options(table)[1], cols) or [100 / cols] * cols
+
+
+def cell_box(cell):
+    """Rectángulo (del documento) del texto de la celda: el de sus párrafos juntos. En una celda, la posición del
+    párrafo (block.layout) es la de dentro de ella; la del documento la da su maquetación."""
+    layout, box = cell.firstCursorPosition().document().documentLayout(), None
+    for b in cell_blocks(cell):
+        rect = layout.blockBoundingRect(b)
+        box = rect if box is None else box.united(rect)
+    return box
 
 
 def cell_blocks(cell):
@@ -127,7 +145,7 @@ def style_table(table):
     fmt.setTopMargin(SPACE / 2)  # pegada al párrafo de arriba parecía parte de él
     fmt.setBottomMargin(SPACE)
     fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100))
-    fmt.setColumnWidthConstraints([QTextLength(QTextLength.Type.PercentageLength, 100 / cols)] * cols)
+    fmt.setColumnWidthConstraints([QTextLength(QTextLength.Type.PercentageLength, w) for w in column_widths(table)])
     table.setFormat(fmt)
     for r in range(rows):
         for c in range(cols):
@@ -170,8 +188,7 @@ def parse_rows(lines):
         prefix, body = convert.split_prefix(line)
         head, options = convert.table_options(convert.prefix_align(prefix) or "table")
         cells = convert.table_cells(body)
-        out.append((head, [o for o in options if o in convert.TABLE_BORDERS],
-                    convert.cell_aligns(options, len(cells)), cells))
+        out.append((head, convert.table_kept(options), convert.cell_aligns(options, len(cells)), cells))
     return out
 
 
@@ -245,13 +262,13 @@ class TableMixin:
 
     def set_table(self, rows_data, head=True, replace=None, options=(), aligns=None):
         """Pone una tabla ([[celda, …], …]) tras el párrafo del cursor o, con replace=(primer párrafo, último) de
-        una, en su lugar; rows_data vacío la quita. options: bordes quitados (convert.TABLE_BORDERS) y, si viene, la
-        alineación de toda la tabla; aligns: las letras de cada fila. Un deshacer."""
+        una, en su lugar; rows_data vacío la quita. options: bordes quitados (convert.TABLE_BORDERS), anchos y, si
+        viene, la alineación de toda la tabla; aligns: las letras de cada fila. Un deshacer."""
         if not rows_data:
             if replace:
                 self.delete_table(replace)
             return
-        borders = [o for o in options if o in convert.TABLE_BORDERS]
+        borders = convert.table_kept(options)
         lines = []
         for idx, row in enumerate(rows_data):
             codes = aligns[idx] if aligns else convert.cell_aligns(options, len(row))
@@ -427,6 +444,97 @@ class TableMixin:
             cursor.setPosition(table.cellAt(row + 1, 0).firstPosition())
         cursor.endEditBlock()
         self.setTextCursor(cursor)
+
+    # Anchos de columna arrastrando el borde entre dos, como en Word: la raya guía sigue al ratón y al soltar se
+    # guardan los % («anchos-…») en la tabla, un deshacer
+    def column_edge(self, pos):
+        """(tabla, columna c, x del borde en el documento) si pos (del visor) cae en el borde entre c y c+1."""
+        cursor = self.cursorForPosition(pos)
+        table = table_of(cursor.block())
+        if table is None:
+            return None
+        x = pos.x() + self.horizontalScrollBar().value()
+        y = pos.y() + self.verticalScrollBar().value()
+        frame = self.document().documentLayout().frameBoundingRect(table)
+        if not frame.top() <= y <= frame.bottom():
+            return None
+        row = table.cellAt(cursor).row()
+        for c in range(table.columns() - 1):
+            edge = (cell_box(table.cellAt(row, c)).right() + cell_box(table.cellAt(row, c + 1)).left()) / 2
+            if abs(x - edge) <= EDGE_GRIP:
+                return table, c, edge
+        return None
+
+    def drag_column(self, x):
+        """Mientras se arrastra: la raya guía en x (documento), sin pasar de las columnas de al lado."""
+        table, c, _ = self.column_drag
+        left, right = self._column_span(table, c)
+        self.column_drag = (table, c, min(max(x, left + MIN_COLUMN_PX), right - MIN_COLUMN_PX))
+        self.viewport().update()
+
+    @staticmethod
+    def _column_span(table, c):
+        """x (documento) del principio de la columna c y del final de la c+1, en la primera fila."""
+        return cell_box(table.cellAt(0, c)).left(), cell_box(table.cellAt(0, c + 1)).right()
+
+    def drop_column(self):
+        """Al soltar: las columnas c y c+1 se reparten su ancho según dónde quedó el borde. Un deshacer."""
+        table, c, x = self.column_drag
+        self.column_drag = None
+        left, right = self._column_span(table, c)
+        widths = column_widths(table)
+        pair = widths[c] + widths[c + 1]
+        widths[c] = pair * (x - left) / max(right - left, 1)
+        widths[c + 1] = pair - widths[c]
+        whole = [max(1, round(w)) for w in widths]
+        whole[whole.index(max(whole))] += 100 - sum(whole)  # enteros que suman 100
+        head, options = table_options(table)
+        options = [o for o in options if not convert.COL_WIDTHS.fullmatch(o)] + [convert.widths_option(whole)]
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        table.setFormat(self._options_format(table, head, options))
+        style_table(table)
+        cursor.endEditBlock()
+        self.forget(self.document(), table.firstPosition(), table.lastPosition() - table.firstPosition())
+        self.viewport().update()
+
+    def paint_column_drag(self, painter):
+        """La raya guía del borde que se arrastra, a lo alto de la tabla."""
+        if not self.column_drag:
+            return
+        table, _, x = self.column_drag
+        frame = self.document().documentLayout().frameBoundingRect(table)
+        dx, dy = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
+        painter.setPen(QPen(QApplication.palette().color(QPalette.ColorRole.Highlight), 1, Qt.PenStyle.DashLine))
+        painter.drawLine(QPointF(x - dx, frame.top() - dy), QPointF(x - dx, frame.bottom() - dy))
+
+    def mousePressEvent(self, event):
+        edge = self.column_edge(event.position().toPoint()) if event.button() == Qt.MouseButton.LeftButton else None
+        if edge:
+            self.column_drag = edge
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.column_drag:
+            self.drag_column(event.position().x() + self.horizontalScrollBar().value())
+            return
+        super().mouseMoveEvent(event)
+        if not event.buttons():  # el cursor de ensanchar sobre el borde, como en Word; al salir, el de antes (brocha)
+            on_edge = self.column_edge(event.position().toPoint()) is not None
+            shape, split = self.viewport().cursor().shape(), Qt.CursorShape.SplitHCursor
+            if on_edge and shape != split:
+                self.column_hover = shape
+                self.viewport().setCursor(split)
+            elif not on_edge and shape == split:
+                self.viewport().setCursor(self.column_hover or Qt.CursorShape.IBeamCursor)
+                self.column_hover = None
+
+    def mouseReleaseEvent(self, event):
+        if self.column_drag and event.button() == Qt.MouseButton.LeftButton:
+            self.drop_column()
+            return
+        super().mouseReleaseEvent(event)
 
     def next_cell(self, back=False):
         """Tab en una tabla: a la celda siguiente (Mayús+Tab, a la anterior); en la última, una fila nueva."""
