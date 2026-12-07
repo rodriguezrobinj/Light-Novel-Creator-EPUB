@@ -818,6 +818,48 @@ def test_editor_table_columns_measure_bold_and_italic_cells():
     assert all(abs(x - middle) < 1.5 for x in bars), (bars, middle)
 
 
+def test_editor_ribbon_aligns_table_cells_not_the_row():
+    """La cinta (Ctrl+E, Ctrl+D, justificar) en una fila de tabla alinea la celda del cursor o las de la selección,
+    no el párrafo: centrar la fila descolocaba sus columnas y sus bordes, y justificarla le ponía <p style> y la
+    fila dejaba de ser de la tabla. Las demás celdas, los bordes y el resto de filas no cambian. Un deshacer."""
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor.editor.formats import CENTERED
+
+    sheet = visual_sheet([(0, "<tabla cabecera sin-verticales>Atributo | Valor"), (1, "<tabla sin-verticales>Nivel | 1"),
+                          (2, "<tabla sin-verticales>HP | 10")])
+    doc = sheet.document()
+    row = doc.findBlockByNumber(1)
+    cursor = QTextCursor(row)
+    cursor.setPosition(row.position() + row.text().index("1"))  # en la celda «1»
+    sheet.setTextCursor(cursor)
+    before = sheet.content()
+    sheet.toggle_center()
+    lines = sheet.content().split("\n\n")
+    assert lines == ["<tabla cabecera sin-verticales>Atributo | Valor", "<tabla alinear-ic sin-verticales>Nivel | 1",
+                     "<tabla sin-verticales>HP | 10"], lines
+    assert sheet.is_centered() and sheet.cell_align() == "c"
+    assert not doc.findBlockByNumber(1).blockFormat().property(CENTERED)
+    sheet.undo()
+    assert sheet.content() == before
+    sheet.toggle_justify()
+    assert sheet.content().split("\n\n")[1] == "<tabla alinear-ij sin-verticales>Nivel | 1", sheet.content()
+    assert sheet.is_justified() and not sheet.is_centered()
+    # selección de «Valor» a «HP»: celdas 2 de la cabecera, las dos de «Nivel» y la 1 de «HP», a la derecha
+    head, last = doc.findBlockByNumber(0), doc.findBlockByNumber(2)
+    cursor.setPosition(head.position() + head.text().index("Valor"))
+    cursor.setPosition(last.position() + 1, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    sheet.toggle_right()
+    assert sheet.content().split("\n\n") == [
+        "<tabla cabecera alinear-id sin-verticales>Atributo | Valor", "<tabla derecha sin-verticales>Nivel | 1",
+        "<tabla alinear-d sin-verticales>HP | 10"], sheet.content()
+    sheet.set_align(None)
+    assert sheet.content().split("\n\n") == [
+        "<tabla cabecera sin-verticales>Atributo | Valor", "<tabla sin-verticales>Nivel | 1",
+        "<tabla sin-verticales>HP | 10"], sheet.content()
+
+
 def test_editor_table_cells_centered_or_right_like_the_epub():
     """Una tabla con el texto centrado o a la derecha también se ve así en la hoja: cada celda en el centro o al
     final de su columna (también la primera, que no tiene letra delante), y la raya sigue en su borde."""
@@ -1799,9 +1841,11 @@ def test_editor_visual_table_create_edit_templates_and_delete():
             dlg.parts["add_col"]()
             dlg.parts["table"].item(0, 2).setText("Notas")
             # formato: texto centrado y sin rayas entre columnas, en la cuadrícula y en la vista previa
-            dlg.parts["aligns"].button(1).setChecked(True)
+            dlg.parts["table"].selectAll()  # Ctrl+A: «Centro» a todas las celdas
+            dlg.parts["align"](1)
             dlg.parts["borders"]["sin-verticales"].setChecked(False)
-            assert dlg.parts["options"]() == ["centro", "sin-verticales"], dlg.parts["options"]()
+            assert dlg.parts["options"]() == ["sin-verticales"], dlg.parts["options"]()
+            assert dlg.parts["letters"](0) == "ccc", dlg.parts["letters"](0)
             assert dlg.parts["table"].item(0, 0).textAlignment() & Qt.AlignmentFlag.AlignHCenter
             dlg.parts["render"]()
             assert "Notas" in dlg.parts["preview"].toPlainText()
@@ -1812,12 +1856,14 @@ def test_editor_visual_table_create_edit_templates_and_delete():
         edited_lines = ed.sheet.content().split("\n\n")
         assert edited_lines[2].startswith("<tabla centro sin-verticales>") and "Notas" in edited_lines[2], edited_lines
         assert all(line.startswith("<tabla centro sin-verticales>") for line in edited_lines[2:-1]), edited_lines
-        assert ed.sheet.table_at(ed.sheet.document().findBlockByNumber(2))[3:] == (False, ["centro", "sin-verticales"])
+        found = ed.sheet.table_at(ed.sheet.document().findBlockByNumber(2))
+        assert found[3:5] == (False, ["sin-verticales"]) and set(found[5]) == {"ccc"}, found[3:]
 
         # al volver a abrirla, el cuadro trae su formato
         def drive_reopen():
             dlg = ed.table_window
-            assert dlg.parts["options"]() == ["centro", "sin-verticales"], dlg.parts["options"]()
+            assert dlg.parts["options"]() == ["sin-verticales"], dlg.parts["options"]()
+            assert dlg.parts["letters"](1) == "ccc" and dlg.parts["aligns"].checkedId() == 1
             assert not dlg.parts["borders"]["sin-verticales"].isChecked()
             dlg.parts["cancel"].click()
 
@@ -1919,7 +1965,13 @@ def test_table_options_reach_the_line_the_code_view_and_the_epub():
     sheet.set_table([["Nivel", "5"], ["HP", "10"]], head=True, options=["derecha", "sin-izquierda"])
     lines = sheet.content().split("\n\n")
     assert lines[1:] == ["<tabla cabecera derecha sin-izquierda>Nivel | 5", "<tabla derecha sin-izquierda>HP | 10"], lines
-    assert sheet.table_at(sheet.document().findBlockByNumber(2))[3:] == (True, ["derecha", "sin-izquierda"])
+    assert sheet.table_at(sheet.document().findBlockByNumber(2))[3:] == (True, ["sin-izquierda"], ["dd", "dd"])
+    # cada celda con la suya: «alinear-icd», una letra por celda
+    assert convert.table_row("A | B | C", False, ["alinear-icd"]) == (
+        '<table class="tabla"><tr><td>A</td><td style="text-align: center">B</td>'
+        '<td style="text-align: right">C</td></tr></table>')
+    assert convert.with_cell_aligns(["centro", "sin-abajo"], "cc") == ["sin-abajo", "centro"]
+    assert convert.with_cell_aligns([], "ic") == ["alinear-ic"] and convert.with_cell_aligns([], "ii") == []
     # el EPUB: cada celda con su estilo; la primera fila guarda su raya de arriba, la segunda no la repite
     blocks = [convert.Block("heading", 1, "Capítulo 1")] + [
         convert.Block("p", 1, convert._inline(convert.split_prefix(x)[1]), align=editor.align_of(x)) for x in lines]

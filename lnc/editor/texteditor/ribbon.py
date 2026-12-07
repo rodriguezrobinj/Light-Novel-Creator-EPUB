@@ -768,7 +768,7 @@ class RibbonMixin:
         self.underline_btn.setChecked(f.fontUnderline() and not f.isAnchor())
         self.strike_btn.setChecked(f.fontStrikeOut())
         self.sub_btn.setChecked(self.sheet.is_sub())
-        justified = self.sheet.paragraph_css("text-align") == "justify"
+        justified = self.sheet.is_justified()
         self.justify_btn.setChecked(justified)
         self.sup_btn.setChecked(self.sheet.is_sup())
         self.caps_btn.setChecked(self.sheet.is_small_caps())

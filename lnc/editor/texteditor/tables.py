@@ -40,9 +40,10 @@ TEMPLATES = {
     "Lista sin bordes": (False, [["Objeto", "Cantidad"], ["Poción", "3"], ["Espada corta", "1"]],
                          list(convert.TABLE_BORDERS)),
 }
-ALIGNS = {"Izquierda": "", "Centro": "centro", "Derecha": "derecha", "Justificado": "justificado"}
-QT_ALIGN = {"": Qt.AlignmentFlag.AlignLeft, "centro": Qt.AlignmentFlag.AlignHCenter,
-            "derecha": Qt.AlignmentFlag.AlignRight, "justificado": Qt.AlignmentFlag.AlignLeft}
+ALIGNS = {"Izquierda": "i", "Centro": "c", "Derecha": "d", "Justificado": "j"}  # botón -> convert.CELL_ALIGNS
+# la alineación de cada celda se guarda en la de su casilla de la cuadrícula
+QT_ALIGN = {"i": Qt.AlignmentFlag.AlignLeft, "c": Qt.AlignmentFlag.AlignHCenter, "d": Qt.AlignmentFlag.AlignRight,
+            "j": Qt.AlignmentFlag.AlignJustify}
 BORDER_PRESETS = {"Todos": (), "Ninguno": tuple(convert.TABLE_BORDERS),
                   "Solo fuera": ("sin-horizontales", "sin-verticales"),
                   "Solo entre filas": ("sin-arriba", "sin-abajo", "sin-izquierda", "sin-derecha", "sin-verticales")}
@@ -57,6 +58,7 @@ def show(ed, found=None):
     init_rows = found[2] if found else [["Columna 1", "Columna 2"], ["Celda 1", "Celda 2"], ["Celda 1", "Celda 2"]]
     init_head = found[3] if found else True
     init_options = found[4] if found else []
+    init_aligns = found[5] if found else []
     columns, rows = QSpinBox(), QSpinBox()
     columns.setRange(1, 8)
     rows.setRange(1, 40)
@@ -69,7 +71,7 @@ def show(ed, found=None):
     grid.setAlternatingRowColors(True)
     grid.setStyleSheet(f"QTableWidget {{ gridline-color: {colors['line']}; }}")  # el tema las esconde
 
-    # Formato: alineación del texto (botones, uno a la vez) y cada borde que se ve (casillas)
+    # Formato: alineación de las celdas elegidas (botones, uno a la vez) y cada borde que se ve (casillas)
     aligns = QButtonGroup(win)
     for n, name in enumerate(ALIGNS):
         aligns.addButton(QPushButton(name, objectName="chip", checkable=True), n)  # el elegido, marcado con el acento
@@ -78,31 +80,48 @@ def show(ed, found=None):
         box.setToolTip(f"Borde: {box.text().lower()}")
 
     def options():
-        chosen = [list(ALIGNS.values())[aligns.checkedId()]] if aligns.checkedId() > 0 else []
-        return chosen + [option for option, box in borders.items() if not box.isChecked()]
+        """Los bordes quitados (convert.TABLE_BORDERS): la alineación va en cada celda (letters)."""
+        return [option for option, box in borders.items() if not box.isChecked()]
+
+    def letter(item):
+        flags = item.textAlignment() if item is not None else 0
+        return next((code for code, qt in QT_ALIGN.items() if code != "i" and flags & qt == qt), "i")
+
+    def letters(r):
+        """Letras de alineación (convert.CELL_ALIGNS) de la fila r."""
+        return "".join(letter(grid.item(r, c)) for c in range(grid.columnCount()))
+
+    def align_items(code, items):
+        for item in items:
+            if item is not None and letter(item) != code:
+                item.setTextAlignment(QT_ALIGN[code] | Qt.AlignmentFlag.AlignVCenter)
+
+    def align_chosen(n):
+        """Botón de alineación: a las celdas elegidas (Ctrl+A, toda la tabla)."""
+        align_items(list(ALIGNS.values())[n], grid.selectedItems() or [grid.currentItem()])
+
+    def show_align():
+        aligns.button(list(ALIGNS.values()).index(letter(grid.currentItem()))).setChecked(True)
 
     def set_options(chosen):
-        word = next((o for o in chosen if o in convert.TABLE_ALIGNS), "")
-        aligns.button(list(ALIGNS.values()).index(word)).setChecked(True)
+        """Bordes de chosen y, si trae la de toda la tabla (plantilla), su alineación en todas las celdas."""
         for option, box in borders.items():
             box.setChecked(option not in chosen)
+        code = convert.cell_aligns(chosen, 1)
+        align_items(code, [grid.item(r, c) for r in range(grid.rowCount()) for c in range(grid.columnCount())])
 
     def style_cells():
-        """Cabecera en negrita y tintada, y el texto alineado como saldrá."""
+        """Cabecera en negrita y tintada."""
         bold = QFont(grid.font())
         bold.setBold(True)
         normal = QFont(grid.font())
         tint, clear = QColor(colors["sel"]), QColor(Qt.GlobalColor.transparent)
-        word = next((o for o in options() if o in convert.TABLE_ALIGNS), "")
         for r in range(grid.rowCount()):
             for c in range(grid.columnCount()):
                 item = grid.item(r, c)
                 if item is None:
                     item = QTableWidgetItem("")
                     grid.setItem(r, c, item)
-                wanted = QT_ALIGN[word] | Qt.AlignmentFlag.AlignVCenter
-                if item.textAlignment() != wanted:  # cambia el modelo: solo si hace falta
-                    item.setTextAlignment(wanted)
                 if r == 0:
                     item.setFont(bold if head.isChecked() else normal)
                     item.setBackground(tint if head.isChecked() else clear)
@@ -179,19 +198,18 @@ def show(ed, found=None):
         target = r + delta
         if r < 0 or not 0 <= target < grid.rowCount():
             return
-        for c in range(grid.columnCount()):
-            a = grid.item(r, c).text() if grid.item(r, c) else ""
-            b = grid.item(target, c).text() if grid.item(target, c) else ""
-            grid.setItem(r, c, QTableWidgetItem(b))
-            grid.setItem(target, c, QTableWidgetItem(a))
+        for c in range(grid.columnCount()):  # las casillas enteras: con su alineación
+            a, b = grid.takeItem(r, c), grid.takeItem(target, c)
+            grid.setItem(r, c, b or QTableWidgetItem(""))
+            grid.setItem(target, c, a or QTableWidgetItem(""))
         style_cells()
         grid.setCurrentCell(target, max(0, grid.currentColumn()))
 
     def apply_template(name):
         chosen = TEMPLATES.get(name)
         if chosen:
-            set_options(chosen[2])
             load_grid(chosen[1], chosen[0])
+            set_options(chosen[2])
 
     def wrap_cells(tag):
         """Negrita o cursiva en las celdas elegidas; si ya la tienen entera, se la quita."""
@@ -208,13 +226,19 @@ def show(ed, found=None):
         for option, box in borders.items():
             box.setChecked(option not in BORDER_PRESETS[name])
 
-    set_options(init_options)
     columns.valueChanged.connect(lambda _: resize_grid())
     rows.valueChanged.connect(lambda _: resize_grid())
     head.toggled.connect(lambda _: style_cells())
-    aligns.idToggled.connect(lambda _, on: on and style_cells())
+    aligns.idClicked.connect(align_chosen)
+    grid.currentCellChanged.connect(lambda *_: show_align())
     template.currentTextChanged.connect(apply_template)
     load_grid(init_rows, init_head)
+    set_options(init_options)
+    for r, codes in enumerate(init_aligns):
+        for c, code in enumerate(codes):
+            align_items(code, [grid.item(r, c)])
+    grid.setCurrentCell(0, 0)
+    show_align()
 
     add_r_btn, del_r_btn = _button("+", add_row), _button("−", del_row)
     add_c_btn, del_c_btn = _button("+", add_col), _button("−", del_col)
@@ -266,6 +290,7 @@ def show(ed, found=None):
     def render():
         data, has_head, chosen = read_grid(), head.isChecked(), options()
         width = 100 // max(1, grid.columnCount())
+        row_options = [chosen + convert.align_options(letters(r)) for r in range(len(data))]
 
         def cell(m):
             # Qt no lee table.tabla (BASE_CSS) ni «border-top: 0»: el borde entero y cada lado quitado con «none»
@@ -275,7 +300,7 @@ def show(ed, found=None):
         # Las filas del EPUB (una tabla cada una) en una sola: Qt deja hueco entre tablas seguidas
         cells = "".join(re.sub(r'<(t[dh])(?: style="([^"]*)")?>', cell, re.search(r"<tr>.*</tr>", convert.table_row(
             " | ".join(re.sub(r"\s*\|\s*", " / ", c.replace("\n", " ").strip()) for c in row),
-            has_head and n == 0, chosen, n == 0, n == len(data) - 1))[0]) for n, row in enumerate(data))
+            has_head and n == 0, row_options[n], n == 0, n == len(data) - 1))[0]) for n, row in enumerate(data))
         body = f'<table width="100%" cellspacing="0" cellpadding="4" style="border-collapse: collapse">{cells}</table>'
         bar = preview.verticalScrollBar().value()
         preview.setHtml(f"<p>{context['before']}</p>" * bool(context["before"]) + body
@@ -286,7 +311,7 @@ def show(ed, found=None):
     redraw.timeout.connect(render)
     model = grid.model()
     for signal in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.columnsInserted,
-                   model.columnsRemoved, model.modelReset, head.toggled, aligns.idToggled,
+                   model.columnsRemoved, model.modelReset, head.toggled,
                    *(box.toggled for box in borders.values())):
         # al cerrar, la cuadrícula se vacía cuando el temporizador ya no existe
         signal.connect(lambda *_: shiboken6.isValid(redraw) and redraw.start())
@@ -305,7 +330,7 @@ def show(ed, found=None):
     shown = QWidget()
     right = QVBoxLayout(shown)
     right.setContentsMargins(0, 0, 0, 0)
-    right.addWidget(_label("Texto de las celdas", "section"))
+    right.addLayout(_row(_label("Alinear las celdas elegidas", "section"), _label("(Ctrl+A: todas)", "muted"), 1))
     right.addLayout(_row(*aligns.buttons(), 1, spacing=4))
     right.addWidget(_label("Bordes", "section"))
     right.addLayout(_row(*presets, 1, spacing=4))
@@ -344,6 +369,7 @@ def show(ed, found=None):
                  "move_up": lambda: move_row(-1), "move_down": lambda: move_row(1), "read": read_grid,
                  "bold": lambda: wrap_cells("b"), "italic": lambda: wrap_cells("i"), "preview": preview,
                  "render": render, "aligns": aligns, "borders": borders, "preset": preset, "options": options,
+                 "letters": letters, "align": align_chosen,
                  "ok": ok, "cancel": cancel, "remove": drop_btn}
     render()
     ed.table_window = win
@@ -352,5 +378,6 @@ def show(ed, found=None):
             ed.on_sheet(lambda: ed.sheet.delete_table(found[:2]))
         else:
             data, has_head, chosen = read_grid(), head.isChecked(), options()
+            codes = [letters(r) for r in range(grid.rowCount())]
             ed.on_sheet(lambda: ed.sheet.set_table(data, head=has_head, replace=found[:2] if found else None,
-                                                   options=chosen))
+                                                   options=chosen, aligns=codes))

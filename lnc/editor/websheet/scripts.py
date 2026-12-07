@@ -258,7 +258,7 @@ SHEET_JS = DIFF_JS + r"""
               sup: document.queryCommandState('superscript'), sub: document.queryCommandState('subscript'),
               tag: b ? b.tagName.toLowerCase() : '', align: align === 'start' ? 'left' : align,
               indent: b ? getComputedStyle(b).textIndent : '', i: b ? index(b) : -1, home: b ? lnc.homeOf(b) : -1,
-              sc: !!(at && at.closest('small.sc')), frame: !!(b && b.closest('.marco')),
+              sc: !!(at && at.closest('small.sc')), frame: !!(b && b.closest('.marco')), table: !!(b && b.classList.contains('tabla')),
               mono: !!(at && at.closest('code, tt, kbd, samp, [style*="lnc-mono"]')),
               // el párrafo del cursor, para la barra de «Mostrar cambios»: su texto, si cambió y si es nuevo
               text: b ? b.textContent : '', edited: !!(b && lnc.orig && lnc.edited(b)),
