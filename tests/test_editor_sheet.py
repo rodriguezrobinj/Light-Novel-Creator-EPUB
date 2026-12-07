@@ -818,6 +818,48 @@ def test_editor_table_columns_measure_bold_and_italic_cells():
     assert all(abs(x - middle) < 1.5 for x in bars), (bars, middle)
 
 
+def test_editor_table_cells_centered_or_right_like_the_epub():
+    """Una tabla con el texto centrado o a la derecha también se ve así en la hoja: cada celda en el centro o al
+    final de su columna (también la primera, que no tiene letra delante), y la raya sigue en su borde."""
+    import re
+
+    from PySide6.QtGui import QFont, QFontMetricsF
+
+    from lnc.editor.editor.formats import TABLE_PAD
+
+    sheet = visual_sheet([(0, "<tabla cabecera centro>Atributo | Valor | Notas"),
+                          (1, "<tabla centro><b>Nombre</b> | Kazuto | x"), (2, "<tabla derecha>HP | 100 / 50 | <i>S</i>")])
+    sheet.resize(900, 500)
+    sheet.show()
+    doc = sheet.document()
+    sheet.settle_shown()
+    margin = doc.documentMargin()
+    column = (doc.textWidth() - 2 * margin) / 3
+    block, seen = doc.firstBlock(), []
+    while block.isValid():
+        layout, text = block.layout(), block.text()
+        x = lambda i: layout.position().x() + layout.lineForTextPosition(i).cursorToX(i)[0]  # noqa: E731
+        cells = [(m.start(), m.end()) for m in re.finditer(r"[^|]+", text)]
+        for k, (start, end) in enumerate(cells):
+            start += len(text[start:end]) - len(text[start:end].lstrip())
+            end -= len(text[start:end]) - len(text[start:end].rstrip())
+            # tras la última letra de la fila va el relleno hasta el borde: esa, por su ancho de letra
+            font = QFont(doc.defaultFont())
+            font.setBold(block.blockNumber() == 0)
+            right = x(end) if end < len(text) else x(end - 1) + QFontMetricsF(font).horizontalAdvance(text[end - 1])
+            seen.append((block.blockNumber(), k, x(start), right))
+        bar = text.index("|")
+        bar_x = layout.position().x() + layout.lineForTextPosition(bar).cursorToX(bar)[0]
+        assert abs(bar_x - (margin + column)) < 4, (block.blockNumber(), bar_x, margin + column)
+        block = block.next()
+    sheet.close()
+    for number, k, left, right in seen:
+        if number < 2:  # centrada: su mitad en la de la columna
+            assert abs((left + right) / 2 - (margin + (k + 0.5) * column)) < 2, (number, k, left, right, column)
+        else:  # a la derecha: acaba en el borde de su columna, menos el hueco de la raya
+            assert abs(right - (margin + (k + 1) * column - TABLE_PAD)) < 2, (number, k, left, right, column)
+
+
 def test_editor_table_and_chapter_link_reach_the_epub():
     """«Tabla…»: una fila por línea («<tabla>Nivel | 5») que en el EPUB es una tabla de verdad, con su cabecera.
     «Enlace» a otro capítulo: se guarda por su título (lnc:cap:…) y en el EPUB lleva a su archivo, también en el

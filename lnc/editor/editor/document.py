@@ -213,6 +213,9 @@ def table_format(f, row, last=False):
     """Fila de tabla (row: su alineación, convert.table_align): sitio para los bordes de sus celdas, que pinta
     Sheet.paint_tables; Look la pone en columnas iguales. last: la última, con el espacio de párrafo debajo."""
     f.setProperty(TABLE_ROW, row)
+    # centrada o a la derecha, la fila va a la derecha y Look la ensancha hasta el borde (sheet_look._aligned_cells)
+    aligned = any(o in ("centro", "derecha") for o in convert.table_options(row)[1])
+    f.setAlignment(Qt.AlignmentFlag.AlignRight if aligned else Qt.AlignmentFlag.AlignLeft)
     f.setLeftMargin(TABLE_PAD)
     f.setRightMargin(TABLE_PAD)
     f.setTopMargin(TABLE_PAD / 2)
