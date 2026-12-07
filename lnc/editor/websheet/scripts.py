@@ -49,11 +49,19 @@ SHEET_CSS = ("""
 #lnc-sheet span.nota { font-size: 0.8em; color: #6b5a1e; background: #fff3cd; border-radius: 3px; padding: 0 0.3em; }
 #lnc-sheet span.nota::before { content: "Nota: "; font-weight: bold; }
 #lnc-sheet [style*="lnc-mono"] { font-family: Consolas, monospace !important; }
-#lnc-sheet p.tabla { text-indent: 0; margin: 0; padding: 0.15em 0.5em; font-family: monospace;
-                     background: #f3f3f3; border-left: 1px solid #bbbbbb; border-right: 1px solid #bbbbbb; }
-#lnc-sheet p.tabla.cabecera { font-weight: bold; background: #e6e6e6; border-top: 1px solid #bbbbbb; }
-#lnc-sheet p.tabla.centro { text-align: center; } #lnc-sheet p.tabla.derecha { text-align: right; }
-#lnc-sheet p.tabla.justificado { text-align: justify; }
+/* Tabla: cada fila un párrafo p.tabla con sus celdas en cajas (websheet._cells), como en el EPUB: el texto largo
+   baja de línea dentro de su celda. Los bordes, los que deja la tabla (sus clases sin-…) */
+#lnc-sheet p.tabla { display: flex; text-indent: 0; margin: 0; padding: 0; border: 1px solid #888888; border-top: 0; }
+#lnc-sheet p.tabla:not(p.tabla + p.tabla) { border-top: 1px solid #888888; }
+#lnc-sheet p.tabla > .lnc-cell { flex: 1 1 0; min-width: 0; padding: 0.2em 0.4em; overflow-wrap: anywhere; }
+#lnc-sheet p.tabla > .lnc-cell ~ .lnc-cell { border-left: 1px solid #888888; }
+#lnc-sheet p.tabla > .lnc-bar { display: none; }
+#lnc-sheet p.tabla.cabecera { font-weight: bold; background: rgba(128, 128, 128, 0.15); }
+#lnc-sheet p.tabla.sin-izquierda { border-left: 0; } #lnc-sheet p.tabla.sin-derecha { border-right: 0; }
+#lnc-sheet p.tabla.sin-verticales > .lnc-cell ~ .lnc-cell { border-left: 0; }
+#lnc-sheet p.tabla.sin-arriba:not(p.tabla + p.tabla) { border-top: 0; }
+#lnc-sheet p.tabla.sin-horizontales:has(+ p.tabla) { border-bottom: 0; }
+#lnc-sheet p.tabla.sin-abajo:not(:has(+ p.tabla)) { border-bottom: 0; }
 html { background: #ffffff; } body { margin: 24px 36px !important; }
 """)
 

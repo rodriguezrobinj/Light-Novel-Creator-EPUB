@@ -479,7 +479,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
                     painter.drawLine(QPointF(left, top), QPointF(right, top))
                 if not block.next().blockFormat().property(TABLE_ROW) and "sin-abajo" not in gone:
                     painter.drawLine(QPointF(left, bottom), QPointF(right, bottom))
-                xs = [x for x, side in ((left, "sin-izquierda"), (right, "sin-derecha")) if side not in gone]
+                xs = [(x, top, bottom) for x, side in ((left, "sin-izquierda"), (right, "sin-derecha"))
+                      if side not in gone]
                 # la mitad de la raya por su ancho de letra: con la tabla centrada, Look ensancha a veces la « | »
                 font = QFont(self.document().defaultFont())
                 font.setBold(f.property(TABLE_ROW).startswith("table-head"))  # la cabecera, en negrita (Look)
@@ -489,10 +490,14 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
                     line = text.lineForTextPosition(bar)
                     if line.isValid():
                         right_x = line.cursorToX(bar + 1)[0]
-                        xs.append(text.position().x() - dx + min(line.cursorToX(bar)[0] + half,
-                                                                 (line.cursorToX(bar)[0] + right_x) / 2))
-                for x in xs:
-                    painter.drawLine(QPointF(x, top), QPointF(x, bottom))
+                        x = text.position().x() - dx + min(line.cursorToX(bar)[0] + half,
+                                                           (line.cursorToX(bar)[0] + right_x) / 2)
+                        # fila partida en líneas (celda larga): la raya, solo en la línea de su « | »; de arriba
+                        # abajo cruzaba el texto de las otras
+                        y = text.position().y() + line.y() - dy
+                        xs.append((x, top, bottom) if text.lineCount() == 1 else (x, y, y + line.height()))
+                for x, y0, y1 in xs:
+                    painter.drawLine(QPointF(x, y0), QPointF(x, y1))
             block = block.next()
 
     quiet = False  # la próxima carga (set_content o use) es de paso, por Reemplazar todo: sin maquetarla

@@ -64,7 +64,7 @@ div.marco.cita { border: 0; border-top: 1px solid #999999; border-bottom: 1px so
 div.marco.cita p { text-align: center; }
 table.tabla { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }
 table.tabla td, table.tabla th { border: 1px solid #888888; padding: 0.2em 0.4em; text-align: left;
-  vertical-align: top; text-indent: 0; font-size: 0.95em; }
+  vertical-align: top; text-indent: 0; font-size: 0.95em; overflow-wrap: break-word; word-wrap: break-word; }
 table.tabla th { background-color: #eeeeee; font-weight: bold; }
 p.status { text-indent: 0; text-align: center; font-family: sans-serif; font-size: 0.9em; margin: 0.8em 8%;
   padding: 0.4em; border: 1px solid #888888; }

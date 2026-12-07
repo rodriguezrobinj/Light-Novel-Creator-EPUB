@@ -323,6 +323,33 @@ def test_websheet_cleans_what_chromium_writes():
         websheet.lines_of(dumped)
 
 
+def test_websheet_table_rows_show_their_cells_and_come_back_as_lines():
+    """En la hoja web una fila de tabla salía como texto con « | » en letra de máquina: ahora cada celda va en su
+    caja (con su alineación) y la « | », escondida entre ellas. Lo que Chromium devuelve (con un texto escrito en una
+    celda) vuelve a ser la línea con sus « | », sin las cajas."""
+    from lnc.editor import websheet
+    from lnc.editor.websheet import markup
+
+    line = "<tabla cabecera alinear-ic sin-verticales>Nivel | <i>5</i>"
+    shown = markup._element(line, {}, "hoja.xhtml")
+    assert shown == ('<p class="tabla cabecera alinear-ic sin-verticales"><span class="lnc-cell">Nivel</span>'
+                     '<span class="lnc-bar" contenteditable="false"> | </span>'
+                     '<span class="lnc-cell" style="text-align: center"><i>5</i></span></p>'), shown
+    assert "lnc-cell" not in markup._element("Un párrafo normal.", {}, "hoja.xhtml")
+    page = websheet.page([line], {})
+    assert "display: flex" in page and 'class="lnc-bar"' in page
+    # la hoja es XHTML: un «<» en su CSS (un comentario con <p>) rompía la página entera
+    assert "<" not in markup.SHEET_CSS and "&" not in markup.SHEET_CSS
+    inner = shown[shown.index(">") + 1:-len("</p>")].replace("Nivel", "Nivel máximo")  # escrito en la celda
+    dumped = json.dumps([{"tag": "p", "attrs": {"class": "tabla cabecera alinear-ic sin-verticales"},
+                          "html": inner, "token": ""},
+                         {"tag": "p", "attrs": {"class": "tabla"}, "html": '<span class="lnc-cell"></span>'
+                          '<span class="lnc-bar" contenteditable="false"> | </span><span class="lnc-cell">x</span>',
+                          "token": ""}])
+    assert websheet.lines_of(dumped) == ("<tabla cabecera alinear-ic sin-verticales>Nivel máximo | <i>5</i>"
+                                         "\n\n<tabla>| x"), websheet.lines_of(dumped)
+
+
 def test_websheet_round_trip_and_editing_reach_the_book():
     """La hoja web carga el capítulo de un EPUB con su CSS y, sin tocar nada, vuelve con las mismas líneas. Editando
     (como el usuario, con las órdenes de la cinta): negrita, «Título 3» con su clase, Intro sin repetir el id, pegar
