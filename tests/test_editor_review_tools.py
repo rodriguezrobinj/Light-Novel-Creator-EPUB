@@ -676,31 +676,22 @@ def test_editor_merge_after_editing_next_chapter():
     assert "Capítulo 3: el final" in text and "Editado. Uno del 3." in text, text
 
 
-def test_editor_view_reading_group_zoom_width_and_font():
-    """Vista → «Lectura»: − 100 % + mueven el zoom de la hoja (también la barra de abajo), «Ancho cómodo» deja una
-    columna de unas 75 letras y «Serifa» pone Literata en la hoja; los dos se recuerdan al volver a abrir."""
-    from PySide6.QtGui import QFontInfo
-    from lnc.ventana import app
+def test_editor_view_tab_has_no_redundant_reading_group():
+    """La pestaña «Vista» no incluye la sección redundante «Lectura» (ni zoom duplicado, «Ancho cómodo» o «Serifa»);
+    el zoom de la hoja sigue funcionando desde la barra inferior."""
+    from PySide6.QtWidgets import QAbstractButton, QLabel
     B = convert.Block
     root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Texto del capítulo.")], [0])
     try:
-        wide = editor.sheet.maximumWidth()
-        plus = next(b for b in editor.win.findChildren(type(editor.zoom_reset_btn)) if b.text() == "+")
-        plus.click()
-        zoomed = editor.text_zoom.value(), editor.zoom_reset_btn.text(), editor.text_zoom_label.text()
-        editor.zoom_reset_btn.click()
-        reset = editor.text_zoom.value()
-        editor.narrow_btn.click()
-        narrow = editor.sheet.maximumWidth()
-        editor.serif_btn.click()
-        family = QFontInfo(editor.sheet.font()).family()
+        vista_index = next(n for n in range(editor.ribbon_tabs.count()) if editor.ribbon_tabs.tabText(n) == "Vista")
+        vista = editor.ribbon_pages.widget(vista_index)
+        captions = [lbl.text() for lbl in vista.findChildren(QLabel) if lbl.objectName() == "muted"]
+        buttons = [b.text() for b in vista.findChildren(QAbstractButton)]
+        editor.text_zoom.setValue(120)
+        zoomed = editor.text_zoom.value(), editor.text_zoom_label.text()
         editor.win.done(0)
-        again = app.TextEditor(window, "0", *window.section_bounds(0))
-        kept = again.narrow_btn.isChecked(), again.serif_btn.isChecked(), QFontInfo(again.sheet.font()).family()
-        again.win.done(0)
     finally:
         window.close()
-    assert zoomed == (110, "110 %", "110 %") and reset == 100, (zoomed, reset)
-    assert 350 < narrow < wide, (narrow, wide)
-    assert family == "Literata", family
-    assert kept == (True, True, "Literata"), kept
+    assert captions == ["Mostrar", "Ventana"], captions
+    assert not ({"Ancho cómodo", "Serifa", "100 %"} & set(buttons)), buttons
+    assert zoomed == (120, "120 %"), zoomed

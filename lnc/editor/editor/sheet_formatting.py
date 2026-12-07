@@ -24,6 +24,7 @@ from .formats import (
     BREAK_TAG,
     CENTERED,
     FRAMED,
+    FRAME_KIND,
     HEADING,
     HIGHLIGHT_INK,
     LEVEL,
@@ -562,6 +563,8 @@ class FormattingMixin:
             self.setTextCursor(edit)
             self.clear_format()
         edit.endEditBlock()
+        for block in blocks:
+            self.look.rehighlightBlock(block)
         cursor.setPosition(anchor)
         cursor.setPosition(position, QTextCursor.MoveMode.KeepAnchor)
         self.setTextCursor(cursor)
@@ -711,13 +714,15 @@ class FormattingMixin:
 
     def set_frame(self, kind):
         """Los párrafos de la selección en un recuadro del tipo kind (convert.BOX_KINDS, "" el de siempre), o fuera
-        de él con None. Solo texto; un deshacer."""
+        de él con None. Vale también en párrafos vacíos para empezar a escribir dentro; un deshacer."""
         cursor = self.textCursor()
         doc = self.document()
         first, last = doc.findBlock(cursor.selectionStart()), doc.findBlock(cursor.selectionEnd())
         blocks, block = [], first
         while block.isValid():
-            if _is_text(block):
+            bare = block.text().strip()
+            if (not block.blockFormat().property(HEADING) and not objects_of(block)
+                    and not (bare and convert.SCENE_BREAK.fullmatch(bare))):
                 blocks.append(block)
             if block == last:
                 break
@@ -726,14 +731,19 @@ class FormattingMixin:
             QApplication.beep()
             return
         on = kind is not None
+
+        def same_kind(other):  # otro tipo de recuadro vecino es un recuadro aparte, con sus propios márgenes
+            return bool(other.isValid() and other.blockFormat().property(FRAMED)
+                        and (other.blockFormat().property(FRAME_KIND) or "") == kind)
+
         # si se pide quitar recuadro y ninguno lo lleva, o ponerlo y ya lo llevan exactamente igual, no-op
         if not on and all(not b.blockFormat().property(FRAMED) for b in blocks):
             return
         if on and all(not b.blockFormat().property(OPENING) and not b.blockFormat().property(HEADING)
                      and b.blockFormat().objectIndex() == -1
                      and frame_format(QTextBlockFormat(b.blockFormat()),
-                                      n == 0 and not b.previous().blockFormat().property(FRAMED),
-                                      n == len(blocks) - 1 and not b.next().blockFormat().property(FRAMED),
+                                      n == 0 and not same_kind(b.previous()),
+                                      n == len(blocks) - 1 and not same_kind(b.next()),
                                       kind=kind) == b.blockFormat()
                      for n, b in enumerate(blocks)):
             return
@@ -747,14 +757,16 @@ class FormattingMixin:
                 f.clearProperty(HEADING)
                 f.clearProperty(LEVEL)
                 f.setObjectIndex(-1)  # un elemento de lista sale de ella
-                frame_format(f, n == 0 and not block.previous().blockFormat().property(FRAMED),
-                             n == len(blocks) - 1 and not block.next().blockFormat().property(FRAMED), kind=kind)
+                frame_format(f, n == 0 and not same_kind(block.previous()),
+                             n == len(blocks) - 1 and not same_kind(block.next()), kind=kind)
             else:
                 unframe_format(f)
             if f != block.blockFormat():
                 edit.setPosition(block.position())
                 edit.setBlockFormat(f)
         edit.endEditBlock()
+        for block in blocks:
+            self.look.rehighlightBlock(block)
         self.viewport().update()
 
     def is_framed(self):

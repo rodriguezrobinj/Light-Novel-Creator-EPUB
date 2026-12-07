@@ -309,6 +309,29 @@ def editor_tags(dark):
     return EDITOR[bool(dark)]
 
 
+# Colores de cada tipo de recuadro en la hoja, a la par con div.marco del EPUB (claro y oscuro)
+FRAMES = {
+    False: {
+        "": {"border": "#777777"},
+        "juego": {"bg": "#000000", "glow": "#00219b", "ink": "#ffffff"},
+        "carta": {"bg": "#fbf6e9", "border": "#b9a77f", "ink": "#3a3226"},
+        "nota": {"bg": "#f2f2f2", "border": "#8a8a8a", "ink": "#333333"},
+        "cita": {"border": "#999999"},
+    },
+    True: {
+        "": {"border": "#555555"},
+        "juego": {"bg": DARK["sheet"], "glow": "#00219b"},
+        "carta": {"border": "#555555"},
+        "nota": {"border": "#555555"},
+        "cita": {"border": "#555555"},
+    },
+}
+
+
+def frame_colors(dark):
+    return FRAMES[bool(dark)]
+
+
 # Vista de código del editor: etiquetas, atributos, valores y comentarios (las ilustraciones). 4,5:1 sobre la hoja
 # Colores de la vista «Código HTML» y «CSS», los de los editores de código (Light+ y Dark+ de VS Code)
 CODE = {False: {"tag": "#800000", "punct": "#800000", "attr": "#e50000", "value": "#0000ff", "entity": "#a31515",

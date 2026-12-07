@@ -1,27 +1,59 @@
 """CSS y JavaScript que la hoja web inyecta en Chromium (window.lnc)."""
 from .diff import DIFF_JS
 
-SHEET_CSS = """
+_PLAIN_FRAME = "p.marco:not(.juego):not(.carta):not(.nota):not(.cita)"
+
+
+def _join_frames(selector):
+    """Une párrafos seguidos del mismo tipo de recuadro en una sola caja, como div.marco en el EPUB."""
+    return (
+        f"#lnc-sheet {selector} + {selector} {{ margin-top: 0; padding-top: 0.15em; border-top: 0;"
+        " border-top-left-radius: 0; border-top-right-radius: 0; }\n"
+        f"#lnc-sheet {selector}:has(+ {selector}) {{ margin-bottom: 0; padding-bottom: 0.15em; border-bottom: 0;"
+        " border-bottom-left-radius: 0; border-bottom-right-radius: 0; }\n"
+    )
+
+
+def _game_frame_css(selector):
+    """Aspecto «Pantalla de juego» y corte de su brillo entre párrafos seguidos del mismo recuadro."""
+    return (
+        f"#lnc-sheet {selector} {{ border: 0; border-radius: 5px; background-color: #000000;"
+        " box-shadow: 0 0 10px 1px #00219b; color: #ffffff; padding: 0.6em 1.2em;"
+        " text-shadow: -1px 0 10px #004fff, -1px 0 6px #002775; }\n"
+        f"#lnc-sheet {selector}:has(+ {selector}) {{ clip-path: inset(-18px -18px 0 -18px); }}\n"
+        f"#lnc-sheet {selector} + {selector} {{ clip-path: inset(0 -18px -18px -18px); }}\n"
+        f"#lnc-sheet {selector} + {selector}:has(+ {selector}) {{ clip-path: inset(0 -18px 0 -18px); }}\n"
+    )
+
+
+GAME_BOX_CSS = _game_frame_css(_PLAIN_FRAME)
+
+SHEET_CSS = ("""
 #lnc-sheet { outline: none; min-height: 90vh; position: relative; z-index: 1; }
 #lnc-sheet .lnc-obj { user-select: none; cursor: default; opacity: 0.95; }
 #lnc-sheet .lnc-obj img { max-width: 100%; max-height: 60vh; -webkit-user-drag: none; }
 #lnc-sheet p.lnc-break { text-align: center; text-indent: 0; color: #888888; }
-#lnc-sheet p.marco { text-indent: 0; margin: 0; padding: 0.3em 0.9em; border-left: 3px double #777777;
-                     border-right: 3px double #777777; font-family: sans-serif; }
-#lnc-sheet p.marco.juego { background: #000000; color: #ffffff; border-color: #00219b; }
-#lnc-sheet p.marco.carta { background: #fbf6e9; color: #3a3226; border: 0; border-left: 1px solid #b9a77f;
-                           border-right: 1px solid #b9a77f; font-family: serif; font-style: italic; }
-#lnc-sheet p.marco.nota { background: #f2f2f2; color: #333333; border: 0; border-left: 4px solid #8a8a8a;
-                          font-size: 0.85em; }
+#lnc-sheet p.marco { text-indent: 0; text-align: left; margin: 1em 0; padding: 0.5em 0.9em;
+                     border: 3px double #777777; font-family: sans-serif; font-size: 0.95em; }
+""" + _game_frame_css("p.marco.juego") + """
+#lnc-sheet p.marco.carta { border: 1px solid #b9a77f; border-radius: 3px; background-color: #fbf6e9;
+                           color: #3a3226; font-family: serif; font-style: italic; }
+#lnc-sheet p.marco.nota { border: 0; border-left: 4px solid #8a8a8a; background-color: #f2f2f2;
+                          color: #333333; font-size: 0.85em; }
+#lnc-sheet p.marco.cita { border: 0; border-top: 1px solid #999999; border-bottom: 1px solid #999999;
+                          font-family: serif; font-size: 1.1em; font-style: italic; text-align: center; }
+#lnc-sheet p.marco.center { text-align: center; }
+#lnc-sheet p.marco.right { text-align: right; }
+""" + "".join(_join_frames(s) for s in (_PLAIN_FRAME, "p.marco.juego", "p.marco.carta", "p.marco.nota",
+                                        "p.marco.cita")) + """
 #lnc-sheet span.nota { font-size: 0.8em; color: #6b5a1e; background: #fff3cd; border-radius: 3px; padding: 0 0.3em; }
 #lnc-sheet span.nota::before { content: "Nota: "; font-weight: bold; }
 #lnc-sheet [style*="lnc-mono"] { font-family: Consolas, monospace !important; }
 #lnc-sheet p.tabla { text-indent: 0; margin: 0; padding: 0.15em 0.5em; font-family: monospace;
                      background: #f3f3f3; border-left: 1px solid #bbbbbb; border-right: 1px solid #bbbbbb; }
 #lnc-sheet p.tabla.cabecera { font-weight: bold; background: #e6e6e6; border-top: 1px solid #bbbbbb; }
-#lnc-sheet p.marco.cita { border: 0; font-family: serif; font-style: italic; font-size: 1.1em; text-align: center; }
 html { background: #ffffff; } body { margin: 24px 36px !important; }
-"""
+""")
 
 # Funciones de la hoja: estado para la cinta, órdenes de formato, limpieza al pegar y atajos de Word en español
 SHEET_JS = DIFF_JS + r"""

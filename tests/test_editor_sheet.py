@@ -646,6 +646,136 @@ def test_editor_frame_kinds_reach_the_epub():
     assert "div.marco.carta" in css and not convert.check_epub(out), convert.check_epub(out)
 
 
+def test_editor_frame_works_on_empty_paragraph():
+    """«Recuadro ▾» también crea (y quita) un recuadro en un párrafo vacío para poder empezar a escribir dentro,
+    conservando la exclusión de títulos y separadores de escena."""
+    from lnc.qt import qtk
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(0, "# Capítulo 1"), (1, "Antes."), (2, "* * *"), (3, "Después.")], {})
+    doc = sheet.document()
+    c = sheet.textCursor()
+    c.setPosition(doc.findBlockByNumber(1).position() + len("Antes."))
+    sheet.setTextCursor(c)
+    sheet.split_here()  # párrafo 2 vacío tras «Antes.»
+    empty = doc.findBlockByNumber(2)
+    assert empty.text() == "" and not sheet.is_framed()
+
+    # Quitar recuadro cuando no hay ninguno es no-op
+    sheet.set_frame(None)
+    assert not sheet.is_framed()
+
+    # Crear recuadro «Pantalla de juego» en el párrafo vacío, pintarlo (fondo oscuro + brillo azul) y escribir dentro
+    sheet.set_frame("juego")
+    assert sheet.is_framed() and empty.blockFormat().property(editor.FRAME_KIND) == "juego"
+    sheet.resize(500, 400)
+    image = sheet.viewport().grab().toImage()
+    back = image.pixelColor(5, 5)
+    dark_fill = sum(image.pixelColor(250, y).lightness() < 30 for y in range(image.height()))
+    blue_glow = sum(image.pixelColor(250, y).blue() > image.pixelColor(250, y).red() + 20 for y in range(image.height()))
+    assert dark_fill >= 10 and blue_glow >= 2, (dark_fill, blue_glow)
+
+    # Cambiar de tipo y quitar recuadro aún en vacío
+    sheet.set_frame("carta")
+    assert empty.blockFormat().property(editor.FRAME_KIND) == "carta"
+    sheet.set_frame(None)
+    assert not sheet.is_framed()
+
+    # Volver a poner «juego» en el vacío y escribir texto dentro
+    sheet.set_frame("juego")
+    sheet.textCursor().insertText("[Nivel 10]")
+    assert "<marco juego>[Nivel 10]" in sheet.content(), sheet.content()
+
+    # Títulos y separadores de escena siguen sin poder meterse en recuadro
+    sheet.setTextCursor(QTextCursor(doc.findBlockByNumber(0)))
+    sheet.set_frame("juego")
+    assert not sheet.is_framed()
+    sheet.setTextCursor(QTextCursor(doc.findBlockByNumber(3)))  # «* * *»
+    sheet.set_frame("juego")
+    assert not sheet.is_framed()
+
+
+def test_editor_frame_kinds_match_epub_in_sheet_and_websheet():
+    """Cada tipo de recuadro (juego, carta, nota, cita, sencillo y box_style «Pantalla de juego») se dibuja en la
+    hoja y en la hoja web con el mismo estilo que en el EPUB, tanto en claro como en oscuro, y deshacer lo revierte."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCharFormat, QTextCursor, QTextFormat
+
+    from lnc.editor import editor, websheet
+    from lnc.qt import qtk
+
+    qtk.app()
+
+    def render(line, dark=False, box_style="Sencillo"):
+        sheet = editor.Sheet()
+        sheet.dark = dark
+        sheet.box_style = box_style
+        sheet.set_content([(1, line)], {})
+        sheet.resize(500, 200)
+        sheet.show()
+        sheet.settle_shown()
+        img = sheet.viewport().grab().toImage()
+        block = sheet.document().firstBlock()
+        fmts = [QTextCharFormat(r.format) for r in block.layout().formats()]
+        align = block.blockFormat().alignment()
+        content = sheet.content()
+        sheet.close()
+        return img, fmts, align, content
+
+    # 1. Pantalla de juego: fondo negro + brillo azul + texto blanco en claro; también con box_style por defecto
+    for line, style in (("<marco juego>Hola", "Sencillo"), ("<marco>Hola", "Pantalla de juego")):
+        img, fmts, _, _ = render(line, dark=False, box_style=style)
+        assert any(img.pixelColor(250, y).lightness() < 20 for y in range(img.height()))
+        assert any(img.pixelColor(250, y).blue() > img.pixelColor(250, y).red() + 20 for y in range(img.height()))
+        assert any(f.foreground().color().name() == "#ffffff" for f in fmts), fmts
+
+    # 2. Carta: fondo crema (#fbf6e9), cursiva con serifa y color oscuro en claro
+    img, fmts, _, _ = render("<marco carta>Querida amiga.", dark=False)
+    assert any(img.pixelColor(250, y).name() == "#fbf6e9" for y in range(img.height()))
+    assert any(f.fontItalic() and f.foreground().color().name() == "#3a3226" for f in fmts), fmts
+
+    # 3. Nota del traductor: fondo gris (#f2f2f2), barra izquierda de 4 px y letra más pequeña
+    img, fmts, _, _ = render("<marco nota>NT: aclaración.", dark=False)
+    assert any(img.pixelColor(250, y).name() == "#f2f2f2" for y in range(img.height()))
+    assert any(img.pixelColor(51, y).name() == "#8a8a8a" for y in range(img.height()))
+    assert any(f.property(QTextFormat.Property.FontSizeAdjustment) == -1 for f in fmts), fmts
+
+    # 4. Cita destacada: dos rayas horizontales (arriba y abajo), centrada (sin ensuciar dump), cursiva y mayor
+    img, fmts, align, content = render("<marco cita>Una cita.", dark=False)
+    back = img.pixelColor(5, 5)
+    long = [y for y in range(img.height()) if sum(img.pixelColor(x, y) != back for x in range(60, 440, 4)) > 80]
+    assert len(long) == 2, long
+    assert align & Qt.AlignmentFlag.AlignHCenter and content == "<marco cita>Una cita.", (align, content)
+    assert any(f.fontItalic() and f.property(QTextFormat.Property.FontSizeAdjustment) == 1 for f in fmts), fmts
+
+    # 5. Deshacer set_frame limpia el formato visual de Look y la alineación centrada de cita
+    sheet = editor.Sheet()
+    sheet.dark = False
+    sheet.set_content([(1, "Uno."), (2, "Dos.")], {})
+    sheet.setTextCursor(QTextCursor(sheet.document().findBlockByNumber(0)))
+    sheet.set_frame("juego")
+    sheet.setTextCursor(QTextCursor(sheet.document().findBlockByNumber(1)))
+    sheet.set_frame("cita")
+    b1 = sheet.document().findBlockByNumber(1)
+    assert b1.blockFormat().topMargin() == editor.FRAME_PAD  # tipo distinto al vecino: recuadro aparte
+    assert b1.blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter
+    sheet.undo()
+    assert not (b1.blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter)
+    assert not any(r.format.fontItalic() for r in b1.layout().formats())
+
+    # 6. Hoja web: SHEET_CSS y GAME_BOX_CSS reproducen los estilos del EPUB y unen párrafos seguidos del mismo tipo
+    for needle in ("box-shadow: 0 0 10px 1px #00219b", "text-shadow: -1px 0 10px #004fff",
+                   "border: 1px solid #b9a77f", "border-left: 4px solid #8a8a8a",
+                   "border-top: 1px solid #999999", "p.marco.juego + p.marco.juego",
+                   "p.marco.carta:has(+ p.marco.carta)"):
+        assert needle in websheet.SHEET_CSS, needle
+    assert "box-shadow: 0 0 10px 1px #00219b" in websheet.GAME_BOX_CSS
+
+
 def test_editor_table_columns_line_up_like_the_epub():
     """Las filas de una tabla en la hoja van en columnas iguales, como en el EPUB: la raya entre celdas cae en el
     mismo sitio en todas (en la mitad con dos columnas) aunque sus textos midan distinto."""

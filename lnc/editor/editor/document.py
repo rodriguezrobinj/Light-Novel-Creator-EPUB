@@ -166,8 +166,9 @@ def align_format(f, how=None):
             f.setProperty(prop, True)
         else:
             f.clearProperty(prop)
-    f.setAlignment({"center": Qt.AlignmentFlag.AlignHCenter, "right": Qt.AlignmentFlag.AlignRight}.get(
-        how, Qt.AlignmentFlag.AlignLeft))
+    default = (Qt.AlignmentFlag.AlignHCenter
+               if f.property(FRAMED) and f.property(FRAME_KIND) == "cita" else Qt.AlignmentFlag.AlignLeft)
+    f.setAlignment({"center": Qt.AlignmentFlag.AlignHCenter, "right": Qt.AlignmentFlag.AlignRight}.get(how, default))
     return f
 
 
@@ -197,6 +198,11 @@ def frame_format(f, first=False, last=False, sub=False, kind=None):
     f.setProperty(FRAMED, True)
     if kind is not None:
         f.setProperty(FRAME_KIND, kind)
+    actual = f.property(FRAME_KIND) or ""
+    if actual == "cita" and not f.property(RIGHTED):
+        f.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+    elif not f.property(CENTERED) and not f.property(RIGHTED):
+        f.setAlignment(Qt.AlignmentFlag.AlignLeft)
     f.setLeftMargin(FRAME_PAD + (SUB if sub else 0))
     f.setRightMargin(FRAME_PAD)
     f.setTopMargin(FRAME_PAD if first else FRAME_GAP)
@@ -219,6 +225,8 @@ def unframe_format(f):
     """Saca el párrafo del recuadro: sus márgenes de párrafo normal."""
     f.clearProperty(FRAMED)
     f.clearProperty(FRAME_KIND)
+    if not f.property(CENTERED) and not f.property(RIGHTED):
+        f.setAlignment(Qt.AlignmentFlag.AlignLeft)
     f.setLeftMargin(0)
     f.setRightMargin(0)
     f.setTopMargin(0)

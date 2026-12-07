@@ -4,11 +4,12 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QSyntaxHighlighter, QTextCharFormat, QTextFormat
 
 from lnc.motor import convert
+from lnc.qt import theme
 from lnc.qt.qtk import u16
 
 from .changes import Changes, group_changes, mark_changes, original_group, removed_pieces, settle, watch_groups
 from .document import _matches, block_lines, compared, deleted_paragraphs, format_spans, objects_of, plain_line, removed_text
-from .formats import BOOK_LOOK, HEADING, LEVEL, NOTE, SIZES, TABLE_PAD, TABLE_ROW
+from .formats import BOOK_LOOK, FRAMED, FRAME_KIND, HEADING, LEVEL, MONO, NOTE, SIZES, TABLE_PAD, TABLE_ROW
 
 REPAINT_BATCH = 40  # párrafos subrayados por tanda (Look._repaint)
 
@@ -22,6 +23,8 @@ class Look(QSyntaxHighlighter):
         self.unknown = set()
         self.jobs = {"spell": 0, "changes": 0}  # tanda de repintado en curso de cada cosa (_repaint)
         self.tags = {}
+        self.dark = False  # tema oscuro de la hoja: colores de los recuadros como en el EPUB oscuro
+        self.box_style = "Sencillo"  # aspecto del recuadro por defecto (convert.BOX_STYLES)
         self.changes = None  # color con que se subraya lo puesto en cada párrafo cambiado; None: no se marca
         self.removed = None  # color de lo quitado, tachado en su sitio (theme.mark_colors)
         self.painting = False  # repintando: el documento avisa de un cambio que no lo es (Sheet.forget)
@@ -145,6 +148,38 @@ class Look(QSyntaxHighlighter):
             f = QTextCharFormat()
             f.setForeground(self.color("scene"))
             self.setFormat(0, at(len(text)), f)
+        elif block.blockFormat().property(FRAMED):
+            kind = block.blockFormat().property(FRAME_KIND) or (
+                "juego" if self.box_style == "Pantalla de juego" else "")
+            style = theme.frame_colors(self.dark).get(kind, {})
+            f = QTextCharFormat()
+            if "ink" in style:
+                f.setForeground(QColor(style["ink"]))
+            if kind == "carta":
+                f.setFontFamilies(["Georgia", "Times New Roman", "serif"])
+                f.setFontItalic(True)
+            elif kind == "nota":
+                f.setProperty(QTextFormat.Property.FontSizeAdjustment, -1)
+            elif kind == "cita":
+                f.setFontFamilies(["Georgia", "Times New Roman", "serif"])
+                f.setFontItalic(True)
+                f.setProperty(QTextFormat.Property.FontSizeAdjustment, 1)
+            if not f.isEmpty():
+                # Conserva el color explícito (enlace, color elegido) y la letra monoespaciada (<code>)
+                it = block.begin()
+                while not it.atEnd():
+                    frag = it.fragment()
+                    it += 1
+                    cf = frag.charFormat()
+                    if cf.isImageFormat():
+                        continue
+                    piece = QTextCharFormat(f)
+                    if cf.foreground().style() != Qt.BrushStyle.NoBrush:
+                        piece.clearForeground()
+                    if cf.property(MONO) or cf.fontFamilies():
+                        piece.clearProperty(QTextFormat.Property.FontFamilies)
+                    if not piece.isEmpty():
+                        self.setFormat(frag.position() - block.position(), frag.length(), piece)
         for m in NOTE.finditer(text):
             f = QTextCharFormat()
             f.setForeground(self.color("mark"))

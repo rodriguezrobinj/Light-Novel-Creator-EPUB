@@ -207,6 +207,8 @@ class WebMixin:
         if "webview" in self.pending:  # una carga para ver, pendiente: esta la sustituye
             qtk.cancel(self.pending.pop("webview"))
         css = faithful.HORIZONTAL_CSS if self.app.book.vertical and self.app.horizontal_var.get() else ""
+        if self.app.box_style_var.get() == "Pantalla de juego":
+            css += websheet.GAME_BOX_CSS
         text = websheet.page(lines, objects, head, body, path, css)
         self.note_scripts(files.get(path))  # el archivo original del capítulo: su head ya va sin <script>
         self.web_gen = getattr(self, "web_gen", 0) + 1
