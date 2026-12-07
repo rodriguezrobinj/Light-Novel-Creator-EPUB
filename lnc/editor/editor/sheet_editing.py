@@ -26,10 +26,10 @@ from .document import (
     shape_format,
     side_of,
     source_of,
-    table_format,
     unframe_format,
     validate_line,
 )
+from .sheet_tables import table_of
 from .formats import (
     BOOK_LOOK,
     CANON,
@@ -41,7 +41,6 @@ from .formats import (
     ORIGINAL,
     SOURCE,
     SPACE,
-    TABLE_ROW,
     _plain_format,
     paragraph_look,
 )
@@ -406,7 +405,7 @@ class EditingMixin:
     def split_here(self):
         """Enter: parte el párrafo; el nuevo hereda su origen (el PDF sigue mostrando su página)."""
         cursor = self.textCursor()
-        if cursor.blockFormat().property(TABLE_ROW) and not cursor.hasSelection():
+        if table_of(cursor.block()) is not None and not cursor.hasSelection():
             self.new_table_row()
             return
         cursor.beginEditBlock()
@@ -418,58 +417,6 @@ class EditingMixin:
             cursor.insertBlock()
         cursor.endEditBlock()
         self.setTextCursor(cursor)
-
-    def new_table_row(self):
-        """Enter en una fila de tabla: una fila nueva debajo con las mismas celdas, vacías, y el cursor en la primera
-        (partir la fila dejaba media fila de una celda, separada de la tabla). En la última fila vacía, como en una
-        lista de Word: sale de la tabla y queda un párrafo normal. Un deshacer."""
-        cursor = self.textCursor()
-        block = cursor.block()
-        row, text = block.blockFormat().property(TABLE_ROW), block.text()
-        below = block.next().isValid() and bool(block.next().blockFormat().property(TABLE_ROW))
-        cursor.beginEditBlock()
-        if not text.replace("|", "").strip() and not below and block.previous().blockFormat().property(TABLE_ROW):
-            cursor.setPosition(block.position())
-            cursor.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
-            cursor.removeSelectedText()
-            f = QTextBlockFormat()
-            f.setBottomMargin(SPACE)
-            if source_of(block) is not None:
-                f.setProperty(SOURCE, source_of(block))
-            cursor.setBlockFormat(f)
-        else:
-            head, options = convert.table_options(row)
-            cells = len(convert.TABLE_CELL.findall(text)) + 1
-            # la fila nueva no es cabecera y lleva la alineación de cada celda de la de arriba
-            new = convert.table_align(False, convert.with_cell_aligns(options, convert.cell_aligns(options, cells)))
-            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
-            f = QTextBlockFormat()
-            if source_of(block) is not None:
-                f.setProperty(SOURCE, source_of(block))
-            cursor.insertBlock(table_format(f, new, last=not below), _plain_format())
-            start = cursor.position()
-            cursor.insertText(" | ".join([""] * cells))
-            cursor.setPosition(start)
-        self.settle_rows(block)
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        self.look.rehighlightBlock(cursor.block())
-
-    def settle_rows(self, block):
-        """Espacio de párrafo debajo solo de la última fila de la tabla de block (o de la de encima): tras añadir o
-        quitar filas, una del medio lo guardaba y la tabla se veía partida."""
-        while block.isValid() and not block.blockFormat().property(TABLE_ROW) and block.previous().isValid():
-            block = block.previous()
-        while block.previous().isValid() and block.previous().blockFormat().property(TABLE_ROW):
-            block = block.previous()
-        edit = QTextCursor(self.document())
-        while block.isValid() and block.blockFormat().property(TABLE_ROW):
-            last = not (block.next().isValid() and block.next().blockFormat().property(TABLE_ROW))
-            f = block.blockFormat()
-            if f.bottomMargin() != table_format(QTextBlockFormat(f), f.property(TABLE_ROW), last).bottomMargin():
-                edit.setPosition(block.position())
-                edit.setBlockFormat(table_format(f, f.property(TABLE_ROW), last))
-            block = block.next()
 
     def insert_break(self):
         """Separador de escena escrito, como párrafo propio tras el del cursor."""

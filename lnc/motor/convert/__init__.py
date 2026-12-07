@@ -200,6 +200,7 @@ from .markup import (
     shown_text,
     split_prefix,
     table_align,
+    table_cells,
     table_options,
     table_row,
     with_cell_aligns,

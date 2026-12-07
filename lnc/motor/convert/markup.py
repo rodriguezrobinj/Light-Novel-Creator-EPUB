@@ -187,18 +187,24 @@ def table_row(body, head=False, options=(), first=True, last=True):
     número de columnas casen unas con otras (el escritor fiel parchea párrafo a párrafo, sin agruparlos). options:
     las de TABLE_OPTIONS, en estilo de cada celda; first/last: si es la primera o la última fila de su tabla."""
     tag = "th" if head else "td"
-    parts = TABLE_CELL.split(body)
+    parts = table_cells(body)
     codes = cell_aligns(options, len(parts))
+    cells = [f"<{tag}{_cell_style(options, first, last, n == 0, n == len(parts) - 1, codes[n])}>{cell}</{tag}>"
+             for n, cell in enumerate(parts)]
+    return f'<table class="tabla"><tr>{"".join(cells)}</tr></table>'
+
+
+def table_cells(body):
+    """Celdas de una fila de tabla del editor («Nivel | <b>5</b>»), cada una con sus etiquetas cerradas: una negrita
+    que cruza celdas («<b>A | B</b>», Ctrl+B en la fila entera) se cierra y se reabre en cada una (partida tal cual
+    daba <td><b>A</td><td>B</b></td>, XHTML roto)."""
     cells, carried = [], ""
-    for n, cell in enumerate(parts):
-        # una negrita que cruza celdas («<b>A | B</b>», Ctrl+B en la fila entera) se cierra y se reabre en cada una:
-        # partida tal cual daba <td><b>A</td><td>B</b></td>, XHTML roto
+    for cell in TABLE_CELL.split(body):
         cell = carried + cell.strip()
         opened = _unclosed(cell)
-        style = _cell_style(options, first, last, n == 0, n == len(parts) - 1, codes[n])
-        cells.append(f"<{tag}{style}>{cell}{''.join(f'</{name}>' for name, _ in reversed(opened))}</{tag}>")
+        cells.append(cell + "".join(f"</{name}>" for name, _ in reversed(opened)))
         carried = "".join(whole for _, whole in opened)
-    return f'<table class="tabla"><tr>{"".join(cells)}</tr></table>'
+    return cells
 
 
 def _cell_style(options, first, last, left, right, code="i"):
