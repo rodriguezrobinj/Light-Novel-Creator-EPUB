@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/logo.svg" alt="LightScriptor" width="112" height="112" />
+
 # LightScriptor
 
 **Aplicación de escritorio para Windows diseñada para convertir, editar, traducir y maquetar novelas ligeras en libros EPUB profesionales.**
