@@ -510,7 +510,7 @@ def chevron(color, up=False, turn=0):
     """PNG de la flecha ▾ de las listas (▴ con up, la de subir de las casillas de números; ◂/▸ girada 90/-90 grados,
     la de los meses del calendario), del color dado: el QSS solo la pone con un archivo de imagen."""
     name = f"chevron-{'up-' if up else ''}{f'{turn}-' if turn else ''}{color.lstrip('#')}.png"
-    path = Path(tempfile.gettempdir()) / "LightNovelCreator" / name
+    path = Path(tempfile.gettempdir()) / "LightScriptor" / name
     if not path.exists():
         image = QImage(24, 24, QImage.Format.Format_ARGB32)  # al doble: nítida con zoom de Windows
         image.fill(Qt.GlobalColor.transparent)

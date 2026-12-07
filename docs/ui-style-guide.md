@@ -1,6 +1,6 @@
 # Guía de estilo de la interfaz
 
-Formato fijo de «Light Novel Creator»: antes de decidir un color, un margen o un icono, mira aquí. Los
+Formato fijo de «LightScriptor»: antes de decidir un color, un margen o un icono, mira aquí. Los
 valores viven en `theme.py` (colores, `SPACE`, `FONT`, `DIALOG`, `ICONS`); esta guía dice cuándo usar
 cada uno. `test_style_guide_tokens_icons_and_no_loose_colors` falla si entra un emoji o un color suelto.
 

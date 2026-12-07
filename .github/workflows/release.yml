@@ -50,26 +50,26 @@ jobs:
           $content = (Get-Content lnc/util/updater.py -Raw -Encoding utf8) -replace 'APP_VERSION = "[^"]+"', ('APP_VERSION = "' + $ver + '"')
           [System.IO.File]::WriteAllText((Resolve-Path lnc/util/updater.py).Path, $content, [System.Text.UTF8Encoding]::new($false))
           Select-String -Path lnc/util/updater.py -Pattern '^APP_VERSION ='
-      - run: python -m PyInstaller --noconfirm "PDF a EPUB.spec"
+      - run: python -m PyInstaller --noconfirm "LightScriptor.spec"
       - name: Comprobar Chromium en el .exe
         timeout-minutes: 5
         shell: pwsh
         run: |
           $r = Join-Path $env:RUNNER_TEMP "chromium.txt"
-          $p = Start-Process "dist\Light Novel Creator\PDF a EPUB.exe" -ArgumentList "--comprobar-chromium", "`"$r`"" -PassThru -Wait
+          $p = Start-Process "dist\LightScriptor\LightScriptor.exe" -ArgumentList "--comprobar-chromium", "`"$r`"" -PassThru -Wait
           $out = Get-Content $r -Encoding utf8 -ErrorAction SilentlyContinue
           "codigo=$($p.ExitCode) $out"
           if ($p.ExitCode -ne 0 -or -not ("$out" -match '^ok')) { exit 1 }
       - name: Armar el zip portable
         shell: pwsh
         run: |
-          $dir = "portable-zip\LightNovelCreator"
+          $dir = "portable-zip\LightScriptor"
           New-Item -ItemType Directory -Force "$dir\datos" | Out-Null
-          Copy-Item "dist\Light Novel Creator\*" $dir -Recurse
+          Copy-Item "dist\LightScriptor\*" $dir -Recurse
           Copy-Item portable\LEEME.txt, LICENSE $dir
           # 7-Zip y no Compress-Archive: este pierde la carpeta vacía datos/, y sin ella la app escribe en %APPDATA%
-          Push-Location portable-zip; 7z a -tzip ..\LightNovelCreator-portable.zip LightNovelCreator | Out-Null; Pop-Location
-          7z l LightNovelCreator-portable.zip | Select-String "datos|LEEME|LICENSE|PDF a EPUB.exe"
+          Push-Location portable-zip; 7z a -tzip ..\LightScriptor-portable.zip LightScriptor | Out-Null; Pop-Location
+          7z l LightScriptor-portable.zip | Select-String "datos|LEEME|LICENSE|LightScriptor.exe"
       - name: Compilar el instalador (Inno Setup)
         id: installer
         shell: pwsh
@@ -82,10 +82,10 @@ jobs:
           }
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $ver = $env:GITHUB_REF_NAME -replace '^v', ''
-            $outName = "LightNovelCreator_${ver}_x64-setup"
+            $outName = "LightScriptor_${ver}_x64-setup"
           } else {
             $ver = "0.0.0-dev"
-            $outName = "LightNovelCreator_dev_x64-setup"
+            $outName = "LightScriptor_dev_x64-setup"
           }
           # VersionInfoVersion en Windows exige 4 números (A.B.C.D)
           $parts = @(([regex]::Match($ver, '^\d+(\.\d+){0,3}').Value -split '\.') | Where-Object { $_ -ne '' })
@@ -100,7 +100,7 @@ jobs:
       - name: Generar sumas SHA-256
         shell: pwsh
         run: |
-          $files = @("${{ steps.installer.outputs.path }}", "LightNovelCreator-portable.zip")
+          $files = @("${{ steps.installer.outputs.path }}", "LightScriptor-portable.zip")
           $lines = foreach ($f in $files) {
             $item = Get-Item $f
             $hash = (Get-FileHash $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -114,26 +114,26 @@ jobs:
         with:
           subject-path: |
             ${{ steps.installer.outputs.path }}
-            LightNovelCreator-portable.zip
+            LightScriptor-portable.zip
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'workflow_dispatch'
         with:
-          name: LightNovelCreator-setup
+          name: LightScriptor-setup
           path: |
             ${{ steps.installer.outputs.path }}
             SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'workflow_dispatch'
         with:
-          name: LightNovelCreator-portable
+          name: LightScriptor-portable
           path: |
-            LightNovelCreator-portable.zip
+            LightScriptor-portable.zip
             SHA256SUMS.txt
       - name: Publicar la pre-release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" "${{ steps.installer.outputs.path }}" LightNovelCreator-portable.zip SHA256SUMS.txt --title "${{ github.ref_name }} — versión de prueba" --prerelease --generate-notes --verify-tag
+        run: gh release create "${{ github.ref_name }}" "${{ steps.installer.outputs.path }}" LightScriptor-portable.zip SHA256SUMS.txt --title "${{ github.ref_name }} — versión de prueba" --prerelease --generate-notes --verify-tag
 
   winget:
     needs: release
@@ -148,7 +148,7 @@ jobs:
         if: env.WINGET_TOKEN != ''
         uses: vedantmgoyal9/winget-releaser@v2
         with:
-          identifier: rodriguezrobinj.LightNovelCreator
+          identifier: rodriguezrobinj.LightScriptor
           # La release es pre-release: sin la etiqueta explícita buscaría la última estable
           release-tag: ${{ github.ref_name }}
           installers-regex: '_x64-setup\.exe$'

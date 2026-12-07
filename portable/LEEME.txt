@@ -1,11 +1,11 @@
-Light Novel Creator EPUB - versión portable
-===========================================
+LightScriptor - versión portable
+================================
 
 Convierte los PDF de novelas ligeras en libros EPUB.
 
 Uso
 ---
-1. Abre "PDF a EPUB.exe".
+1. Abre "LightScriptor.exe".
 2. Arrastra un PDF a la ventana, revisa los capítulos y pulsa "Generar EPUB...".
 
 No hace falta instalar nada. Funciona en Windows 10 y 11 de 64 bits.
@@ -24,7 +24,7 @@ tus ajustes.
 
 Código, errores y sugerencias
 -----------------------------
-https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB
+https://github.com/rodriguezrobinj/LightScriptor
 
 Licencia GNU AGPL v3 (archivo LICENSE). El código fuente completo está en
 la dirección de arriba.

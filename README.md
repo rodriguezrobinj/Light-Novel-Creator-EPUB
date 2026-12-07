@@ -1,6 +1,6 @@
 <div align="center">
 
-# Light Novel Creator EPUB
+# LightScriptor
 
 **Aplicación de escritorio para Windows diseñada para convertir, editar, traducir y maquetar novelas ligeras en libros EPUB profesionales.**
 
@@ -8,8 +8,8 @@
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](#ejecutar-y-compilar-desde-el-código)
 [![Interfaz](https://img.shields.io/badge/Qt%206-PySide6%20%2B%20Chromium-41CD52?logo=qt&logoColor=white)](#arquitectura-del-proyecto)
 [![Licencia](https://img.shields.io/badge/Licencia-GNU%20AGPL%20v3-blue.svg)](LICENSE)
-[![Tests](https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/actions/workflows/tests.yml/badge.svg)](https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/actions/workflows/tests.yml)
-[![Releases](https://img.shields.io/github/v/release/rodriguezrobinj/Light-Novel-Creator-EPUB?label=Release&color=success)](https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases)
+[![Tests](https://github.com/rodriguezrobinj/LightScriptor/actions/workflows/tests.yml/badge.svg)](https://github.com/rodriguezrobinj/LightScriptor/actions/workflows/tests.yml)
+[![Releases](https://img.shields.io/github/v/release/rodriguezrobinj/LightScriptor?label=Release&color=success)](https://github.com/rodriguezrobinj/LightScriptor/releases)
 
 [Características](#características-principales) · [Descargar y usar](#descargar-y-usar) · [Perfiles de salida](#perfiles-y-formatos) · [Atajos](#atajos-de-teclado) · [Desarrollo](#ejecutar-y-compilar-desde-el-código) · [Arquitectura](#arquitectura-del-proyecto) · [Apoyar](#apoyar-el-proyecto) · [Licencia](#licencia-y-atribuciones)
 
@@ -17,7 +17,7 @@
 
 ---
 
-**Light Novel Creator EPUB** transforma archivos **PDF** de novelas ligeras (especialmente traducciones al español) en libros **EPUB** con texto fluido que se adaptan con limpieza a cualquier pantalla —celular, e-reader, tablet o computadora—, y también permite **abrir y editar archivos EPUB existentes sin pérdida** de su maquetación original.
+**LightScriptor** transforma archivos **PDF** de novelas ligeras (especialmente traducciones al español) en libros **EPUB** con texto fluido que se adaptan con limpieza a cualquier pantalla —celular, e-reader, tablet o computadora—, y también permite **abrir y editar archivos EPUB existentes sin pérdida** de su maquetación original.
 
 Reúne en un solo flujo todo el proceso editorial de una novela ligera: análisis automático del diseño, OCR para títulos gráficos, edición visual tipo Word con vista previa real en Chromium, corrección ortográfica y de calidad, traducción asistida por IA o traductores clásicos, gestión de series y exportación lista para cada lector.
 
@@ -60,24 +60,24 @@ Reúne en un solo flujo todo el proceso editorial de una novela ligera: análisi
 
 > Compatible con **Windows 10 y Windows 11 (64 bits)**. No requiere Python.
 
-Ve a la sección de [**Releases**](https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases) y elige el formato que prefieras:
+Ve a la sección de [**Releases**](https://github.com/rodriguezrobinj/LightScriptor/releases) y elige el formato que prefieras:
 
 ### Instalador (recomendado)
-1. Descarga **`LightNovelCreator_<versión>_x64-setup.exe`** y ejecútalo.
+1. Descarga **`LightScriptor_<versión>_x64-setup.exe`** y ejecútalo.
 2. Por defecto instala para tu usuario (sin pedir permisos de administrador), crea el acceso directo en el Menú Inicio y registra la app en **«Abrir con…»** para archivos PDF y EPUB.
-3. Tus preferencias, memoria de series y cachés se guardan en `%APPDATA%\PDF a EPUB` y se conservan al actualizar a nuevas versiones.
+3. Tus preferencias, memoria de series y cachés se guardan en `%APPDATA%\LightScriptor` (migrando automáticamente desde `%APPDATA%\PDF a EPUB` si actualizas desde una versión anterior) y se conservan al actualizar.
 4. **Actualizaciones automáticas**: la aplicación comprueba una vez al día si hay una versión nueva en GitHub (configurable en **Opciones › Inicio** y manual en **Herramientas › Buscar actualizaciones…**), verifica su suma `SHA-256` contra `SHA256SUMS.txt` y aplica el instalador automáticamente.
 
 ### Versión portable (sin instalación)
-1. Descarga **`LightNovelCreator-portable.zip`** y descomprime la carpeta completa en cualquier ubicación (incluida una memoria USB), manteniendo `PDF a EPUB.exe` junto a su carpeta `_internal`.
-2. Ejecuta **`PDF a EPUB.exe`** y arrastra un archivo **PDF** o **EPUB** a la ventana.
+1. Descarga **`LightScriptor-portable.zip`** y descomprime la carpeta completa en cualquier ubicación (incluida una memoria USB), manteniendo `LightScriptor.exe` junto a su carpeta `_internal`.
+2. Ejecuta **`LightScriptor.exe`** y arrastra un archivo **PDF** o **EPUB** a la ventana.
 
 > [!NOTE]
 > **Aviso de Windows SmartScreen**: al no estar firmado con un certificado comercial, Windows puede mostrar *«Windows protegió su PC»*. Pulsa **Más información** y luego **Ejecutar de todas formas**. El primer arranque puede tardar unos segundos.
 
 ### Datos y archivos generados
-- **Versión instalada**: guarda las preferencias (`ajustes.json`), la memoria de series, las cachés y el registro (`registro.log`) en `%APPDATA%\PDF a EPUB`.
-- **Versión portable (carpeta `datos` junto al `.exe`)**: guarda toda la configuración dentro de `datos`, así puedes llevar la carpeta completa a otro equipo o USB. Si eliminas `datos`, pasa a usar `%APPDATA%\PDF a EPUB`.
+- **Versión instalada**: guarda las preferencias (`ajustes.json`), la memoria de series, las cachés y el registro (`registro.log`) en `%APPDATA%\LightScriptor`.
+- **Versión portable (carpeta `datos` junto al `.exe`)**: guarda toda la configuración dentro de `datos`, así puedes llevar la carpeta completa a otro equipo o USB. Si eliminas `datos`, pasa a usar `%APPDATA%\LightScriptor`.
 - Junto a cada libro abierto, el programa guarda su archivo de revisión (`<archivo>.lnepub.json`) y el EPUB o PDF generado.
 
 ---
@@ -152,8 +152,8 @@ Ve a la sección de [**Releases**](https://github.com/rodriguezrobinj/Light-Nove
 ### Instalación y ejecución
 
 ```powershell
-git clone https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB.git
-cd Light-Novel-Creator-EPUB
+git clone https://github.com/rodriguezrobinj/LightScriptor.git
+cd LightScriptor
 
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
@@ -179,26 +179,26 @@ La suite incluye más de 700 pruebas automatizadas en [`tests/`](tests/), un arc
 ### Compilar el ejecutable, instalador y paquete portable
 
 ```powershell
-.venv\Scripts\python.exe -m PyInstaller --noconfirm "PDF a EPUB.spec"
+.venv\Scripts\python.exe -m PyInstaller --noconfirm "LightScriptor.spec"
 ```
 
-- El ejecutable se genera en modo carpeta dentro de `dist\Light Novel Creator\` (`PDF a EPUB.exe` junto a `_internal\`, optimizado para el arranque rápido con Chromium).
+- El ejecutable se genera en modo carpeta dentro de `dist\LightScriptor\` (`LightScriptor.exe` junto a `_internal\`, optimizado para el arranque rápido con Chromium).
 - **Para compilar el instalador (`setup.exe`)** con [Inno Setup 6](https://jrsoftware.org/isinfo.php):
   ```powershell
   & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.5.0 /DAppNumericVersion=0.5.0.0 installer\setup.iss
   ```
-  El instalador queda en `dist\installer\LightNovelCreator_0.5.0_x64-setup.exe`.
-- **Para armar el `.zip` portable**: copia el contenido de `dist\Light Novel Creator\` junto con `portable\LEEME.txt` y `LICENSE`, crea dentro una carpeta vacía llamada `datos` y comprime la carpeta resultante.
+  El instalador queda en `dist\installer\LightScriptor_0.5.0_x64-setup.exe`.
+- **Para armar el `.zip` portable**: copia el contenido de `dist\LightScriptor\` junto con `portable\LEEME.txt` y `LICENSE`, crea dentro una carpeta vacía llamada `datos` y comprime la carpeta resultante.
 
 ### Integración continua y versiones
 
 - **Tests** ([`tests.yml`](.github/workflows/tests.yml)): cada PR y cada push a `master` ejecutan la suite en Windows. `master` solo acepta PR con el check `tests` en verde.
-- **Release** ([`release.yml`](.github/workflows/release.yml)): al empujar un tag `v*`, GitHub fija la versión en `lnc/util/updater.py`, construye el `.exe`, comprueba Chromium, compila el instalador `LightNovelCreator_<versión>_x64-setup.exe` con Inno Setup, arma `LightNovelCreator-portable.zip`, genera `SHA256SUMS.txt` y publica todo en la release con las notas de los PR:
+- **Release** ([`release.yml`](.github/workflows/release.yml)): al empujar un tag `v*`, GitHub fija la versión en `lnc/util/updater.py`, construye el `.exe`, comprueba Chromium, compila el instalador `LightScriptor_<versión>_x64-setup.exe` con Inno Setup, arma `LightScriptor-portable.zip`, genera `SHA256SUMS.txt` y publica todo en la release con las notas de los PR:
   ```powershell
   git tag v0.5.0; git push origin v0.5.0
   ```
   Ejecutado a mano desde la pestaña *Actions*, deja el instalador, el zip y `SHA256SUMS.txt` como artefactos sin publicar nada.
-- **WinGet**: [`installer/winget-manifest.ps1`](installer/winget-manifest.ps1) genera los manifiestos YAML para el primer envío a `microsoft/winget-pkgs` (`rodriguezrobinj.LightNovelCreator`). Una vez aceptado el paquete y configurado el secreto `WINGET_TOKEN` en el repositorio, el job `winget` de `release.yml` actualiza automáticamente `winget` en cada release estable.
+- **WinGet**: [`installer/winget-manifest.ps1`](installer/winget-manifest.ps1) genera los manifiestos YAML para el primer envío a `microsoft/winget-pkgs` (`rodriguezrobinj.LightScriptor`). Una vez aceptado el paquete y configurado el secreto `WINGET_TOKEN` en el repositorio, el job `winget` de `release.yml` actualiza automáticamente `winget` en cada release estable.
 - **Dependabot** ([`dependabot.yml`](.github/dependabot.yml)): cada mes abre PR con versiones nuevas de `requirements.txt` y de las acciones; las tres de PySide6 van juntas. Se fusionan a mano tras probar el `.exe`.
 - **Seguridad**: CodeQL analiza el código en cada PR; los fallos se avisan en privado según [`SECURITY.md`](SECURITY.md).
 
@@ -231,7 +231,7 @@ El código está en el paquete [`lnc/`](lnc/), por áreas; en la raíz quedan el
 
 ## Apoyar el proyecto
 
-Light Novel Creator EPUB es gratuito y de código abierto. Si te resulta útil, puedes apoyar su desarrollo con una donación:
+LightScriptor es gratuito y de código abierto. Si te resulta útil, puedes apoyar su desarrollo con una donación:
 
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub%20Sponsors-Apoyar-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/rodriguezrobinj)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Invitar%20un%20café-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/rodriguezrobinj)

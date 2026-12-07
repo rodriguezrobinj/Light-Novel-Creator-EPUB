@@ -335,14 +335,14 @@ def test_portable_exe_keeps_data_next_to_it():
     from lnc.util import sidefiles
 
     folder = TMP / "portable"
-    exe = folder / "PDF a EPUB.exe"
+    exe = folder / "LightScriptor.exe"
     folder.mkdir()
     saved = sys.executable, getattr(sys, "frozen", None)
     try:
         sys.executable = str(exe)
         assert "datos" not in sidefiles.data_dir().parts, sidefiles.data_dir()  # desde Python no es portable
         sys.frozen = True
-        assert sidefiles.data_dir().name == "PDF a EPUB", sidefiles.data_dir()  # .exe sin «datos»: %APPDATA%
+        assert sidefiles.data_dir().name == "LightScriptor", sidefiles.data_dir()  # .exe sin «datos»: %APPDATA%
         (folder / "datos").mkdir()
         assert sidefiles.data_dir() == folder / "datos", sidefiles.data_dir()
     finally:
@@ -351,6 +351,46 @@ def test_portable_exe_keeps_data_next_to_it():
             del sys.frozen
         else:
             sys.frozen = saved[1]
+
+
+def test_legacy_appdata_migrates_to_lightscriptor():
+    """Al actualizar desde «PDF a EPUB», la carpeta de preferencias en %APPDATA% se migra a «LightScriptor»
+    conservando los archivos, sin sobrescribir una carpeta nueva ni fallar si el renombrado no es posible."""
+    from lnc.util import sidefiles
+
+    base = TMP / "migra-appdata"
+    old_dir = base / "PDF a EPUB"
+    old_dir.mkdir(parents=True)
+    (old_dir / "ajustes.json").write_text('{"tema": "oscuro"}', encoding="utf-8")
+
+    # Migra si solo existe la carpeta heredada
+    got = sidefiles._migrate_legacy_data_dir(base)
+    assert got == base / "LightScriptor" and not old_dir.exists()
+    assert (got / "ajustes.json").read_text(encoding="utf-8") == '{"tema": "oscuro"}'
+
+    # Si existen las dos, no pisa la nueva
+    old_dir.mkdir()
+    (old_dir / "ajustes.json").write_text('{"tema": "viejo"}', encoding="utf-8")
+    got2 = sidefiles._migrate_legacy_data_dir(base)
+    assert got2 == base / "LightScriptor"
+    assert (got2 / "ajustes.json").read_text(encoding="utf-8") == '{"tema": "oscuro"}'
+
+    # Si no se puede renombrar (p. ej. archivo bloqueado), sigue usando la anterior sin perder datos
+    locked_base = TMP / "migra-bloqueada"
+    locked_old = locked_base / "PDF a EPUB"
+    locked_old.mkdir(parents=True)
+    orig_rename = Path.rename
+
+    def fail_rename(self, target):
+        if self == locked_old:
+            raise PermissionError("bloqueada")
+        return orig_rename(self, target)
+
+    Path.rename = fail_rename
+    try:
+        assert sidefiles._migrate_legacy_data_dir(locked_base) == locked_old
+    finally:
+        Path.rename = orig_rename
 
 
 def test_review_field_lists_agree():

@@ -41,13 +41,13 @@ assert any(d[0].endswith('hyph_es.dic') for d in a.datas), 'Falta hyph_es.dic de
 pyz = PYZ(a.pure)
 
 # En carpeta y no en un solo .exe: con Chromium serían ~200 MB que el .exe de un archivo descomprimía en %TEMP% en
-# cada arranque. dist/Light Novel Creator/PDF a EPUB.exe, con sus archivos al lado
+# cada arranque. dist/LightScriptor/LightScriptor.exe, con sus archivos al lado
 exe = EXE(
     pyz,
     a.scripts,
     [],
     exclude_binaries=True,
-    name='PDF a EPUB',
+    name='LightScriptor',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -66,5 +66,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,  # UPX rompe las DLL de Chromium
-    name='Light Novel Creator',
+    name='LightScriptor',
 )

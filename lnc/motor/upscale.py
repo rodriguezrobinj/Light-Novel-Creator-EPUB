@@ -47,7 +47,7 @@ def download(base, progress=None):
     part, digest = base / "realesrgan.zip.part", hashlib.sha256()
     try:
         # Con el nombre de Python (Python-urllib), languagetool.org responde 403: la descarga fallaba al momento
-        request = urllib.request.Request(ESR_URL, headers={"User-Agent": "LightNovelCreator"})
+        request = urllib.request.Request(ESR_URL, headers={"User-Agent": "LightScriptor"})
         with urllib.request.urlopen(request, timeout=60) as reply, open(part, "wb") as f:
             total, got = int(reply.headers.get("Content-Length") or 0), 0
             while chunk := reply.read(1 << 20):

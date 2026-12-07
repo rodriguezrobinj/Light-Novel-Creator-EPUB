@@ -1,4 +1,4 @@
-; Instalador de Light Novel Creator EPUB (Inno Setup 6)
+; Instalador de LightScriptor (Inno Setup 6)
 ; Compilación local:
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.5.0 /DAppNumericVersion=0.5.0.0 installer\setup.iss
 
@@ -9,14 +9,14 @@
   #define AppNumericVersion "0.0.0.0"
 #endif
 #ifndef OutputName
-  #define OutputName "LightNovelCreator_" + AppVersion + "_x64-setup"
+  #define OutputName "LightScriptor_" + AppVersion + "_x64-setup"
 #endif
 
-#define AppName "Light Novel Creator"
-#define AppPublisher "Light Novel Creator EPUB"
-#define AppURL "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB"
-#define AppExeName "PDF a EPUB.exe"
-#define DistDir "..\dist\Light Novel Creator"
+#define AppName "LightScriptor"
+#define AppPublisher "LightScriptor"
+#define AppURL "https://github.com/rodriguezrobinj/LightScriptor"
+#define AppExeName "LightScriptor.exe"
+#define DistDir "..\dist\LightScriptor"
 
 [Setup]
 ; Identificador fijo para que nuevas versiones actualicen sobre la anterior sin duplicar entradas
@@ -76,8 +76,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 spanish.OpenWithTask=Registrar en el menú «Abrir con…» para archivos PDF y EPUB
 english.OpenWithTask=Register in the "Open with…" menu for PDF and EPUB files
-spanish.DocumentType=Libro para Light Novel Creator
-english.DocumentType=Book for Light Novel Creator
+spanish.DocumentType=Libro para LightScriptor
+english.DocumentType=Book for LightScriptor
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -86,9 +86,13 @@ Name: "openwith"; Description: "{cm:OpenWithTask}"; GroupDescription: "{cm:Addit
 [InstallDelete]
 ; Limpia _internal en actualizaciones para no dejar DLLs antiguas de PySide6, Chromium o PyMuPDF
 Type: filesandordirs; Name: "{app}\_internal"
+; Limpia el ejecutable y accesos directos heredados del nombre anterior («Light Novel Creator» / «PDF a EPUB.exe»)
+Type: files; Name: "{app}\PDF a EPUB.exe"
+Type: files; Name: "{autoprograms}\Light Novel Creator.lnk"
+Type: files; Name: "{autodesktop}\Light Novel Creator.lnk"
 
 [Files]
-; Sin carpeta datos\: así la versión instalada guarda ajustes y cachés en %APPDATA%\PDF a EPUB
+; Sin carpeta datos\: así la versión instalada guarda ajustes y cachés en %APPDATA%\LightScriptor
 Source: "{#DistDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDir}\*"; DestDir: "{app}"; Excludes: "{#AppExeName},datos\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
@@ -98,6 +102,12 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Comment: "Co
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon; Comment: "Convertir y editar novelas ligeras en EPUB"
 
 [Registry]
+; Retira las entradas heredadas de «Abrir con…» si el usuario actualiza desde una versión anterior
+Root: HKA; Subkey: "Software\Classes\Applications\PDF a EPUB.exe"; Flags: dontcreatekey deletekey
+Root: HKA; Subkey: "Software\Classes\LightNovelCreator.Document"; Flags: dontcreatekey deletekey
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueName: "LightNovelCreator.Document"; Flags: dontcreatekey deletevalue
+Root: HKA; Subkey: "Software\Classes\.epub\OpenWithProgids"; ValueName: "LightNovelCreator.Document"; Flags: dontcreatekey deletevalue
+
 ; Aparece en «Abrir con…» sin reemplazar el lector predeterminado de PDF o EPUB del usuario
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\DefaultIcon"; ValueType: string; ValueData: """{app}\{#AppExeName}"",0"; Tasks: openwith
@@ -106,11 +116,11 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\shell\open\comma
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".epub"; ValueData: ""; Tasks: openwith
 
-Root: HKA; Subkey: "Software\Classes\LightNovelCreator.Document"; ValueType: string; ValueData: "{cm:DocumentType}"; Flags: uninsdeletekey; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\LightNovelCreator.Document\DefaultIcon"; ValueType: string; ValueData: """{app}\{#AppExeName}"",0"; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\LightNovelCreator.Document\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExeName}"" ""%1"""; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "LightNovelCreator.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\.epub\OpenWithProgids"; ValueType: string; ValueName: "LightNovelCreator.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\LightScriptor.Document"; ValueType: string; ValueData: "{cm:DocumentType}"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\LightScriptor.Document\DefaultIcon"; ValueType: string; ValueData: """{app}\{#AppExeName}"",0"; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\LightScriptor.Document\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExeName}"" ""%1"""; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "LightScriptor.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\.epub\OpenWithProgids"; ValueType: string; ValueName: "LightScriptor.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

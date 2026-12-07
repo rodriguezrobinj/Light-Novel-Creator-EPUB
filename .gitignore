@@ -6,7 +6,7 @@ __pycache__/
 build/
 dist/
 *.spec
-!PDF a EPUB.spec
+!LightScriptor.spec
 .superpowers/
 .claude/
 CLAUDE.md

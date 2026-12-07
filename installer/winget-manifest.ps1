@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-Genera los manifiestos de WinGet (schema 1.10.0) para publicar Light Novel Creator en microsoft/winget-pkgs.
+Genera los manifiestos de WinGet (schema 1.10.0) para publicar LightScriptor en microsoft/winget-pkgs.
 
 .EXAMPLE
-.\installer\winget-manifest.ps1 -Version 0.5.0 -InstallerPath dist\installer\LightNovelCreator_0.5.0_x64-setup.exe
+.\installer\winget-manifest.ps1 -Version 0.5.0 -InstallerPath dist\installer\LightScriptor_0.5.0_x64-setup.exe
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -13,8 +13,8 @@ param(
     [string]$InstallerPath,
 
     [string]$OutputDir = "dist\winget",
-    [string]$PackageId = "rodriguezrobinj.LightNovelCreator",
-    [string]$Repo = "rodriguezrobinj/Light-Novel-Creator-EPUB"
+    [string]$PackageId = "rodriguezrobinj.LightScriptor",
+    [string]$Repo = "rodriguezrobinj/LightScriptor"
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,8 +53,8 @@ FileExtensions:
   - epub
 ReleaseDate: $date
 AppsAndFeaturesEntries:
-  - DisplayName: Light Novel Creator
-    Publisher: Light Novel Creator EPUB
+  - DisplayName: LightScriptor
+    Publisher: LightScriptor
     DisplayVersion: $ver
     ProductCode: '{F3F4BAAF-7ADA-40DD-8A83-0BB31ADFEDEA}_is1'
     InstallerType: inno
@@ -80,11 +80,11 @@ $localeEsYaml = @"
 PackageIdentifier: $PackageId
 PackageVersion: $ver
 PackageLocale: es-ES
-Publisher: Light Novel Creator EPUB
+Publisher: LightScriptor
 PublisherUrl: https://github.com/$Repo
 PublisherSupportUrl: https://github.com/$Repo/issues
 Author: rodriguezrobinj
-PackageName: Light Novel Creator
+PackageName: LightScriptor
 PackageUrl: https://github.com/$Repo
 License: AGPL-3.0-only
 LicenseUrl: https://github.com/$Repo/blob/master/LICENSE
@@ -110,10 +110,10 @@ $localeEnYaml = @"
 PackageIdentifier: $PackageId
 PackageVersion: $ver
 PackageLocale: en-US
-Publisher: Light Novel Creator EPUB
+Publisher: LightScriptor
 PublisherUrl: https://github.com/$Repo
 PublisherSupportUrl: https://github.com/$Repo/issues
-PackageName: Light Novel Creator
+PackageName: LightScriptor
 PackageUrl: https://github.com/$Repo
 License: AGPL-3.0-only
 LicenseUrl: https://github.com/$Repo/blob/master/LICENSE
