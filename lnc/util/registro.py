@@ -383,7 +383,11 @@ def summary(text):
 
 if __name__ == "__main__":  # python -m lnc.util.registro [carpeta]: el resumen de registro.log y sus copias rotadas
     import os
-    here = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get("APPDATA", Path.home())) / "PDF a EPUB"
+    base = Path(os.environ.get("APPDATA", Path.home()))
+    default_dir = base / "LightScriptor"
+    if not default_dir.is_dir() and (base / "PDF a EPUB").is_dir():
+        default_dir = base / "PDF a EPUB"
+    here = Path(sys.argv[1]) if len(sys.argv) > 1 else default_dir
     files = sorted(here.glob("registro.log*"), key=lambda p: p.stat().st_mtime)
     sys.stdout.reconfigure(encoding="utf-8")
     print(summary("\n".join(p.read_text(encoding="utf-8", errors="replace") for p in files)))

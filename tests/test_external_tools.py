@@ -423,23 +423,23 @@ def test_updater_versions_and_releases():
     assert not updater.is_newer("0.3.9", "0.4.0")
     assert updater.parse_version("no-es-version") is None
 
-    assert updater.trusted_url("https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases")
+    assert updater.trusted_url("https://github.com/rodriguezrobinj/LightScriptor/releases")
     assert updater.trusted_url("https://objects.githubusercontent.com/archivo.exe")
     assert not updater.trusted_url("http://github.com/inseguro.exe")
-    assert not updater.trusted_url("https://evil.example/LightNovelCreator_0.5.0_x64-setup.exe")
+    assert not updater.trusted_url("https://evil.example/LightScriptor_0.5.0_x64-setup.exe")
 
     items = [
         {"tag_name": "v0.6.0", "draft": True, "assets": []},
         {"tag_name": "v0.4.0", "draft": False, "assets": []},
         {"tag_name": "v0.5.0", "draft": False, "prerelease": True, "name": "v0.5.0", "body": "- Mejora",
-         "html_url": "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases/tag/v0.5.0",
+         "html_url": "https://github.com/rodriguezrobinj/LightScriptor/releases/tag/v0.5.0",
          "assets": [
-             {"name": "LightNovelCreator_0.5.0_x64-setup.exe",
-              "browser_download_url": "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases/download/v0.5.0/LightNovelCreator_0.5.0_x64-setup.exe"},
-             {"name": "LightNovelCreator-portable.zip",
-              "browser_download_url": "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases/download/v0.5.0/LightNovelCreator-portable.zip"},
+             {"name": "LightScriptor_0.5.0_x64-setup.exe",
+              "browser_download_url": "https://github.com/rodriguezrobinj/LightScriptor/releases/download/v0.5.0/LightScriptor_0.5.0_x64-setup.exe"},
+             {"name": "LightScriptor-portable.zip",
+              "browser_download_url": "https://github.com/rodriguezrobinj/LightScriptor/releases/download/v0.5.0/LightScriptor-portable.zip"},
              {"name": "SHA256SUMS.txt",
-              "browser_download_url": "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases/download/v0.5.0/SHA256SUMS.txt"},
+              "browser_download_url": "https://github.com/rodriguezrobinj/LightScriptor/releases/download/v0.5.0/SHA256SUMS.txt"},
          ]},
     ]
     rel = updater.pick_release(items, current="0.4.0")
@@ -447,8 +447,8 @@ def test_updater_versions_and_releases():
     assert rel.checksums_url.endswith("SHA256SUMS.txt") and rel.portable_url.endswith("-portable.zip")
     assert updater.pick_release(items, current="0.5.0") is None
 
-    sums = updater.parse_checksums("a" * 64 + "  LightNovelCreator_0.5.0_x64-setup.exe\n" + "b" * 64 + " *otro.zip\n")
-    assert sums["lightnovelcreator_0.5.0_x64-setup.exe"] == "a" * 64 and sums["otro.zip"] == "b" * 64
+    sums = updater.parse_checksums("a" * 64 + "  LightScriptor_0.5.0_x64-setup.exe\n" + "b" * 64 + " *otro.zip\n")
+    assert sums["lightscriptor_0.5.0_x64-setup.exe"] == "a" * 64 and sums["otro.zip"] == "b" * 64
 
     # Build local («-dev», la del repo): nunca se autoactualiza; las de release.yml sí, una vez al día
     assert updater.APP_VERSION.endswith("-dev")
@@ -466,9 +466,9 @@ def test_updater_versions_and_releases():
     (port_dir / "datos").mkdir(parents=True)
     inst_dir = TMP / f"upd-inst-{time_ns()}"
     inst_dir.mkdir(parents=True)
-    assert updater.install_mode(False, port_dir / "PDF a EPUB.exe") == "source"
-    assert updater.install_mode(True, port_dir / "PDF a EPUB.exe") == "portable"
-    assert updater.install_mode(True, inst_dir / "PDF a EPUB.exe") == "installed"
+    assert updater.install_mode(False, port_dir / "LightScriptor.exe") == "source"
+    assert updater.install_mode(True, port_dir / "LightScriptor.exe") == "portable"
+    assert updater.install_mode(True, inst_dir / "LightScriptor.exe") == "installed"
 
 
 def test_updater_notes_in_spanish():
@@ -497,10 +497,10 @@ def test_updater_download_verifies_sha256():
     good_sha = hashlib.sha256(payload).hexdigest()
     rel = updater.Release(
         "0.5.0", "v0.5.0", "v0.5.0", "Notas",
-        "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases/tag/v0.5.0",
-        "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases/download/v0.5.0/LightNovelCreator_0.5.0_x64-setup.exe",
-        "LightNovelCreator_0.5.0_x64-setup.exe", "",
-        "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases/download/v0.5.0/SHA256SUMS.txt",
+        "https://github.com/rodriguezrobinj/LightScriptor/releases/tag/v0.5.0",
+        "https://github.com/rodriguezrobinj/LightScriptor/releases/download/v0.5.0/LightScriptor_0.5.0_x64-setup.exe",
+        "LightScriptor_0.5.0_x64-setup.exe", "",
+        "https://github.com/rodriguezrobinj/LightScriptor/releases/download/v0.5.0/SHA256SUMS.txt",
         False,
     )
 
@@ -563,9 +563,9 @@ def test_window_update_dialog_and_menu():
     root, window = visible_window(settings)
     rel = updater.Release(
         "9.9.9", "v9.9.9", "v9.9.9", "### Novedades\n- Mejora",
-        "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases/tag/v9.9.9",
-        "https://github.com/rodriguezrobinj/Light-Novel-Creator-EPUB/releases/download/v9.9.9/LightNovelCreator_9.9.9_x64-setup.exe",
-        "LightNovelCreator_9.9.9_x64-setup.exe", "", "", False,
+        "https://github.com/rodriguezrobinj/LightScriptor/releases/tag/v9.9.9",
+        "https://github.com/rodriguezrobinj/LightScriptor/releases/download/v9.9.9/LightScriptor_9.9.9_x64-setup.exe",
+        "LightScriptor_9.9.9_x64-setup.exe", "", "", False,
     )
     orig_mode = updater.install_mode
     try:

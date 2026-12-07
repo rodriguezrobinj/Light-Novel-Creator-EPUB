@@ -74,7 +74,7 @@ def batches(texts, limit):
 
 def _post(base, fields, tries=3):
     request = urllib.request.Request(base.rstrip("/") + "/v2/check", urllib.parse.urlencode(fields).encode("utf-8"),
-                                     {"Accept": "application/json", "User-Agent": "LightNovelCreator"})
+                                     {"Accept": "application/json", "User-Agent": "LightScriptor"})
     for attempt in range(tries + 1):
         try:
             with urllib.request.urlopen(request, timeout=300) as reply:
@@ -235,7 +235,7 @@ def download(base, progress=None):
     part, digest = base / "languagetool.zip.part", hashlib.sha256()
     try:
         # Con el nombre de Python (Python-urllib), languagetool.org responde 403: la descarga fallaba al momento
-        request = urllib.request.Request(LT_URL, headers={"User-Agent": "LightNovelCreator"})
+        request = urllib.request.Request(LT_URL, headers={"User-Agent": "LightScriptor"})
         with urllib.request.urlopen(request, timeout=60) as reply, open(part, "wb") as f:
             total, got = int(reply.headers.get("Content-Length") or 0), 0
             while chunk := reply.read(1 << 20):

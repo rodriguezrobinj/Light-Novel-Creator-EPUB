@@ -240,7 +240,7 @@ def test_log_summary_groups_errors_freezes_and_slow_work():
     la función de la app más adentro y las operaciones por veces, media y peor."""
     from lnc.util import registro
     text = "\n".join([
-        "2026-11-20 18:00:00,000 INFO    10 [app] === Light Novel Creator · exe",
+        "2026-11-20 18:00:00,000 INFO    10 [app] === LightScriptor · exe",
         "2026-11-20 18:00:01,000 DEBUG   10 [convert] write_epub(a.epub): 0.02 s",
         "2026-11-20 18:00:02,000 INFO    10 [convert] analyze(b.pdf): 3.50 s",
         "2026-11-20 18:00:03,000 WARNING 10 [congelada] La ventana no respondió 1.5 s tras «x». Estaba en: 1 de 2",

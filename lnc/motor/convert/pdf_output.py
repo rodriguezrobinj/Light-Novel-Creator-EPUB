@@ -292,7 +292,7 @@ def write_pdf(book, chapters, out_path, size="A5", progress=None, **options):
     if options.get("contents", True):
         _contents_numbers(pdf, toc, font)
     pdf.set_metadata({"title": book.title, "author": book.author, "subject": book.series,
-                      "creator": "Light Novel Creator", "producer": "Light Novel Creator"})
+                      "creator": "LightScriptor", "producer": "LightScriptor"})
     for n, page in enumerate(pdf):
         step(80 + n * 15 // len(pdf), 100)
         if n == 0 or (not page.get_text().strip() and page.get_images()):  # portada, ilustración a página completa

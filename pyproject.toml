@@ -1,4 +1,4 @@
-# Configuración de análisis estático (Ruff) para Light Novel Creator EPUB.
+# Configuración de análisis estático (Ruff) para LightScriptor.
 # Enfocado en errores reales en tiempo de ejecución (nombres indefinidos,
 # definiciones duplicadas, argumentos mutables por defecto, excepciones rotas)
 # sin bloquear por estilo cosmético ni añadir dependencias a la app.

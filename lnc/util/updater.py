@@ -17,7 +17,7 @@ import urllib.request
 
 # release.yml lo cambia por la etiqueta v* antes de compilar; «-dev» = build local, que no se autoactualiza
 APP_VERSION = "0.0.0-dev"
-REPO = "rodriguezrobinj/Light-Novel-Creator-EPUB"
+REPO = "rodriguezrobinj/LightScriptor"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases?per_page=10"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
 CHECK_INTERVAL = 24 * 3600  # una comprobación automática al día como máximo
@@ -165,7 +165,7 @@ def check_latest(current=APP_VERSION, timeout=12, api_url=RELEASES_API):
     """Consulta GitHub Releases y devuelve el Release más nuevo o None si ya está al día."""
     request = urllib.request.Request(
         api_url,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": f"LightNovelCreator/{current}"},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": f"LightScriptor/{current}"},
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -197,7 +197,7 @@ def _fetch_checksum(release, filename, timeout=15):
         return ""
     request = urllib.request.Request(
         release.checksums_url,
-        headers={"User-Agent": f"LightNovelCreator/{APP_VERSION}"},
+        headers={"User-Agent": f"LightScriptor/{APP_VERSION}"},
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -213,20 +213,20 @@ def download_setup(release, dest_dir=None, on_progress=None, cancel=None, timeou
     """Descarga el instalador .exe de release, comprueba su SHA-256 si existe y devuelve su Path."""
     if not release.setup_url or not trusted_url(release.setup_url):
         raise RuntimeError("Esta versión no incluye un instalador descargable desde GitHub.")
-    filename = Path(release.setup_name or f"LightNovelCreator_{release.version}_x64-setup.exe").name
+    filename = Path(release.setup_name or f"LightScriptor_{release.version}_x64-setup.exe").name
     if not filename.lower().endswith(".exe"):
         raise RuntimeError("El archivo de actualización no es un instalador válido.")
     expected_sha = _fetch_checksum(release, filename, timeout=min(timeout, 20))
     if not expected_sha:  # release.yml siempre publica las sumas: sin ellas no se ejecuta nada en silencio
         raise RuntimeError("Esta versión no trae la suma SHA-256 del instalador: no se instalará automáticamente.")
-    folder = Path(dest_dir) if dest_dir else Path(tempfile.gettempdir()) / "LightNovelCreator-update"
+    folder = Path(dest_dir) if dest_dir else Path(tempfile.gettempdir()) / "LightScriptor-update"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / filename
     part = folder / f"{filename}.part"
     digest = hashlib.sha256()
     request = urllib.request.Request(
         release.setup_url,
-        headers={"User-Agent": f"LightNovelCreator/{APP_VERSION}"},
+        headers={"User-Agent": f"LightScriptor/{APP_VERSION}"},
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:

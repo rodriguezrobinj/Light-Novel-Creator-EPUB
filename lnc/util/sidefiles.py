@@ -11,18 +11,35 @@ import time
 from lnc.util import registro
 
 
+APP_NAME = "LightScriptor"
+LEGACY_DATA_DIR_NAME = "PDF a EPUB"
+
+
+def _migrate_legacy_data_dir(base):
+    """Si existía la carpeta de preferencias heredada («PDF a EPUB») y aún no existe «LightScriptor», la migra
+    para conservar ajustes, series y cachés. Si está bloqueada por otra ventana o antivirus, sigue usando la anterior."""
+    new_dir = base / APP_NAME
+    old_dir = base / LEGACY_DATA_DIR_NAME
+    if new_dir.exists() or not old_dir.is_dir():
+        return new_dir
+    try:
+        old_dir.rename(new_dir)
+        return new_dir
+    except OSError:
+        return old_dir
+
+
 def data_dir():
     """Carpeta de preferencias y cachés. La versión portable trae «datos» junto al .exe: todo queda ahí,
     se lleva en un USB y no deja nada en el equipo."""
     portable = Path(sys.executable).parent / "datos"
     if getattr(sys, "frozen", False) and portable.is_dir():
         return portable
-    return Path(os.environ.get("APPDATA") or Path.home()) / "PDF a EPUB"
+    return _migrate_legacy_data_dir(Path(os.environ.get("APPDATA") or Path.home()))
 
 
 # Preferencias de la ventana entre sesiones (opciones, última carpeta y PDF recientes)
 SETTINGS = data_dir() / "ajustes.json"
-APP_NAME = "Light Novel Creator"  # nombre visible; el .exe y la carpeta de ajustes siguen siendo «PDF a EPUB»
 
 
 def path(pdf, tail):

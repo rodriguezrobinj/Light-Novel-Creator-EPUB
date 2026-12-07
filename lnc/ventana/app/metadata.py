@@ -66,7 +66,7 @@ def _lookup(series):
     la red puede tardar y la ventana no debe quedarse colgada."""
     body = json.dumps({"query": ANILIST_QUERY, "variables": {"q": series}}).encode()
     request = urllib.request.Request(ANILIST, body, {"Content-Type": "application/json", "Accept": "application/json",
-                                                     "User-Agent": "PDF a EPUB"})
+                                                     "User-Agent": "LightScriptor"})
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             data = json.load(response)
