@@ -860,6 +860,38 @@ def test_editor_ribbon_aligns_table_cells_not_the_row():
         "<tabla sin-verticales>HP | 10"], sheet.content()
 
 
+def test_editor_enter_in_a_table_adds_a_whole_row():
+    """Intro en una fila de tabla partía la fila: quedaba una fila de una sola celda y, con el espacio de párrafo
+    de la última, separada de la tabla. Ahora añade debajo una fila con las mismas celdas vacías (y la alineación de
+    cada una), sin hueco entre filas; Intro en la última fila vacía sale de la tabla, como en una lista. Un deshacer."""
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor.editor.formats import SPACE, TABLE_PAD, TABLE_ROW
+
+    sheet = visual_sheet([(0, "Antes."), (1, "<tabla cabecera>Atributo | Valor"), (2, "<tabla alinear-ic>Nivel | 1"),
+                          (3, "Después.")])
+    doc = sheet.document()
+    before = sheet.content()
+    row = doc.findBlockByNumber(2)
+    cursor = QTextCursor(row)
+    cursor.setPosition(row.position() + 2)  # en medio de «Nivel»
+    sheet.setTextCursor(cursor)
+    sheet.split_here()
+    assert sheet.content().split("\n\n") == ["Antes.", "<tabla cabecera>Atributo | Valor", "<tabla alinear-ic>Nivel | 1",
+                                             "<tabla alinear-ic>|", "Después."], sheet.content()
+    assert sheet.textCursor().block().blockNumber() == 3 and sheet.textCursor().positionInBlock() == 0
+    margins = [doc.findBlockByNumber(n).blockFormat().bottomMargin() for n in (1, 2, 3)]
+    assert margins == [TABLE_PAD / 2, TABLE_PAD / 2, TABLE_PAD / 2 + SPACE], margins
+    sheet.split_here()  # la fila nueva, vacía y la última: sale de la tabla
+    assert sheet.content().split("\n\n") == ["Antes.", "<tabla cabecera>Atributo | Valor", "<tabla alinear-ic>Nivel | 1",
+                                             "Después."], sheet.content()
+    assert not doc.findBlockByNumber(3).blockFormat().property(TABLE_ROW)
+    assert doc.findBlockByNumber(2).blockFormat().bottomMargin() == TABLE_PAD / 2 + SPACE
+    sheet.undo()
+    sheet.undo()
+    assert sheet.content() == before, sheet.content()
+
+
 def test_editor_table_cells_centered_or_right_like_the_epub():
     """Una tabla con el texto centrado o a la derecha también se ve así en la hoja: cada celda en el centro o al
     final de su columna (también la primera, que no tiene letra delante), y la raya sigue en su borde."""

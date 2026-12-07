@@ -395,7 +395,10 @@ class SidePanelMixin:
             if old is new or old == new:
                 continue
             patched = True
-            if len(new) != 1 or convert.TOKEN.fullmatch(new[0].strip()) or convert.PICTURE.fullmatch(new[0].strip()):
+            # una fila de tabla es una <table> con sus celdas: su texto en una celda ponía la fila entera dentro
+            # (se veía rota hasta cambiar de pestaña); se rehace con el capítulo al parar de escribir
+            if (len(new) != 1 or convert.TOKEN.fullmatch(new[0].strip()) or convert.PICTURE.fullmatch(new[0].strip())
+                    or new[0].startswith("<tabla") or (old or [""])[0].startswith("<tabla")):
                 whole = False
                 continue
             whole = (whole and "[Nota:" not in new[0]
