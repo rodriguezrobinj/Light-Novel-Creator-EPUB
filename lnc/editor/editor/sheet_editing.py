@@ -132,6 +132,11 @@ class EditingMixin:
             run()
         finally:
             doc.contentsChange.disconnect(seen)
+        for a, b in spans:
+            block = doc.findBlock(a)
+            while block.isValid() and block.position() <= b:
+                self.look.rehighlightBlock(block)
+                block = block.next()
         at = self.textCursor().position()
         if spans and not any(a <= at <= b for a, b in spans):
             cursor = self.textCursor()

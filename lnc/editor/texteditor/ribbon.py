@@ -558,20 +558,6 @@ class RibbonMixin:
         self.side_btn.setChecked(True)
         group("Ventana", [tool("Concentración", "Modo concentración: solo la hoja a pantalla completa (F11)",
                                self.toggle_focus, icon="focus"), self.side_btn])
-        # Lectura: zoom sin la rueda (en un portátil), columna cómoda y letra de la hoja; solo cambian cómo se ve
-        zoom_out = tool("−", "Reducir el zoom de la hoja", lambda: self.text_zoom.setValue(self.text_zoom.value() - 10))
-        self.zoom_reset_btn = tool("100 %", "Zoom de la hoja al 100 %", lambda: self.text_zoom.setValue(100))
-        zoom_in = tool("+", "Aumentar el zoom de la hoja", lambda: self.text_zoom.setValue(self.text_zoom.value() + 10))
-        # pequeños y cortos al estrechar: con nombres largos, «Vista» pasaba a ser la pestaña más ancha
-        self.narrow_btn = tool("Ancho cómodo", "Ancho cómodo: columna de unas 75 letras por línea, centrada; se lee "
-                               "sin cansar la vista en pantallas anchas y en concentración (F11)", self.toggle_narrow,
-                               True, short="Ancho")
-        self.narrow_btn.setChecked(bool(self.app.settings.get("editor_narrow")))
-        self.serif_btn = tool("Serifa", "Letra con serifa: la hoja en Literata, la del EPUB, en lugar de Segoe UI. "
-                              "Solo cambia cómo se ve; el libro no cambia",
-                              lambda: self.set_sheet_font("serif" if self.serif_btn.isChecked() else "sans"), True)
-        self.serif_btn.setChecked(self.app.settings.get("editor_font") == "serif")
-        group("Lectura", [zoom_out, self.zoom_reset_btn, zoom_in], [self.narrow_btn, self.serif_btn])
         for row in self.ribbon_rows:
             row.addStretch(1)
 
@@ -602,11 +588,14 @@ class RibbonMixin:
         self.colors = theme.colors(dark)
         editor.formats.LINK_COLOR = self.colors["acc"]
         self.sheet.tags = theme.editor_tags(dark)
+        self.sheet.dark = bool(dark)
         seen = set()
         for page in self.pages.values():
             seen.add(id(page["look"]))
+            page["look"].dark = bool(dark)
             page["look"].set_tags(self.sheet.tags)
         if id(self.sheet.look) not in seen:
+            self.sheet.look.dark = bool(dark)
             self.sheet.look.set_tags(self.sheet.tags)
         self.sheet.viewport().update()
         self.code.set_colors(theme.code_colors(dark))

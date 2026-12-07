@@ -22,6 +22,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QTextEdit, QToolTip
 
 from lnc.motor import convert
+from lnc.qt import theme
 from lnc.qt.qtk import u16
 
 from .changes import (
@@ -85,7 +86,13 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
         self.lines_known = {}  # documento -> {párrafo: (revisión, [líneas])} de all_lines, hasta que cambie
         self.paints = collections.deque(maxlen=60)  # últimos repintados (zona, desplazamiento), para diagnose
         self.marks = False  # Vista → «Marcas de formato» (¶): espacios, saltos y anclas a la vista
+        self.box_style = "Sencillo"  # aspecto del recuadro por defecto (convert.BOX_STYLES)
+        self.dark = None  # None: se deduce del fondo del tema; TextEditor lo fija al abrir o cambiar tema
         self.set_zoom(100)
+
+    def is_dark(self):
+        return (self.palette().color(self.backgroundRole()).lightness() < 128
+                if self.dark is None else bool(self.dark))
 
     def set_content(self, lines, pictures, color="#888888", levels=None):
         """Hoja nueva con lines; la de antes sigue viva (con su deshacer) para volver con use(). levels: {k:
@@ -116,6 +123,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
         look = self.look = Look(document)  # después de cargar: colorea una vez, no párrafo a párrafo
         look.baseline = [line for _, line in lines]
         look.tags = self.tags
+        look.dark = self.is_dark()
+        look.box_style = self.box_style
         look.set_unknown(self.unknown)
         # Maqueta la hoja entera ya: Qt lo hace a trozos y pintaba con ella a medias. Sin mostrar todavía (el editor
         # que se abre), no: al mostrarse toma su ancho y resizeEvent la maqueta entera otra vez (dos veces, 0,1 s)
@@ -321,27 +330,30 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
 
     def paintEvent(self, event):
         self.paints.append((event.rect().getRect(), self.verticalScrollBar().value()))
+        doc = self.document()
+        dx, dy = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
+        under = QPainter(self.viewport())
+        self.paint_frames(under, doc, dx, dy, event.rect(), under=True)
+        under.end()
         if self.look.changes and self.bars:  # «Mostrar cambios»: el párrafo cambiado, de fondo verde claro (GitHub)
             under = QPainter(self.viewport())
             tint = QColor(self.look.changes)
             tint.setAlpha(tint.alpha() // 3)
-            doc, dy = self.document(), self.verticalScrollBar().value()
             width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
             for block in self.bars:
                 if block.isValid() and block.document() is doc:
                     text = block.layout().boundingRect().translated(block.layout().position())
-                    band = QRectF(doc.documentMargin() - 10 - self.horizontalScrollBar().value(), text.top() - 2 - dy,
+                    band = QRectF(doc.documentMargin() - 10 - dx, text.top() - 2 - dy,
                                   width - 2 * doc.documentMargin() + 20, text.height() + 4)
                     if band.intersects(QRectF(event.rect())):
                         under.fillRect(band, tint)
             under.end()
         if self.mark_current:  # debajo del texto: antes de que QTextEdit lo pinte
-            block, doc = self.textCursor().block(), self.document()
+            block = self.textCursor().block()
             text = block.layout().boundingRect().translated(block.layout().position())  # el texto, sin márgenes
             margin = doc.documentMargin()
             width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
-            band = QRectF(margin - 10 - self.horizontalScrollBar().value(),
-                          text.top() - 3 - self.verticalScrollBar().value(), width - 2 * margin + 20, text.height() + 6)
+            band = QRectF(margin - 10 - dx, text.top() - 3 - dy, width - 2 * margin + 20, text.height() + 6)
             under = QPainter(self.viewport())
             under.setRenderHint(QPainter.RenderHint.Antialiasing)
             under.setPen(Qt.PenStyle.NoPen)
@@ -352,9 +364,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             under.end()
         super().paintEvent(event)
         painter = QPainter(self.viewport())
-        layout, doc = self.document().documentLayout(), self.document()
-        dx, dy = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
-        self.paint_frames(painter, layout, doc, dx, dy, event.rect())
+        layout = doc.documentLayout()
+        self.paint_frames(painter, doc, dx, dy, event.rect(), under=False)
         self.paint_tables(painter, doc, dx, dy, event.rect())
         if self.marks:
             self.paint_anchors(painter, event.rect())
@@ -378,19 +389,54 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
                 painter.fillRect(QRectF(x, top, 3, max(height, 4)), self.bar_color)
         painter.end()
 
-    def paint_frames(self, painter, layout, doc, dx, dy, area):
-        """Doble borde alrededor de cada grupo de párrafos seguidos en recuadro, como en el libro. Se mide por el
-        texto de cada párrafo (su layout), no por blockBoundingRect, que no cuenta igual los márgenes."""
-        pen = QColor(self.palette().color(self.foregroundRole()))
-        pen.setAlpha(150)
-        painter.setPen(pen)
+    def paint_frames(self, painter, doc, dx, dy, area, under=False):
+        """Cada grupo de párrafos seguidos en recuadro, con el aspecto de su tipo en el EPUB (juego, carta, nota,
+        cita o sencillo). under=True pinta fondos y brillo antes del texto; under=False, los bordes encima."""
         width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
-        margin, gap = doc.documentMargin(), FRAME_PAD / 2
+        margin, gap, palette = doc.documentMargin(), FRAME_PAD / 2, theme.frame_colors(self.is_dark())
 
-        def draw(top, bottom):
-            for inset in (0, 3):
-                painter.drawRect(QRectF(margin + 2 + inset - dx, top + inset - dy,
-                                        width - 2 * margin - 4 - 2 * inset, bottom - top - 2 * inset))
+        def draw(top, bottom, kind):
+            actual = kind or ("juego" if self.box_style == "Pantalla de juego" else "")
+            style = palette.get(actual, palette[""])
+            rect = QRectF(margin + 2 - dx, top - dy, width - 2 * margin - 4, bottom - top)
+            painter.save()
+            if under:
+                if actual == "juego":
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    for spread, alpha in ((9, 14), (7, 22), (5, 34), (3, 52), (2, 72), (1, 105)):
+                        glow = QColor(style["glow"])
+                        glow.setAlpha(alpha)
+                        painter.setBrush(glow)
+                        painter.drawRoundedRect(rect.adjusted(-spread, -spread, spread, spread),
+                                                5 + spread * 0.5, 5 + spread * 0.5)
+                    painter.setBrush(QColor(style["bg"]))
+                    painter.drawRoundedRect(rect, 5, 5)
+                elif actual == "carta" and "bg" in style:
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(style["bg"]))
+                    painter.drawRoundedRect(rect, 3, 3)
+                elif actual == "nota" and "bg" in style:
+                    painter.fillRect(rect, QColor(style["bg"]))
+            else:
+                if actual == "carta":
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    painter.setPen(QColor(style["border"]))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawRoundedRect(rect, 3, 3)
+                elif actual == "nota":
+                    painter.fillRect(QRectF(rect.left(), rect.top(), 4, rect.height()), QColor(style["border"]))
+                elif actual == "cita":
+                    painter.setPen(QColor(style["border"]))
+                    painter.drawLine(QPointF(rect.left(), rect.top()), QPointF(rect.right(), rect.top()))
+                    painter.drawLine(QPointF(rect.left(), rect.bottom()), QPointF(rect.right(), rect.bottom()))
+                elif actual == "":
+                    painter.setPen(QColor(style["border"]))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    for inset in (0, 3):
+                        painter.drawRect(rect.adjusted(inset, inset, -inset, -inset))
+            painter.restore()
 
         block, top, bottom, kind = doc.firstBlock(), None, None, None
         while block.isValid():
@@ -398,7 +444,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             y = text.position().y()
             framed = block.blockFormat().property(FRAMED)
             if top is not None and (not framed or (block.blockFormat().property(FRAME_KIND) or "") != kind):
-                draw(top, bottom)  # acaba el recuadro: el párrafo ya no va en uno, o va en uno de otro tipo
+                draw(top, bottom, kind)  # acaba el recuadro: el párrafo ya no va en uno, o va en uno de otro tipo
                 top = None
             if framed:
                 if top is None:
@@ -408,7 +454,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
                 break
             block = block.next()
         if top is not None:
-            draw(top, bottom if not block.isValid() else max(bottom, area.bottom() + dy + 10))
+            draw(top, bottom if not block.isValid() else max(bottom, area.bottom() + dy + 10), kind)
 
     def paint_tables(self, painter, doc, dx, dy, area):
         """Bordes de las tablas, como en el EPUB: una caja por fila y una raya donde cada « | » (que Look esconde)."""
@@ -439,12 +485,10 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             block = block.next()
 
     quiet = False  # la próxima carga (set_content o use) es de paso, por Reemplazar todo: sin maquetarla
-    family = "Segoe UI"  # letra de la hoja (Vista → «Letra»): solo cómo se ve, el EPUB no cambia
 
     def set_zoom(self, percent):
         # En la hoja de estilo: la QSS de la ventana (9 pt para todo) pisaría un setFont o la fuente del documento
-        self.setStyleSheet(f"QTextEdit#sheet {{ font-family: '{self.family}'; "
-                           f"font-size: {FONT_SIZE * percent / 100:.1f}pt; }}")
+        self.setStyleSheet(f"QTextEdit#sheet {{ font-size: {FONT_SIZE * percent / 100:.1f}pt; }}")
         self.document().setDefaultFont(self.font())
         self.settle_shown()  # otra letra, otra maquetación: entera
 

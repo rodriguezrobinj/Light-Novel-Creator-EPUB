@@ -56,6 +56,8 @@ class ListMixin:
             elif style:
                 group.add(block)
         edit.endEditBlock()
+        for block in blocks:
+            self.look.rehighlightBlock(block)
         self.viewport().update()
 
     @contextlib.contextmanager
