@@ -230,13 +230,14 @@ class Look(QSyntaxHighlighter):
         if isinstance(block.userData(), Changes):
             block.userData().deleted = self.deleted.get(block.blockNumber()) if self.changes else None
         if block.blockFormat().property(TABLE_ROW):
-            table_columns(self, text, at, block.blockFormat().property(TABLE_ROW).startswith("table-head"))
+            table_columns(self, text, at, *convert.table_options(block.blockFormat().property(TABLE_ROW)))
 
 
-def table_columns(look, text, at, head):
+def table_columns(look, text, at, head, options=()):
     """Fila de tabla en columnas iguales, como en el EPUB: lo de antes de cada « | » se ensancha hasta que la raya
     cae en el borde de su columna, y la raya se esconde (su borde lo dibuja Sheet.paint_tables). La cabecera, en
-    negrita. Solo se pinta: el texto sigue con sus « | »."""
+    negrita. Con el texto centrado o a la derecha (options), también lo de delante de cada celda. Solo se pinta: el
+    texto sigue con sus « | »."""
     doc = look.document()
     if head:
         bold = QTextCharFormat()
@@ -268,6 +269,10 @@ def table_columns(look, text, at, head):
             if n <= 0:
                 break
         return width
+    side = next((o for o in options if o in ("centro", "derecha")), None)
+    if side:
+        _aligned_cells(look, text, at, row, advance, side)
+        return
     pushed = 0.0
     for k, bar in enumerate(bars, 1):
         if bar == 0:  # primera celda vacía: no hay letra que ensanchar
@@ -280,6 +285,46 @@ def table_columns(look, text, at, head):
             f.setFontLetterSpacing(extra)
             look.setFormat(at(bar - 1), at(bar) - at(bar - 1), f)
             pushed += extra
+        f = QTextCharFormat(look.format(at(bar)))
+        f.setForeground(Qt.GlobalColor.transparent)
+        look.setFormat(at(bar), 1, f)
+
+
+def _aligned_cells(look, text, at, row, advance, side):
+    """Celdas centradas o a la derecha (side: "centro", "derecha"). El hueco de delante de una celda va en la última
+    letra de la « | » anterior; la primera celda no tiene letra delante: la fila va a la derecha (table_format) y su
+    última letra se ensancha hasta el borde, así empieza donde toca."""
+    seps = list(convert.TABLE_CELL.finditer(text))
+    columns, inner = len(seps) + 1, row - 2 * TABLE_PAD  # ancho de la línea, sin el hueco de los bordes de fuera
+    edges = [k * row / columns - TABLE_PAD for k in range(columns + 1)]  # rayas, en coordenadas del texto
+    starts = [0] + [m.end() for m in seps]
+    ends = [m.start() for m in seps] + [len(text)]
+    wanted = []  # dónde empieza cada celda: entre su raya izquierda y la derecha, con TABLE_PAD a cada lado
+    for k in range(columns):
+        low, high = (edges[k] + TABLE_PAD if k else 0.0), (edges[k + 1] - TABLE_PAD if k < columns - 1 else inner)
+        width = advance(ends[k]) - advance(starts[k])
+        room = high - low - width
+        wanted.append(low + max(0.0, room / 2 if side == "centro" else room))
+    shift, pushed, spacing = wanted[0], 0.0, {}  # la línea empieza en shift: todo, relativo a eso
+
+    def push(index, target):
+        nonlocal pushed
+        extra = target - shift - advance(index + 1) - pushed  # lo que falta tras la letra index
+        if index >= 0 and extra > 0:  # más ancha que su sitio: va donde caiga
+            spacing[index] = spacing.get(index, 0.0) + extra
+            pushed += extra
+    for k, m in enumerate(seps):
+        bar = m.start() + m.group().index("|")
+        push(bar - 1, edges[k + 1] - (advance(bar + 1) - advance(bar)) / 2)  # raya en su borde
+        push(m.end() - 1, wanted[k + 1])  # y la celda siguiente donde empieza
+    push(len(text) - 1, inner)  # hasta el borde: alineada a la derecha, la línea empieza en shift
+    for index, extra in spacing.items():
+        f = QTextCharFormat(look.format(at(index)))
+        f.setFontLetterSpacingType(QFont.SpacingType.AbsoluteSpacing)
+        f.setFontLetterSpacing(extra)
+        look.setFormat(at(index), at(index + 1) - at(index), f)
+    for m in seps:
+        bar = m.start() + m.group().index("|")
         f = QTextCharFormat(look.format(at(bar)))
         f.setForeground(Qt.GlobalColor.transparent)
         look.setFormat(at(bar), 1, f)

@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRectF, Qt, Signa
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetricsF,
     QImage,
     QPainter,
     QPalette,
@@ -479,11 +480,16 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
                 if not block.next().blockFormat().property(TABLE_ROW) and "sin-abajo" not in gone:
                     painter.drawLine(QPointF(left, bottom), QPointF(right, bottom))
                 xs = [x for x, side in ((left, "sin-izquierda"), (right, "sin-derecha")) if side not in gone]
+                # la mitad de la raya por su ancho de letra: con la tabla centrada, Look ensancha a veces la « | »
+                metrics = QFontMetricsF(self.document().defaultFont())
+                half = metrics.horizontalAdvance("|") / 2
                 for m in convert.TABLE_CELL.finditer(block.text()) if "sin-verticales" not in gone else ():
                     bar = u16(block.text(), m.start() + m.group().index("|"))
                     line = text.lineForTextPosition(bar)
                     if line.isValid():
-                        xs.append(text.position().x() - dx + (line.cursorToX(bar)[0] + line.cursorToX(bar + 1)[0]) / 2)
+                        right_x = line.cursorToX(bar + 1)[0]
+                        xs.append(text.position().x() - dx + min(line.cursorToX(bar)[0] + half,
+                                                                 (line.cursorToX(bar)[0] + right_x) / 2))
                 for x in xs:
                     painter.drawLine(QPointF(x, top), QPointF(x, bottom))
             block = block.next()
