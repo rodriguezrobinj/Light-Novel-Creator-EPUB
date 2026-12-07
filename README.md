@@ -13,7 +13,7 @@
 [![Tests](https://github.com/rodriguezrobinj/LightScriptor/actions/workflows/tests.yml/badge.svg)](https://github.com/rodriguezrobinj/LightScriptor/actions/workflows/tests.yml)
 [![Releases](https://img.shields.io/github/v/release/rodriguezrobinj/LightScriptor?label=Release&color=success)](https://github.com/rodriguezrobinj/LightScriptor/releases)
 
-[Características](#características-principales) · [Descargar y usar](#descargar-y-usar) · [Perfiles de salida](#perfiles-y-formatos) · [Atajos](#atajos-de-teclado) · [Desarrollo](#ejecutar-y-compilar-desde-el-código) · [Arquitectura](#arquitectura-del-proyecto) · [Apoyar](#apoyar-el-proyecto) · [Licencia](#licencia-y-atribuciones)
+[Capturas](#capturas) · [Características](#características-principales) · [Descargar y usar](#descargar-y-usar) · [Perfiles de salida](#perfiles-y-formatos) · [Atajos](#atajos-de-teclado) · [Desarrollo](#ejecutar-y-compilar-desde-el-código) · [Arquitectura](#arquitectura-del-proyecto) · [Apoyar](#apoyar-el-proyecto) · [Licencia](#licencia-y-atribuciones)
 
 </div>
 
@@ -22,6 +22,45 @@
 **LightScriptor** transforma archivos **PDF** de novelas ligeras (especialmente traducciones al español) en libros **EPUB** con texto fluido que se adaptan con limpieza a cualquier pantalla —celular, e-reader, tablet o computadora—, y también permite **abrir y editar archivos EPUB existentes sin pérdida** de su maquetación original.
 
 Reúne en un solo flujo todo el proceso editorial de una novela ligera: análisis automático del diseño, OCR para títulos gráficos, edición visual tipo Word con vista previa real en Chromium, corrección ortográfica y de calidad, traducción asistida por IA o traductores clásicos, gestión de series y exportación lista para cada lector.
+
+---
+
+## Capturas
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/capturas/principal-oscuro.png">
+  <img src="docs/capturas/principal-claro.png" alt="Ventana principal con un libro abierto: lista de capítulos, ilustraciones y separadores, y la misma página en el PDF y en el EPUB" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/capturas/editor-oscuro.png">
+  <img src="docs/capturas/editor-claro.png" alt="Editor de texto: la hoja con la cinta de formato a la izquierda y la página original del PDF a la derecha" width="100%">
+</picture>
+
+<table>
+<tr>
+<td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/capturas/calidad-oscuro.png">
+  <img src="docs/capturas/calidad-claro.png" alt="Informe de calidad con la nota del libro y un aviso explicado">
+</picture></td>
+<td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/capturas/traducir-oscuro.png">
+  <img src="docs/capturas/traducir-claro.png" alt="Ventana Traducir con los párrafos pendientes del libro">
+</picture></td>
+</tr>
+<tr>
+<td><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/capturas/ilustraciones-oscuro.png">
+  <img src="docs/capturas/ilustraciones-claro.png" alt="Ventana Ilustraciones con las imágenes del libro y su vista previa">
+</picture></td>
+<td><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/capturas/epub-listo-oscuro.png">
+  <img src="docs/capturas/epub-listo-claro.png" alt="Aviso «EPUB listo» tras generar el libro">
+</picture></td>
+</tr>
+</table>
+
+<sub>El libro de las capturas, «El Archivista de Lunaria», está escrito para esta demostración.</sub>
 
 ---
 
