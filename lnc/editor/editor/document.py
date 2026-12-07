@@ -23,7 +23,6 @@ from PySide6.QtGui import (
 )
 
 from lnc.motor import convert
-from lnc.qt.qtk import from_u16
 
 from .formats import (
     BOOK_LOOK,
@@ -49,8 +48,6 @@ from .formats import (
     STACK,
     STACK_SEP,
     SUB,
-    TABLE_PAD,
-    TABLE_ROW,
     VOID,
     VOID_CHAR,
     _attr,
@@ -210,32 +207,6 @@ def frame_format(f, first=False, last=False, sub=False, kind=None):
     return f
 
 
-def table_format(f, row, last=False):
-    """Fila de tabla (row: su alineación, convert.table_align): sitio para los bordes de sus celdas, que pinta
-    Sheet.paint_tables; Look la pone en columnas iguales. last: la última, con el espacio de párrafo debajo."""
-    row_format(f, row)
-    f.setLeftMargin(TABLE_PAD)
-    f.setRightMargin(TABLE_PAD)
-    f.setTopMargin(TABLE_PAD / 2)
-    f.setBottomMargin(TABLE_PAD / 2 + (SPACE if last else 0))
-    return f
-
-
-def row_format(f, row):
-    """La alineación (convert.table_align) de una fila de tabla en su formato. Con alguna celda centrada o a la
-    derecha, la fila va a la derecha y Look la ensancha hasta el borde (sheet_look._aligned_cells)."""
-    f.setProperty(TABLE_ROW, row)
-    aligned = bool(set(convert.cell_aligns(convert.table_options(row)[1], 64)) & {"c", "d"})
-    f.setAlignment(Qt.AlignmentFlag.AlignRight if aligned else Qt.AlignmentFlag.AlignLeft)
-    return f
-
-
-def cell_at(text, offset):
-    """Número de la celda de una fila de tabla (texto del párrafo) en la posición offset (UTF-16) de su párrafo."""
-    at = from_u16(text, offset)
-    return sum(1 for m in convert.TABLE_CELL.finditer(text) if m.start() + m.group().index("|") < at)
-
-
 def unframe_format(f):
     """Saca el párrafo del recuadro: sus márgenes de párrafo normal."""
     f.clearProperty(FRAMED)
@@ -273,7 +244,19 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
     de su fila} de los títulos. objects=False: "[Ilustración N]" queda como texto (pegado de fuera)."""
     frames = {} if raw else _frame_runs(list(lines))
     before = None  # estilo de lista de la línea anterior: las seguidas del mismo estilo son una sola lista
+    lines, done, fresh = list(lines), -1, False
     for i, (k, line) in enumerate(lines):
+        if i <= done:  # fila de una tabla ya puesta
+            continue
+        if not raw and convert.split_prefix(line)[0].startswith("<tabla"):
+            from . import sheet_tables
+            if sheet_tables.table_of(cursor.block()) is None:  # dentro de una celda va su texto, sin otra tabla
+                done = i
+                while done + 1 < len(lines) and convert.split_prefix(lines[done + 1][1])[0].startswith("<tabla"):
+                    done += 1
+                sheet_tables.build_table(cursor, lines[i:done + 1], color, remember)
+                before, fresh = None, True  # el párrafo de detrás de la tabla, para la línea siguiente
+                continue
         bare = line.strip()
         token = None if raw or not objects else convert.TOKEN.fullmatch(bare) or convert.PICTURE.fullmatch(bare)
         opened = None if raw else convert.OPENING.match(line)  # <p class="no-indent">, <h3>: su etiqueta
@@ -286,10 +269,10 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
         scene = not raw and not token and bool(bare) and bool(convert.SCENE_BREAK.fullmatch(bare))
         ruler = not raw and bool(convert.RULE_LINE.fullmatch(bare))  # <hr>: se ve como una raya
         drawn = pictures.get(f"título {k}") if heading and k is not None else None
-        table = align if align.startswith("table") else None
-        special = bool(token or heading or scene or centered or framed or right or listed or opened or table or ruler)
-        if i or (special and cursor.block().length() > 1):
+        special = bool(token or heading or scene or centered or framed or right or listed or opened or ruler)
+        if (i and not fresh) or (special and cursor.block().length() > 1):
             cursor.insertBlock(QTextBlockFormat(), _plain_format())
+        fresh = False
         if i or special or remember:
             f = QTextBlockFormat()
             f.setBottomMargin(SPACE)
@@ -301,8 +284,6 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
                 align_format(f, "center" if centered else "right")
             if framed:
                 frame_format(f, *frames[i], kind=convert.box_kind(align))
-            if table:
-                table_format(f, table, i + 1 == len(lines) or not align_of(lines[i + 1][1]).startswith("table"))
             if ruler:  # la raya que Qt dibuja para el <hr> de HTML, a lo ancho de la hoja
                 f.setProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth,
                               QTextLength(QTextLength.Type.PercentageLength, 100))
@@ -333,7 +314,9 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
         elif raw:
             cursor.insertText(line, _plain_format())
         else:
-            _insert_marked(cursor, line if raw else _strip(line), color, para)
+            _insert_marked(cursor, line if raw else (" | ".join(convert.table_cells(_strip(line)))
+                                                     if convert.split_prefix(line)[0].startswith("<tabla")
+                                                     else _strip(line)), color, para)
         if remember:
             f = cursor.blockFormat()
             f.setProperty(ORIGINAL, line)
@@ -361,7 +344,7 @@ def shape_format(f, shape):
     f.setTextIndent(indent * {"em": FONT_SIZE * 1.33, "%": 4.2}.get(unit, 1))
     f.setLeftMargin(36 if shape.get("quote") else 0)
     f.setRightMargin(36 if shape.get("quote") else 0)
-    if not f.property(FRAMED) and not f.property(TABLE_ROW):  # el recuadro y la tabla llevan sus propios márgenes
+    if not f.property(FRAMED):  # el recuadro lleva sus propios márgenes
         f.setTopMargin(_css_px(shape.get("above")) or (SPACE * 2 if f.property(HEADING) else 0))
         f.setBottomMargin(SPACE + _css_px(shape.get("below")))
     return f
@@ -380,6 +363,9 @@ def _canonical(line):
     if convert.TOKEN.fullmatch(bare):
         return bare
     head, body = convert.split_prefix(line)
+    if head.startswith("<tabla"):
+        from .sheet_tables import canonical_row
+        return canonical_row(line)
     text = _serialize(parse_inline(body))
     if not head.startswith(("<pre>", "<pre ")):
         text = text.strip()
@@ -389,15 +375,24 @@ def _canonical(line):
 
 def _lines(block):
     """Líneas de section_text de un párrafo de la hoja: su texto con sus etiquetas (las que tenía y las que pide
-    lo puesto con la cinta), y cada objeto en su línea."""
+    lo puesto con la cinta), y cada objeto en su línea. En una tabla, la fila entera o nada (sheet_tables)."""
+    from . import sheet_tables
+    if sheet_tables.table_of(block) is not None:
+        return sheet_tables.row_lines(block)
+    return _plain_lines(block)
+
+
+def _plain_lines(block, bare=False):
+    """Como _lines, para un párrafo que no está en una tabla. bare: solo el texto con sus etiquetas, sin prefijo
+    (el de una celda)."""
     f = block.blockFormat()
     heading = bool(f.property(HEADING))
     side = "center" if f.property(CENTERED) else "right" if f.property(RIGHTED) else ""
     kind = f.property(FRAME_KIND) or ""
-    align = f.property(TABLE_ROW) or (f"frame-{side}".rstrip("-") + (f":{kind}" if kind else "") if f.property(FRAMED)
+    align = (f"frame-{side}".rstrip("-") + (f":{kind}" if kind else "") if f.property(FRAMED)
              else f"list-{list_style(block)}" if block.textList() else side)
-    opening = f.property(OPENING)
-    prefix = opening if opening else "# " if heading else convert.align_prefix(align)
+    opening = None if bare else f.property(OPENING)
+    prefix = "" if bare else opening if opening else "# " if heading else convert.align_prefix(align)
     para = paragraph_look(opening)[0] if opening else {}
     out, seq = [], []
 
@@ -407,7 +402,8 @@ def _lines(block):
             text = text.strip()
         seq.clear()
         if text:  # un párrafo que empieza por «# » escrito no es un título
-            out.append(prefix + (convert.HASH + text[1:] if not prefix and text.startswith("# ") else text))
+            out.append(prefix + (convert.HASH + text[1:] if not prefix and not bare and text.startswith("# ")
+                                 else text))
 
     it = block.begin()
     while not it.atEnd():
@@ -638,9 +634,15 @@ class DocumentMixin:
             return
         known, block, last = self.known[document], document.findBlock(pos), document.findBlock(pos + added)
         lines = self.lines_known.setdefault(document, {})
+        from .sheet_tables import table_blocks, table_of
         while block.isValid():
             known.pop(block.fragmentIndex(), None)
             lines.pop(block.fragmentIndex(), None)
+            table = table_of(block)
+            if table is not None:  # la línea de una fila la da su primera celda: tocar otra también la cambia
+                for cell in table_blocks(table):
+                    known.pop(cell.fragmentIndex(), None)
+                    lines.pop(cell.fragmentIndex(), None)
             if block == last:
                 break
             block = block.next()
@@ -698,103 +700,6 @@ class DocumentMixin:
             if block == last:
                 break
             block = block.next()
-
-    def insert_table(self, columns, rows, head=True):
-        """Tabla tras el párrafo del cursor: una línea por fila y « | » entre las celdas, para escribir encima; con
-        head, la primera es la cabecera. Un deshacer."""
-        data = ([tuple(f"Columna {n + 1}" for n in range(columns))] if head else []) + [
-            tuple(f"Celda {n + 1}" for n in range(columns)) for _ in range(rows)]
-        self.set_table(data, head=head)
-
-    def table_at(self, block=None):
-        """Si block (o el cursor) está en una tabla de la hoja, devuelve (primer_bloque, último_bloque, [[celdas]],
-        tiene_cabecera, [bordes quitados de convert.TABLE_BORDERS], [letras de alineación de cada fila]); si no,
-        None."""
-        here = block if block is not None else self.textCursor().block()
-        if not here.isValid() or not here.blockFormat().property(TABLE_ROW):
-            return None
-        start = end = here
-        while start.previous().isValid() and start.previous().blockFormat().property(TABLE_ROW):
-            start = start.previous()
-        while end.next().isValid() and end.next().blockFormat().property(TABLE_ROW):
-            end = end.next()
-        has_head, options = convert.table_options(start.blockFormat().property(TABLE_ROW))
-        rows_data, row_options, cur = [], [], start
-        while cur.isValid():
-            row_options.append(convert.table_options(cur.blockFormat().property(TABLE_ROW))[1])
-            raw = _lines(cur)
-            body = convert.split_prefix(raw[0])[1] if raw else cur.text()
-            cells = [c.strip() for c in convert.TABLE_CELL.split(body)]
-            rows_data.append(cells)
-            if cur == end:
-                break
-            cur = cur.next()
-        width = max((len(r) for r in rows_data), default=1)
-        rows_data = [r + [""] * (width - len(r)) for r in rows_data]
-        aligns = [convert.cell_aligns(chosen, width) for chosen in row_options]
-        return start, end, rows_data, has_head, [o for o in options if o in convert.TABLE_BORDERS], aligns
-
-    def set_table(self, rows_data, head=True, replace=None, options=(), aligns=None):
-        """Inserta o sustituye una tabla ([[celda, …], …]) en un solo paso de deshacer. Si replace=(inicio, fin)
-        está dado, sustituye esas filas contiguas; si rows_data está vacío, borra la tabla. options: las de
-        convert.TABLE_OPTIONS (alineación del texto y bordes quitados), en todas sus filas; aligns: las letras de
-        alineación de cada fila (convert.CELL_ALIGNS), que cambian la de options."""
-        if not rows_data:
-            if replace:
-                self.delete_table(replace)
-            return
-        lines = []
-        for idx, row in enumerate(rows_data):
-            chosen = convert.with_cell_aligns(options, aligns[idx]) if aligns else options
-            prefix = convert.align_prefix(convert.table_align(head and idx == 0, chosen))
-            cells = [re.sub(r"\s*\|\s*", " / ", str(c).replace("\n", " ").strip()) for c in row]
-            lines.append((None, prefix + " | ".join(cells)))
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        if replace:
-            start, end = replace
-            cursor.setPosition(start.position())
-            cursor.setPosition(end.position() + end.length() - 1, QTextCursor.MoveMode.KeepAnchor)
-            cursor.removeSelectedText()
-            first_block = cursor.block()
-            first_fmt = QTextBlockFormat()
-            table_format(first_fmt, convert.table_align(head, options))
-            cursor.setBlockFormat(first_fmt)
-            insert_lines(cursor, lines, self.pictures)
-            # si el primer bloque quedó vacío por el salto inicial de insert_lines, se limpia
-            if first_block.isValid() and not first_block.text().strip() and first_block.next().isValid():
-                clean_cur = QTextCursor(first_block)
-                clean_cur.movePosition(QTextCursor.MoveOperation.NextBlock, QTextCursor.MoveMode.KeepAnchor)
-                clean_cur.removeSelectedText()
-        else:
-            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
-            insert_lines(cursor, lines, self.pictures)
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-
-    def delete_table(self, replace=None):
-        """Borra la tabla del cursor (o de replace=(inicio, fin)) en un solo paso de deshacer."""
-        found = replace or (self.table_at()[:2] if self.table_at() else None)
-        if not found:
-            return
-        start, end = found
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        if end.next().isValid():
-            cursor.setPosition(start.position())
-            cursor.setPosition(end.next().position(), QTextCursor.MoveMode.KeepAnchor)
-            cursor.removeSelectedText()
-        elif start.previous().isValid():
-            prev = start.previous()
-            cursor.setPosition(prev.position() + prev.length() - 1)
-            cursor.setPosition(end.position() + end.length() - 1, QTextCursor.MoveMode.KeepAnchor)
-            cursor.removeSelectedText()
-        else:
-            cursor.select(QTextCursor.SelectionType.Document)
-            cursor.removeSelectedText()
-            cursor.setBlockFormat(QTextBlockFormat())
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
 
     def fix_typography(self):
         """La limpieza tipográfica del EPUB (convert._typography) escrita en la hoja: rayas de diálogo,

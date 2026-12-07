@@ -877,7 +877,7 @@ def test_style_guide_tokens_icons_and_no_loose_colors():
     allowed.update({path.relative_to(root).as_posix(): {"#1f6fd1", "#7e57c2", "#f08c00"}
                     for path in (root / "lnc/ventana/app").rglob("*.py")})
     editor_colors = {"formats.py": {"#2a62c8", "#888888"}, "document.py": {"#888888"}, "objects.py": {"#888888"},
-                     "sheet_look.py": {"#888888"},
+                     "sheet_look.py": {"#888888"}, "sheet_tables.py": {"#888888"},  # el gris de table.tabla del EPUB
                      "sheet.py": {"#888888", "#2e9d4a"}}  # marcas que no cambian con el tema
     editor_dir = root / "lnc/editor/editor"
     allowed.update({path.relative_to(root).as_posix(): editor_colors.get(path.relative_to(editor_dir).as_posix(), set())

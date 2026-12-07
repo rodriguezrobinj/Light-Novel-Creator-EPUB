@@ -107,7 +107,6 @@ from .document import (
     shape_format,
     side_of,
     source_of,
-    table_format,
     unframe_format,
 )
 from .formats import (
@@ -193,7 +192,9 @@ from .html_code import (
     validate_xml,
 )
 from .objects import PICTURE_FILES, _insert_object, _insert_title, _symbol, object_image
-from .sheet import Look, REPAINT_BATCH, Sheet, table_columns
+from .sheet import Look, REPAINT_BATCH, Sheet
+from .sheet_tables import (TableMixin, build_table, row_line, row_offset, row_position, row_start, row_text,
+                           style_table, table_of)
 from .sheet_lists import ListMixin
 from .sheet_links import LinkMixin
 from .sheet_painter import PainterMixin

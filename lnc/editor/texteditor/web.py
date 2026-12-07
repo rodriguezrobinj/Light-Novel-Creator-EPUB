@@ -259,6 +259,7 @@ class WebMixin:
         """Número del párrafo de la hoja web (hijo de la hoja, como los carga load_web) del bloque de la hoja."""
         if block.document() is not self.sheet.document():
             return 0
+        block = editor.row_start(block)  # en una tabla, el de su fila: la línea la da su primera celda
         return sum(len(lines) for lines in self.sheet.all_lines()[:block.blockNumber()])
 
     def web_block(self, n):
@@ -584,8 +585,9 @@ class WebMixin:
             def at(n, pos):  # posición en la hoja de Qt de pos del párrafo n de la web
                 qt_n = line_map[n] if line_map and 0 <= n < len(line_map) else n
                 block, web = self.web_block(qt_n), texts[n] if n < len(texts) else ""
-                table = websheet.positions(web, block.text())
-                return block.position() + qtk.u16(block.text(), table[min(qtk.from_u16(web, pos), len(table) - 1)])
+                text, segments = editor.row_text(block)  # una fila de tabla: sus celdas, cada una en su párrafo
+                table = websheet.positions(web, text)
+                return editor.row_position(text, segments, table[min(qtk.from_u16(web, pos), len(table) - 1)])
 
             def flushed():
                 if 0 <= i < len(texts):
@@ -604,7 +606,8 @@ class WebMixin:
         ends = []
         for pos in (cursor.selectionStart(), cursor.selectionEnd()):
             block = doc.findBlock(pos)
-            ends.append((self.web_index(block), block.text(), pos - block.position()))
+            text, segments = editor.row_text(block)
+            ends.append((self.web_index(block), text, editor.row_offset(segments, block, pos - block.position())))
 
         def place():
             def got(data):

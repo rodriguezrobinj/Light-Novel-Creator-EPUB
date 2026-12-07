@@ -776,52 +776,53 @@ def test_editor_frame_kinds_match_epub_in_sheet_and_websheet():
     assert "box-shadow: 0 0 10px 1px #00219b" in websheet.GAME_BOX_CSS
 
 
-def test_editor_table_columns_line_up_like_the_epub():
-    """Las filas de una tabla en la hoja van en columnas iguales, como en el EPUB: la raya entre celdas cae en el
-    mismo sitio en todas (en la mitad con dos columnas) aunque sus textos midan distinto."""
-    sheet = visual_sheet([(0, "<tabla cabecera>Atributo | Valor"), (1, "<tabla>Nombre |"), (2, "<tabla>HP / MP | 100 / 50")])
+def _cell_block(doc, text):
+    """El párrafo de la hoja con ese texto."""
+    block = doc.firstBlock()
+    while block.isValid() and block.text() != text:
+        block = block.next()
+    assert block.isValid(), text
+    return block
+
+
+def test_editor_tables_are_real_qt_tables_with_equal_columns_and_wrapping():
+    """Las filas de una tabla son una tabla de Qt de verdad: columnas iguales a lo ancho, y el texto largo baja de
+    línea dentro de su celda (antes la fila era un párrafo y una celda larga invadía las demás). La línea de cada fila
+    sale igual que entró, y la cabecera y los bordes quitados van en la tabla."""
+    from PySide6.QtGui import QTextLength
+
+    from lnc.editor import editor
+    from lnc.editor.editor.sheet_tables import table_of
+
+    long = "palabra " * 40
+    lines = ["<tabla cabecera sin-verticales>Atributo | Valor", f"<tabla>Nombre | {long.strip()}",
+             "<tabla>HP / MP | 100 / 50"]
+    sheet = visual_sheet([(0, "Antes.")] + [(n + 1, line) for n, line in enumerate(lines)] + [(9, "Después.")])
     sheet.resize(700, 500)
     sheet.show()
-    doc = sheet.document()
     sheet.settle_shown()
-    middle = doc.textWidth() / 2
-    bars, block = [], doc.firstBlock()
-    while block.isValid():
-        layout, at = block.layout(), block.text().index("|")
-        line = layout.lineForTextPosition(at)
-        bars.append(layout.position().x() + (line.cursorToX(at)[0] + line.cursorToX(at + 1)[0]) / 2)
-        block = block.next()
+    doc = sheet.document()
+    table = table_of(_cell_block(doc, "Nombre"))
+    assert table is not None and (table.rows(), table.columns()) == (3, 2)
+    widths = table.format().columnWidthConstraints()
+    assert [(w.type(), round(w.rawValue())) for w in widths] == [(QTextLength.Type.PercentageLength, 50)] * 2
+    wrapped = _cell_block(doc, long.strip())
+    assert wrapped.layout().lineCount() > 3, wrapped.layout().lineCount()  # en su columna: varias líneas
+    left = table.cellAt(1, 0).firstCursorPosition().block()
+    place = doc.documentLayout().blockBoundingRect  # en una celda, la posición del párrafo es la de la celda
+    assert place(wrapped).x() > place(left).x() + 100, (place(wrapped), place(left))  # en la segunda columna
+    assert place(wrapped).right() <= doc.textWidth(), (place(wrapped), doc.textWidth())
     content = sheet.content()
     sheet.close()
-    assert all(abs(x - middle) < 3 for x in bars), (bars, middle)
-    assert content == "<tabla cabecera>Atributo | Valor\n\n<tabla>Nombre |\n\n<tabla>HP / MP | 100 / 50", content
-
-
-def test_editor_table_columns_measure_bold_and_italic_cells():
-    """Una celda en negrita o cursiva se medía con la letra de la fila y su raya se desviaba unos píxeles: ahora cada
-    trozo se mide con su propia letra y todas caen en la mitad."""
-    sheet = visual_sheet([(0, "<tabla>Atributo | Valor"), (1, "<tabla><b>MMMMMMMMMMMMMMMM</b> | x"),
-                          (2, "<tabla><i>WWWWWWWWWWWWWWWW</i> | y"), (3, "<tabla cabecera><b>Habilidad</b> | Nivel"),
-                          (4, '<tabla><span style="font-size: 2em">MMMMMMMM</span> | z')])  # Codex: a 2em, 128 px
-    sheet.resize(900, 500)
-    sheet.show()
-    doc = sheet.document()
-    sheet.settle_shown()
-    middle = doc.textWidth() / 2
-    bars, block = [], doc.firstBlock()
-    while block.isValid():
-        layout, at = block.layout(), block.text().index("|")
-        line = layout.lineForTextPosition(at)
-        bars.append(layout.position().x() + (line.cursorToX(at)[0] + line.cursorToX(at + 1)[0]) / 2)
-        block = block.next()
-    sheet.close()
-    assert all(abs(x - middle) < 1.5 for x in bars), (bars, middle)
+    assert content.split("\n\n") == ["Antes.", lines[0], "<tabla sin-verticales>Nombre | " + long.strip(),
+                                     "<tabla sin-verticales>HP / MP | 100 / 50", "Después."], content
+    assert editor.table_of(_cell_block(doc, "Antes.")) is None
 
 
 def test_editor_ribbon_aligns_table_cells_not_the_row():
-    """La cinta (Ctrl+E, Ctrl+D, justificar) en una fila de tabla alinea la celda del cursor o las de la selección,
-    no el párrafo: centrar la fila descolocaba sus columnas y sus bordes, y justificarla le ponía <p style> y la
-    fila dejaba de ser de la tabla. Las demás celdas, los bordes y el resto de filas no cambian. Un deshacer."""
+    """La cinta (Ctrl+E, Ctrl+D, justificar) en una tabla alinea la celda del cursor o las de la selección, no la
+    fila ni la tabla: las demás celdas, los bordes y el resto de filas no cambian. Un deshacer."""
+    from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextCursor
 
     from lnc.editor.editor.formats import CENTERED
@@ -829,109 +830,110 @@ def test_editor_ribbon_aligns_table_cells_not_the_row():
     sheet = visual_sheet([(0, "<tabla cabecera sin-verticales>Atributo | Valor"), (1, "<tabla sin-verticales>Nivel | 1"),
                           (2, "<tabla sin-verticales>HP | 10")])
     doc = sheet.document()
-    row = doc.findBlockByNumber(1)
-    cursor = QTextCursor(row)
-    cursor.setPosition(row.position() + row.text().index("1"))  # en la celda «1»
-    sheet.setTextCursor(cursor)
+    one = _cell_block(doc, "1")
+    sheet.setTextCursor(QTextCursor(one))
     before = sheet.content()
     sheet.toggle_center()
     lines = sheet.content().split("\n\n")
     assert lines == ["<tabla cabecera sin-verticales>Atributo | Valor", "<tabla alinear-ic sin-verticales>Nivel | 1",
                      "<tabla sin-verticales>HP | 10"], lines
     assert sheet.is_centered() and sheet.cell_align() == "c"
-    assert not doc.findBlockByNumber(1).blockFormat().property(CENTERED)
+    assert one.blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter and not one.blockFormat().property(CENTERED)
     sheet.undo()
     assert sheet.content() == before
     sheet.toggle_justify()
     assert sheet.content().split("\n\n")[1] == "<tabla alinear-ij sin-verticales>Nivel | 1", sheet.content()
     assert sheet.is_justified() and not sheet.is_centered()
-    # selección de «Valor» a «HP»: celdas 2 de la cabecera, las dos de «Nivel» y la 1 de «HP», a la derecha
-    head, last = doc.findBlockByNumber(0), doc.findBlockByNumber(2)
-    cursor.setPosition(head.position() + head.text().index("Valor"))
-    cursor.setPosition(last.position() + 1, QTextCursor.MoveMode.KeepAnchor)
+    # selección de «Valor» a «HP»: la segunda celda de la cabecera, las dos de «Nivel» y la primera de «HP»
+    cursor = QTextCursor(_cell_block(doc, "Valor"))
+    cursor.setPosition(_cell_block(doc, "HP").position() + 1, QTextCursor.MoveMode.KeepAnchor)
     sheet.setTextCursor(cursor)
     sheet.toggle_right()
     assert sheet.content().split("\n\n") == [
         "<tabla cabecera alinear-id sin-verticales>Atributo | Valor", "<tabla derecha sin-verticales>Nivel | 1",
         "<tabla alinear-d sin-verticales>HP | 10"], sheet.content()
     sheet.set_align(None)
-    assert sheet.content().split("\n\n") == [
-        "<tabla cabecera sin-verticales>Atributo | Valor", "<tabla sin-verticales>Nivel | 1",
-        "<tabla sin-verticales>HP | 10"], sheet.content()
+    assert sheet.content() == before, sheet.content()
 
 
-def test_editor_enter_in_a_table_adds_a_whole_row():
-    """Intro en una fila de tabla partía la fila: quedaba una fila de una sola celda y, con el espacio de párrafo
-    de la última, separada de la tabla. Ahora añade debajo una fila con las mismas celdas vacías (y la alineación de
-    cada una), sin hueco entre filas; Intro en la última fila vacía sale de la tabla, como en una lista. Un deshacer."""
-    from PySide6.QtGui import QTextCursor
+def test_editor_enter_and_tab_in_a_table():
+    """Intro en una tabla añade debajo una fila con las mismas celdas vacías (y la alineación de cada una) y el
+    cursor en la primera; en la última fila vacía sale de la tabla, como en una lista. Tab va a la celda siguiente
+    (en la última, una fila nueva) y Mayús+Tab a la anterior. Cada cosa, un deshacer."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent, QTextCursor
 
-    from lnc.editor.editor.formats import SPACE, TABLE_PAD, TABLE_ROW
+    from lnc.editor.editor.sheet_tables import table_of
 
     sheet = visual_sheet([(0, "Antes."), (1, "<tabla cabecera>Atributo | Valor"), (2, "<tabla alinear-ic>Nivel | 1"),
                           (3, "Después.")])
     doc = sheet.document()
     before = sheet.content()
-    row = doc.findBlockByNumber(2)
-    cursor = QTextCursor(row)
-    cursor.setPosition(row.position() + 2)  # en medio de «Nivel»
+    cursor = QTextCursor(_cell_block(doc, "Nivel"))
+    cursor.setPosition(cursor.position() + 2)  # en medio de «Nivel»
     sheet.setTextCursor(cursor)
     sheet.split_here()
     assert sheet.content().split("\n\n") == ["Antes.", "<tabla cabecera>Atributo | Valor", "<tabla alinear-ic>Nivel | 1",
-                                             "<tabla alinear-ic>|", "Después."], sheet.content()
-    assert sheet.textCursor().block().blockNumber() == 3 and sheet.textCursor().positionInBlock() == 0
-    margins = [doc.findBlockByNumber(n).blockFormat().bottomMargin() for n in (1, 2, 3)]
-    assert margins == [TABLE_PAD / 2, TABLE_PAD / 2, TABLE_PAD / 2 + SPACE], margins
+                                             "<tabla alinear-ic> | ", "Después."], sheet.content()
+    table = table_of(sheet.textCursor().block())
+    assert table.rows() == 3 and table.cellAt(sheet.textCursor()).row() == 2 and not sheet.textCursor().block().text()
     sheet.split_here()  # la fila nueva, vacía y la última: sale de la tabla
-    assert sheet.content().split("\n\n") == ["Antes.", "<tabla cabecera>Atributo | Valor", "<tabla alinear-ic>Nivel | 1",
-                                             "Después."], sheet.content()
-    assert not doc.findBlockByNumber(3).blockFormat().property(TABLE_ROW)
-    assert doc.findBlockByNumber(2).blockFormat().bottomMargin() == TABLE_PAD / 2 + SPACE
+    assert sheet.content() == before, sheet.content()
+    assert table_of(sheet.textCursor().block()) is None
     sheet.undo()
     sheet.undo()
     assert sheet.content() == before, sheet.content()
+    # Tab: de «Atributo» a «Valor» (elegida), y de «1», la última, a una fila nueva
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "Atributo")))
+    tab = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier, "\t")
+    sheet.keyPressEvent(tab)
+    assert sheet.textCursor().selectedText() == "Valor"
+    sheet.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier, ""))
+    assert sheet.textCursor().selectedText() == "Atributo"
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "1")))
+    sheet.keyPressEvent(tab)
+    assert table_of(sheet.textCursor().block()).rows() == 3 and "\t" not in sheet.content()
 
 
-def test_editor_table_cells_centered_or_right_like_the_epub():
-    """Una tabla con el texto centrado o a la derecha también se ve así en la hoja: cada celda en el centro o al
-    final de su columna (también la primera, que no tiene letra delante), y la raya sigue en su borde."""
-    import re
+def test_editor_table_rows_map_to_one_web_line():
+    """La hoja web y el código cuentan líneas: una fila de tabla es una línea («Nivel | 1») aunque en la hoja cada
+    celda sea su párrafo. Una posición de la línea va a su celda y la de una celda, a su sitio en la línea; el número
+    de línea de cualquier celda es el de su fila."""
+    from lnc.editor import editor
 
-    from PySide6.QtGui import QFont, QFontMetricsF
-
-    from lnc.editor.editor.formats import TABLE_PAD
-
-    sheet = visual_sheet([(0, "<tabla cabecera centro>Atributo | Valor | Notas"),
-                          (1, "<tabla centro><b>Nombre</b> | Kazuto | x"), (2, "<tabla derecha>HP | 100 / 50 | <i>S</i>")])
-    sheet.resize(900, 500)
-    sheet.show()
+    sheet = visual_sheet([(0, "Antes."), (1, "<tabla>Nivel | 1"), (2, "<tabla>HP | ñandú"), (3, "Después.")])
     doc = sheet.document()
-    sheet.settle_shown()
-    margin = doc.documentMargin()
-    column = (doc.textWidth() - 2 * margin) / 3
-    block, seen = doc.firstBlock(), []
-    while block.isValid():
-        layout, text = block.layout(), block.text()
-        x = lambda i: layout.position().x() + layout.lineForTextPosition(i).cursorToX(i)[0]  # noqa: E731
-        cells = [(m.start(), m.end()) for m in re.finditer(r"[^|]+", text)]
-        for k, (start, end) in enumerate(cells):
-            start += len(text[start:end]) - len(text[start:end].lstrip())
-            end -= len(text[start:end]) - len(text[start:end].rstrip())
-            # tras la última letra de la fila va el relleno hasta el borde: esa, por su ancho de letra
-            font = QFont(doc.defaultFont())
-            font.setBold(block.blockNumber() == 0)
-            right = x(end) if end < len(text) else x(end - 1) + QFontMetricsF(font).horizontalAdvance(text[end - 1])
-            seen.append((block.blockNumber(), k, x(start), right))
-        bar = text.index("|")
-        bar_x = layout.position().x() + layout.lineForTextPosition(bar).cursorToX(bar)[0]
-        assert abs(bar_x - (margin + column)) < 4, (block.blockNumber(), bar_x, margin + column)
-        block = block.next()
-    sheet.close()
-    for number, k, left, right in seen:
-        if number < 2:  # centrada: su mitad en la de la columna
-            assert abs((left + right) / 2 - (margin + (k + 0.5) * column)) < 2, (number, k, left, right, column)
-        else:  # a la derecha: acaba en el borde de su columna, menos el hueco de la raya
-            assert abs(right - (margin + (k + 1) * column - TABLE_PAD)) < 2, (number, k, left, right, column)
+    hp, nandu = _cell_block(doc, "HP"), _cell_block(doc, "ñandú")
+    assert editor.row_start(nandu) == hp and editor.row_start(_cell_block(doc, "Antes.")).text() == "Antes."
+    text, segments = editor.row_text(nandu)
+    assert text == "HP | ñandú", text
+    assert editor.row_offset(segments, nandu, 2) == len("HP | ") + 2
+    assert editor.row_position(text, segments, text.index("ndú")) == nandu.position() + 2
+    assert editor.row_position(text, segments, 1) == hp.position() + 1
+    lines = sheet.all_lines()
+    assert [n for n, x in enumerate(lines) if x] == [0, hp.blockNumber() - 2, hp.blockNumber(), nandu.blockNumber() + 1]
+    assert lines[hp.blockNumber()] == ["<tabla>HP | ñandú"] and lines[nandu.blockNumber()] == []
+
+
+def test_editor_table_borders_and_alignment_in_the_sheet():
+    """La hoja dibuja solo los bordes que la tabla no quitó, en cada celda (sin-verticales: ni la raya del medio),
+    y cada celda con su alineación, como en el EPUB."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextFrameFormat
+
+    from lnc.editor.editor.sheet_tables import table_of
+
+    sheet = visual_sheet([(0, "Antes."), (1, "<tabla cabecera alinear-cd sin-verticales sin-arriba>A | B"),
+                          (2, "<tabla derecha sin-verticales sin-arriba>C | D")])
+    doc = sheet.document()
+    table = table_of(_cell_block(doc, "A"))
+    none = QTextFrameFormat.BorderStyle.BorderStyle_None
+    a, b = table.cellAt(0, 0).format().toTableCellFormat(), table.cellAt(0, 1).format().toTableCellFormat()
+    assert a.rightBorderStyle() == none and b.leftBorderStyle() == none  # entre columnas
+    assert a.topBorderStyle() == none and a.leftBorderStyle() != none and a.bottomBorderStyle() != none
+    assert _cell_block(doc, "A").blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter
+    assert _cell_block(doc, "D").blockFormat().alignment() & Qt.AlignmentFlag.AlignRight
+    assert table.format().border() == 0  # el borde de la tabla no deja quitar uno: van en las celdas
 
 
 def test_editor_table_and_chapter_link_reach_the_epub():

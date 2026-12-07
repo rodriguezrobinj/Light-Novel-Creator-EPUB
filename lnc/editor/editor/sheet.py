@@ -10,7 +10,6 @@ from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRectF, Qt, Signa
 from PySide6.QtGui import (
     QColor,
     QFont,
-    QFontMetricsF,
     QImage,
     QPainter,
     QPalette,
@@ -24,7 +23,6 @@ from PySide6.QtWidgets import QApplication, QTextEdit, QToolTip
 
 from lnc.motor import convert
 from lnc.qt import theme
-from lnc.qt.qtk import u16
 
 from .changes import (
     object_boxes,
@@ -49,8 +47,6 @@ from .formats import (
     MIME,
     OPENING,
     ORIGINAL,
-    TABLE_PAD,
-    TABLE_ROW,
     VOID,
     VOID_CHAR,
     WHOLE,
@@ -60,11 +56,13 @@ from .sheet_editing import EditingMixin
 from .sheet_formatting import FormattingMixin
 from .sheet_lists import ListMixin
 from .sheet_links import LinkMixin
-from .sheet_look import Look, REPAINT_BATCH, table_columns
+from .sheet_look import Look, REPAINT_BATCH
 from .sheet_painter import PainterMixin
+from .sheet_tables import TableMixin, table_of
 
 
-class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, PainterMixin, EditingMixin, QTextEdit):
+class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, PainterMixin, EditingMixin, TableMixin,
+            QTextEdit):
     """La hoja: un QTextEdit con atajos de Word en español, pegar solo texto de fuera y objetos únicos."""
     command = Signal(str)  # atajos que resuelve la ventana: "link" (Ctrl+Alt+K), "find" (Ctrl+F), "replace" (Ctrl+H)
     released = Signal()    # al soltar el botón izquierdo del ratón en la hoja (brocha de copiar formato)
@@ -278,22 +276,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
         """settle, solo con la hoja a la vista: al crear el editor llegaban 34 cambios de estilo y de tamaño y cada uno
         maquetaba el capítulo entero (0,1 s de la apertura); al mostrarse se maqueta una vez con su ancho de verdad."""
         if self.isVisible():
-            self.relay_tables()
             settle(self.document())
             self.viewport().update()
-
-    def relay_tables(self):
-        """Las columnas de las tablas (Look) dependen del ancho y de la letra de la hoja: si cambian, se recolocan."""
-        doc = self.document()
-        key = (doc.textWidth(), doc.defaultFont().toString())
-        if key == getattr(self, "table_key", None):
-            return
-        self.table_key = key
-        block = doc.firstBlock()
-        while block.isValid():
-            if block.blockFormat().property(TABLE_ROW):
-                self.look.rehighlightBlock(block)
-            block = block.next()
 
     def content(self):
         return dump(self.document())
@@ -367,7 +351,6 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
         painter = QPainter(self.viewport())
         layout = doc.documentLayout()
         self.paint_frames(painter, doc, dx, dy, event.rect(), under=False)
-        self.paint_tables(painter, doc, dx, dy, event.rect())
         if self.marks:
             self.paint_anchors(painter, event.rect())
         if self.look.changes and self.look.removed:
@@ -457,49 +440,6 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
         if top is not None:
             draw(top, bottom if not block.isValid() else max(bottom, area.bottom() + dy + 10), kind)
 
-    def paint_tables(self, painter, doc, dx, dy, area):
-        """Bordes de las tablas, como en el EPUB: una caja por fila y una raya donde cada « | » (que Look esconde)."""
-        pen = QColor(self.palette().color(self.foregroundRole()))
-        pen.setAlpha(150)
-        painter.setPen(pen)
-        width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
-        left, right = doc.documentMargin() - dx, width - doc.documentMargin() - dx
-        block = doc.firstBlock()
-        while block.isValid():
-            f, text = block.blockFormat(), block.layout()
-            top = text.position().y() - f.topMargin() - dy
-            if top > area.bottom():
-                break
-            if f.property(TABLE_ROW):
-                # los bordes que la tabla no quitó (convert.TABLE_BORDERS), como convert.table_row en el EPUB
-                gone = convert.table_options(f.property(TABLE_ROW))[1]
-                bottom = text.position().y() + text.boundingRect().height() + TABLE_PAD / 2 - dy  # sin el espacio de la última
-                first = not block.previous().blockFormat().property(TABLE_ROW)
-                if ("sin-arriba" if first else "sin-horizontales") not in gone:
-                    painter.drawLine(QPointF(left, top), QPointF(right, top))
-                if not block.next().blockFormat().property(TABLE_ROW) and "sin-abajo" not in gone:
-                    painter.drawLine(QPointF(left, bottom), QPointF(right, bottom))
-                xs = [(x, top, bottom) for x, side in ((left, "sin-izquierda"), (right, "sin-derecha"))
-                      if side not in gone]
-                # la mitad de la raya por su ancho de letra: con la tabla centrada, Look ensancha a veces la « | »
-                font = QFont(self.document().defaultFont())
-                font.setBold(f.property(TABLE_ROW).startswith("table-head"))  # la cabecera, en negrita (Look)
-                half = QFontMetricsF(font).horizontalAdvance("|") / 2
-                for m in convert.TABLE_CELL.finditer(block.text()) if "sin-verticales" not in gone else ():
-                    bar = u16(block.text(), m.start() + m.group().index("|"))
-                    line = text.lineForTextPosition(bar)
-                    if line.isValid():
-                        right_x = line.cursorToX(bar + 1)[0]
-                        x = text.position().x() - dx + min(line.cursorToX(bar)[0] + half,
-                                                           (line.cursorToX(bar)[0] + right_x) / 2)
-                        # fila partida en líneas (celda larga): la raya, solo en la línea de su « | »; de arriba
-                        # abajo cruzaba el texto de las otras
-                        y = text.position().y() + line.y() - dy
-                        xs.append((x, top, bottom) if text.lineCount() == 1 else (x, y, y + line.height()))
-                for x, y0, y1 in xs:
-                    painter.drawLine(QPointF(x, y0), QPointF(x, y1))
-            block = block.next()
-
     quiet = False  # la próxima carga (set_content o use) es de paso, por Reemplazar todo: sin maquetarla
 
     def set_zoom(self, percent):
@@ -586,6 +526,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             actions[key]()
         elif key == Qt.Key.Key_F3 and mods & Qt.KeyboardModifier.ShiftModifier:
             self.change_case()
+        elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) and not ctrl and table_of(self.textCursor().block()):
+            self.next_cell(back=key == Qt.Key.Key_Backtab)  # como en Word: de celda en celda
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and mods & Qt.KeyboardModifier.ShiftModifier:
             self.insert_line_break()  # Mayús+Intro: nueva línea en el mismo párrafo (<br/>)
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
