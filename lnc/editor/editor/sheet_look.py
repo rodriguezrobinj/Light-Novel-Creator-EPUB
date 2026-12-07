@@ -230,7 +230,7 @@ class Look(QSyntaxHighlighter):
         if isinstance(block.userData(), Changes):
             block.userData().deleted = self.deleted.get(block.blockNumber()) if self.changes else None
         if block.blockFormat().property(TABLE_ROW):
-            table_columns(self, text, at, block.blockFormat().property(TABLE_ROW) == "table-head")
+            table_columns(self, text, at, block.blockFormat().property(TABLE_ROW).startswith("table-head"))
 
 
 def table_columns(look, text, at, head):

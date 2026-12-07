@@ -50,6 +50,7 @@ from .markup import (
     box_kind,
     double_quoted,
     link_targets,
+    table_options,
     table_row,
 )
 from .model import Block
@@ -248,8 +249,11 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
                 body = NOTE.sub(noteref, ICON.sub(icon_file, fix(b.html, dashes=not framed[at])))  # la nota sale del párrafo: no se parte
                 item = "li" if listed[at] else "p"
                 body = _hyphenate(body) if hyphenate else body
-                if b.align in ("table", "table-head"):  # fila de tabla del editor
-                    parts.append(mark() + table_row(body, b.align == "table-head"))
+                if b.align.startswith("table"):  # fila de tabla del editor
+                    head, options = table_options(b.align)
+                    parts.append(mark() + table_row(
+                        body, head, options, at == 0 or not blocks[at - 1][1].align.startswith("table"),
+                        at == len(blocks) - 1 or not blocks[at + 1][1].align.startswith("table")))
                 elif b.opening and not listed[at] and not framed[at]:  # estilo del editor: justificado, cita, sin sangría
                     opened = OPENING.match(double_quoted(b.opening))
                     if opened:

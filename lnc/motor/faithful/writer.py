@@ -282,8 +282,11 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
                     opening, closing, before, after = shape(b, opening, closing)
                     return before + opening + text[o0 + len(start):i0] + new + closing + after
                 return opening + text[o0 + len(start):i0] + new + closing
-            if b.align in ("table", "table-head"):  # fila de tabla del editor
-                return convert.table_row(new, b.align == "table-head")
+            if b.align.startswith("table"):  # fila de tabla del editor
+                rows = book.blocks
+                return convert.table_row(new, *convert.table_options(b.align),
+                                         k == 0 or not rows[k - 1].align.startswith("table"),
+                                         k == len(rows) - 1 or not rows[k + 1].align.startswith("table"))
             if b.opening:  # párrafo nuevo con el estilo que le dio el editor
                 return f"{b.opening}{new}</{OPENING_TAG.match(b.opening)[1]}>"
             if b.kind == "heading":

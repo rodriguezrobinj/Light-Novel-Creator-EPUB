@@ -470,12 +470,16 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             if top > area.bottom():
                 break
             if f.property(TABLE_ROW):
+                # los bordes que la tabla no quitó (convert.TABLE_BORDERS), como convert.table_row en el EPUB
+                gone = convert.table_options(f.property(TABLE_ROW))[1]
                 bottom = text.position().y() + text.boundingRect().height() + TABLE_PAD / 2 - dy  # sin el espacio de la última
-                painter.drawLine(QPointF(left, top), QPointF(right, top))
-                if not block.next().blockFormat().property(TABLE_ROW):
+                first = not block.previous().blockFormat().property(TABLE_ROW)
+                if ("sin-arriba" if first else "sin-horizontales") not in gone:
+                    painter.drawLine(QPointF(left, top), QPointF(right, top))
+                if not block.next().blockFormat().property(TABLE_ROW) and "sin-abajo" not in gone:
                     painter.drawLine(QPointF(left, bottom), QPointF(right, bottom))
-                xs = [left, right]
-                for m in convert.TABLE_CELL.finditer(block.text()):
+                xs = [x for x, side in ((left, "sin-izquierda"), (right, "sin-derecha")) if side not in gone]
+                for m in convert.TABLE_CELL.finditer(block.text()) if "sin-verticales" not in gone else ():
                     bar = u16(block.text(), m.start() + m.group().index("|"))
                     line = text.lineForTextPosition(bar)
                     if line.isValid():

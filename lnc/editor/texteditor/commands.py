@@ -1,6 +1,5 @@
 """Acciones y diálogos de edición del texto."""
 
-import html
 import json
 import re
 import urllib.parse
@@ -8,25 +7,17 @@ import urllib.request
 
 import pymupdf
 import shiboken6
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QTextCursor
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QComboBox,
     QFrame,
     QInputDialog,
     QLineEdit,
     QListWidget,
-    QHeaderView,
-    QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
-    QTextBrowser,
     QTextEdit,
-    QSpinBox,
     QVBoxLayout,
-    QWidget,
 )
 
 from lnc.motor import convert
@@ -34,6 +25,8 @@ from lnc.ventana import illustrations
 from lnc.qt import qtk, theme
 from lnc.qt.qtk import Dialog, filedialog, messagebox
 from lnc.qt.qtk import button as _button, label as _label, row as _row
+
+from . import tables
 
 
 class CommandsMixin:
@@ -244,284 +237,11 @@ class CommandsMixin:
         return None
 
     def table_dialog(self, existing=None, synced=False):
-        """Editor visual de tablas: crea una tabla nueva o edita la tabla donde está el cursor, con cuadrícula
-        interactiva, plantillas de novela ligera, cabecera y orden de filas."""
+        """Editor visual de tablas (tables.show): crea una tabla nueva o edita la tabla donde está el cursor."""
         if self.web_on and not existing and not synced:  # el cursor de la web, a la hoja de Qt: así ve su tabla
             self.web_to_sheet(lambda: self.table_dialog(synced=True))
             return
-        found = existing or self.sheet.table_at()
-        win = Dialog(self.win)
-        win.setWindowTitle("Editar tabla" if found else "Tabla")
-        win.resize(*theme.DIALOG["l"])
-        colors = theme.colors(self.app.dark)
-        TEMPLATES = {
-            "Personalizada": None,
-            "Pantalla de estado": (True, [["Atributo", "Valor"], ["Nombre", ""], ["Nivel", "1"], ["HP / MP", "100 / 50"]]),
-            "Ficha de personaje": (True, [["Campo", "Detalle"], ["Nombre", ""], ["Título / Clase", ""], ["Habilidades", ""]]),
-            "Habilidades": (True, [["Habilidad", "Nivel", "Efecto"], ["", "1", ""], ["", "1", ""]]),
-        }
-        init_rows = found[2] if found else [["Columna 1", "Columna 2"], ["Celda 1", "Celda 2"], ["Celda 1", "Celda 2"]]
-        init_head = found[3] if found else True
-        columns, rows = QSpinBox(), QSpinBox()
-        columns.setRange(1, 8)
-        rows.setRange(1, 40)
-        head = QCheckBox("Primera fila de cabecera")
-        head.setChecked(init_head)
-        template = QComboBox()
-        template.addItems(list(TEMPLATES))
-        grid = QTableWidget(len(init_rows), max(1, len(init_rows[0])))
-        grid.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        grid.setAlternatingRowColors(True)
-        grid.setStyleSheet(f"QTableWidget {{ gridline-color: {colors['line']}; }}")  # el tema las esconde
-
-        def style_header():
-            bold = QFont(grid.font())
-            bold.setBold(True)
-            normal = QFont(grid.font())
-            tint = QColor(colors["sel"])
-            clear = QColor(Qt.GlobalColor.transparent)
-            for c in range(grid.columnCount()):
-                item = grid.item(0, c)
-                if item is None:
-                    item = QTableWidgetItem("")
-                    grid.setItem(0, c, item)
-                item.setFont(bold if head.isChecked() else normal)
-                item.setBackground(tint if head.isChecked() else clear)
-
-        def load_grid(data, has_head):
-            grid.blockSignals(True)
-            cols = max(1, max((len(r) for r in data), default=2))
-            grid.setRowCount(len(data))
-            grid.setColumnCount(cols)
-            for r, row_vals in enumerate(data):
-                for c in range(cols):
-                    grid.setItem(r, c, QTableWidgetItem(row_vals[c] if c < len(row_vals) else ""))
-            grid.blockSignals(False)
-            columns.blockSignals(True)
-            rows.blockSignals(True)
-            columns.setValue(cols)
-            rows.setValue(len(data))
-            columns.blockSignals(False)
-            rows.blockSignals(False)
-            head.setChecked(has_head)
-            style_header()
-
-        def read_grid():
-            return [[(grid.item(r, c).text() if grid.item(r, c) else "") for c in range(grid.columnCount())]
-                    for r in range(grid.rowCount())]
-
-        def resize_grid():
-            r_target, c_target = rows.value(), columns.value()
-            old_r, old_c = grid.rowCount(), grid.columnCount()
-            grid.setRowCount(r_target)
-            grid.setColumnCount(c_target)
-            for r in range(r_target):
-                for c in range(c_target):
-                    if grid.item(r, c) is None:
-                        grid.setItem(r, c, QTableWidgetItem(
-                            f"Columna {c + 1}" if r == 0 and head.isChecked() and c >= old_c else ""))
-            if old_r == 0 or r_target > 0:
-                style_header()
-
-        def add_row():
-            if grid.rowCount() >= 40:
-                return
-            at = grid.currentRow() + 1 if grid.currentRow() >= 0 else grid.rowCount()
-            grid.insertRow(at)
-            for c in range(grid.columnCount()):
-                grid.setItem(at, c, QTableWidgetItem(""))
-            rows.blockSignals(True)
-            rows.setValue(grid.rowCount())
-            rows.blockSignals(False)
-            style_header()
-            grid.setCurrentCell(at, max(0, grid.currentColumn()))
-
-        def del_row():
-            if grid.rowCount() <= 1:
-                return
-            at = grid.currentRow() if grid.currentRow() >= 0 else grid.rowCount() - 1
-            grid.removeRow(at)
-            rows.blockSignals(True)
-            rows.setValue(grid.rowCount())
-            rows.blockSignals(False)
-            style_header()
-
-        def add_col():
-            if grid.columnCount() >= 8:
-                return
-            at = grid.currentColumn() + 1 if grid.currentColumn() >= 0 else grid.columnCount()
-            grid.insertColumn(at)
-            for r in range(grid.rowCount()):
-                grid.setItem(r, at, QTableWidgetItem(f"Columna {at + 1}" if r == 0 and head.isChecked() else ""))
-            columns.blockSignals(True)
-            columns.setValue(grid.columnCount())
-            columns.blockSignals(False)
-            style_header()
-
-        def del_col():
-            if grid.columnCount() <= 1:
-                return
-            at = grid.currentColumn() if grid.currentColumn() >= 0 else grid.columnCount() - 1
-            grid.removeColumn(at)
-            columns.blockSignals(True)
-            columns.setValue(grid.columnCount())
-            columns.blockSignals(False)
-            style_header()
-
-        def move_row(delta):
-            r = grid.currentRow()
-            target = r + delta
-            if r < 0 or not 0 <= target < grid.rowCount():
-                return
-            for c in range(grid.columnCount()):
-                a = grid.item(r, c).text() if grid.item(r, c) else ""
-                b = grid.item(target, c).text() if grid.item(target, c) else ""
-                grid.setItem(r, c, QTableWidgetItem(b))
-                grid.setItem(target, c, QTableWidgetItem(a))
-            style_header()
-            grid.setCurrentCell(target, max(0, grid.currentColumn()))
-
-        def apply_template(name):
-            chosen = TEMPLATES.get(name)
-            if chosen:
-                load_grid(chosen[1], chosen[0])
-
-        def wrap_cells(tag):
-            """Negrita o cursiva en las celdas elegidas; si ya la tienen entera, se la quita."""
-            opening, closing = f"<{tag}>", f"</{tag}>"
-            for item in grid.selectedItems() or [grid.currentItem()]:
-                if item is None:
-                    continue
-                text = item.text()
-                wrapped = text.startswith(opening) and text.endswith(closing)
-                item.setText(text[len(opening):-len(closing)] if wrapped else opening + text + closing)
-            style_header()
-
-        columns.valueChanged.connect(lambda _: resize_grid())
-        rows.valueChanged.connect(lambda _: resize_grid())
-        head.toggled.connect(lambda _: style_header())
-        template.currentTextChanged.connect(apply_template)
-        load_grid(init_rows, init_head)
-
-        add_r_btn, del_r_btn = _button("+", add_row), _button("−", del_row)
-        add_c_btn, del_c_btn = _button("+", add_col), _button("−", del_col)
-        up_btn, down_btn = _button("↑", lambda: move_row(-1)), _button("↓", lambda: move_row(1))
-        bold_btn, italic_btn = _button("N", lambda: wrap_cells("b")), _button("C", lambda: wrap_cells("i"))
-        bold_btn.setStyleSheet("font-weight: bold")
-        italic_btn.setStyleSheet("font-style: italic")
-        for btn, tip_text in ((add_r_btn, "Añadir una fila bajo la elegida"), (del_r_btn, "Quitar la fila elegida"),
-                              (up_btn, "Subir la fila elegida"), (down_btn, "Bajar la fila elegida"),
-                              (add_c_btn, "Añadir una columna tras la elegida"),
-                              (del_c_btn, "Quitar la columna elegida"),
-                              (bold_btn, "Negrita en las celdas elegidas (otra vez la quita)"),
-                              (italic_btn, "Cursiva en las celdas elegidas (otra vez la quita)")):
-            btn.setToolTip(tip_text)
-        ok = _button("Aplicar" if found else "Insertar", win.accept, "primary")
-        cancel = _button("Cancelar", win.reject)
-        removed = {"yes": False}
-
-        def remove_table():
-            removed["yes"] = True
-            win.accept()
-
-        def sep():
-            line = QFrame(objectName="sep")
-            line.setFixedWidth(1)
-            return line
-
-        # Vista previa: las filas como las escribe el EPUB (table_row) con su CSS, entre los párrafos de alrededor
-        cursor_block = self.sheet.textCursor().block()
-        before, after = (found[0].previous(), found[1].next()) if found else (cursor_block, cursor_block.next())
-
-        def around(block):
-            text = block.text().replace("￼", "").strip() if block.isValid() else ""  # sin las ilustraciones
-            return html.escape(text if len(text) <= 240 else text[:240].rstrip() + "…")
-
-        preview = QTextBrowser()
-        preview.setOpenLinks(False)
-        # página clara, como un lector, también con el tema oscuro
-        preview.setStyleSheet(f"QTextBrowser {{ background: #ffffff; color: #1a1a1a; border: 1px solid {colors['line']}; "
-                              "border-radius: 8px; }")
-        preview.document().setDocumentMargin(22)
-        preview.document().setDefaultStyleSheet(
-            "body { font-family: Georgia, serif; color: #1a1a1a; }"
-            "p { text-indent: 1.5em; text-align: justify; margin: 0.6em 0; color: #9a9a9a; }"
-            "td, th { text-align: left; vertical-align: top; }")
-        context = {"before": around(before), "after": around(after)}
-
-        def render():
-            data, has_head = read_grid(), head.isChecked()
-            width = 100 // max(1, grid.columnCount())
-            # Las filas del EPUB (una tabla de ancho fijo cada una) en una sola tabla: Qt deja hueco entre tablas y no
-            # lee las reglas de table.tabla (BASE_CSS), que van como atributos con sus mismos valores
-            cells = "".join(re.search(r"<tr>.*</tr>", convert.table_row(
-                " | ".join(re.sub(r"\s*\|\s*", " / ", c.replace("\n", " ").strip()) for c in row), has_head and n == 0
-            ))[0] for n, row in enumerate(data))
-            body = ('<table width="100%" border="1" cellspacing="0" cellpadding="4" style="border-collapse: collapse; '
-                    f'border-color: #888888; border-style: solid;">{cells}</table>'
-                    ).replace("<td>", f'<td width="{width}%">').replace("<th>", f'<th width="{width}%" bgcolor="#eeeeee">')
-            bar = preview.verticalScrollBar().value()
-            preview.setHtml(f"<p>{context['before']}</p>" * bool(context["before"]) + body
-                            + f"<p>{context['after']}</p>" * bool(context["after"]))
-            preview.verticalScrollBar().setValue(bar)
-
-        redraw = QTimer(win, singleShot=True, interval=0)  # muchos cambios seguidos, un solo repintado
-        redraw.timeout.connect(render)
-        model = grid.model()
-        for signal in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.columnsInserted,
-                       model.columnsRemoved, model.modelReset, head.toggled):
-            # al cerrar, la cuadrícula se vacía cuando el temporizador ya no existe
-            signal.connect(lambda *_: shiboken6.isValid(redraw) and redraw.start())
-
-        controls = QWidget()
-        left = QVBoxLayout(controls)
-        left.setContentsMargins(0, 0, 0, 0)
-        left.addLayout(_row(_label("Filas", "muted"), add_r_btn, del_r_btn, up_btn, down_btn, sep(),
-                            _label("Columnas", "muted"), add_c_btn, del_c_btn, sep(), bold_btn, italic_btn, 1))
-        left.addWidget(grid, 1)
-        tip = _label("Doble clic o Tab para escribir en las celdas. Admite <i>cursiva</i> y <b>negrita</b>.", "muted")
-        tip.setTextFormat(Qt.TextFormat.PlainText)
-        tip.setWordWrap(True)
-        left.addWidget(tip)
-        shown = QWidget()
-        right = QVBoxLayout(shown)
-        right.setContentsMargins(0, 0, 0, 0)
-        right.addWidget(_label("Vista previa en el EPUB", "section"))
-        right.addWidget(preview, 1)
-        hint = _label("En gris, los párrafos de alrededor. El tamaño de letra lo pone el lector.", "muted")
-        hint.setWordWrap(True)
-        right.addWidget(hint)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(controls)
-        split.addWidget(shown)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 3)
-        split.setChildrenCollapsible(False)
-
-        column = QVBoxLayout(win)
-        column.setSpacing(10)
-        column.addLayout(_row(_label("Plantilla:"), template, sep(), _label("Columnas:"), columns,
-                              _label("Filas:"), rows, sep(), head, 1))
-        column.addWidget(split, 1)
-        if found:
-            drop_btn = _button("Quitar tabla", remove_table, "warn")
-            column.addLayout(_row(drop_btn, 1, ok, cancel))
-        else:
-            drop_btn = None
-            column.addLayout(_row(1, ok, cancel))
-        win.parts = {"table": grid, "columns": columns, "rows": rows, "head": head, "template": template,
-                     "add_row": add_row, "del_row": del_row, "add_col": add_col, "del_col": del_col,
-                     "move_up": lambda: move_row(-1), "move_down": lambda: move_row(1), "read": read_grid,
-                     "bold": lambda: wrap_cells("b"), "italic": lambda: wrap_cells("i"), "preview": preview,
-                     "render": render, "ok": ok, "cancel": cancel, "remove": drop_btn}
-        render()
-        self.table_window = win
-        if win.exec():
-            if removed["yes"] and found:
-                self.on_sheet(lambda: self.sheet.delete_table(found[:2]))
-            else:
-                data, has_head = read_grid(), head.isChecked()
-                self.on_sheet(lambda: self.sheet.set_table(data, head=has_head, replace=found[:2] if found else None))
+        tables.show(self, existing or self.sheet.table_at())
 
     def note_dialog(self, note=None):
         """Nota al pie en un cuadro: nueva en el cursor o, con el cursor en una (o note), la de ahí. En la hoja va como
