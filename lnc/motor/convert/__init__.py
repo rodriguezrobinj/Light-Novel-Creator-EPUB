@@ -135,6 +135,8 @@ from .markup import (
     BOX_INLINE,
     BOX_KINDS,
     BULLETS,
+    CELL_ALIGN,
+    CELL_ALIGNS,
     CENTER,
     ESCAPED_LT,
     FRAME,
@@ -182,8 +184,10 @@ from .markup import (
     _unclosed,
     _unhtml,
     _words_around,
+    align_options,
     align_prefix,
     box_kind,
+    cell_aligns,
     double_quoted,
     edit_section,
     is_rule,
@@ -198,6 +202,7 @@ from .markup import (
     table_align,
     table_options,
     table_row,
+    with_cell_aligns,
 )
 from .memo import MEMO_SIZE, _memo
 from .model import Block, Book, BookError, Row, SERIES_PARTICLES, VOLUME, _series_volume, combine

@@ -118,18 +118,46 @@ ALIGN_PREFIX = ({"center": CENTER, "frame": FRAME, "right": RIGHT, "frame-center
                    for kind in BOX_KINDS for side, word in (("", ""), ("center", "centro"), ("right", "derecha"))})
 _LINE_PREFIXES = ("# ", *ALIGN_PREFIX.values())  # los de split_prefix, en su orden: se mira miles de veces por capítulo
 # Opciones de una tabla del editor, en este orden: alineación del texto (sin ella, a la izquierda) y bordes quitados.
-# Van en la alineación de cada fila («table-head:centro sin-verticales») y en su prefijo («<tabla cabecera centro …>»)
+# Van en la alineación de cada fila («table-head:centro sin-verticales») y en su prefijo («<tabla cabecera centro …>»).
+# La alineación es de la fila entera (TABLE_ALIGNS) o de cada celda, una letra por celda: «alinear-icd»
 TABLE_ALIGNS = {"centro": "center", "derecha": "right", "justificado": "justify"}
+CELL_ALIGNS = {"i": "left", "c": "center", "d": "right", "j": "justify"}  # letra de «alinear-…» -> CSS
+_ALIGN_LETTER = {"": "i", "centro": "c", "derecha": "d", "justificado": "j"}
+CELL_ALIGN = re.compile(r"alinear-[icdj]+")
 TABLE_BORDERS = {"sin-arriba": "Arriba", "sin-abajo": "Abajo", "sin-izquierda": "Izquierda", "sin-derecha": "Derecha",
                  "sin-horizontales": "Entre filas", "sin-verticales": "Entre columnas"}  # opción -> su casilla
 TABLE_OPTIONS = (*TABLE_ALIGNS, *TABLE_BORDERS)
-TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|" + "|".join(TABLE_OPTIONS) + "))*)>")
+TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|alinear-[icdj]+|" + "|".join(TABLE_OPTIONS) + "))*)>")
 
 
 def table_align(head=False, options=()):
     """Alineación (Block.align) de una fila de tabla: "table", "table-head" y sus opciones tras «:»."""
-    chosen = " ".join(o for o in TABLE_OPTIONS if o in options)
-    return ("table-head" if head else "table") + (":" + chosen if chosen else "")
+    chosen = ([o for o in TABLE_ALIGNS if o in options] + [o for o in options if CELL_ALIGN.fullmatch(o)][:1]
+              + [o for o in TABLE_BORDERS if o in options])
+    return ("table-head" if head else "table") + (":" + " ".join(chosen) if chosen else "")
+
+
+def cell_aligns(options, count):
+    """Letras de CELL_ALIGNS de las count celdas de una fila: las de su «alinear-…», si no la de toda la fila."""
+    codes = next((o[8:] for o in options if CELL_ALIGN.fullmatch(o)), None)
+    if codes is None:
+        codes = _ALIGN_LETTER[next((o for o in options if o in TABLE_ALIGNS), "")] * count
+    return (codes + "i" * count)[:count]
+
+
+def align_options(codes):
+    """Opciones de alineación de una fila con esas letras: ninguna si todas a la izquierda, la de la fila si son
+    todas iguales y «alinear-…» si no."""
+    if not codes.strip("i"):
+        return []
+    if len(set(codes)) == 1:
+        return [next(word for word, letter in _ALIGN_LETTER.items() if letter == codes[0])]
+    return ["alinear-" + codes.rstrip("i")]
+
+
+def with_cell_aligns(options, codes):
+    """options con la alineación cambiada por la de esas letras (los bordes, igual)."""
+    return [o for o in options if o in TABLE_BORDERS] + align_options(codes)
 
 
 def table_options(align):
@@ -160,22 +188,24 @@ def table_row(body, head=False, options=(), first=True, last=True):
     las de TABLE_OPTIONS, en estilo de cada celda; first/last: si es la primera o la última fila de su tabla."""
     tag = "th" if head else "td"
     parts = TABLE_CELL.split(body)
+    codes = cell_aligns(options, len(parts))
     cells, carried = [], ""
     for n, cell in enumerate(parts):
         # una negrita que cruza celdas («<b>A | B</b>», Ctrl+B en la fila entera) se cierra y se reabre en cada una:
         # partida tal cual daba <td><b>A</td><td>B</b></td>, XHTML roto
         cell = carried + cell.strip()
         opened = _unclosed(cell)
-        style = _cell_style(options, first, last, n == 0, n == len(parts) - 1)
+        style = _cell_style(options, first, last, n == 0, n == len(parts) - 1, codes[n])
         cells.append(f"<{tag}{style}>{cell}{''.join(f'</{name}>' for name, _ in reversed(opened))}</{tag}>")
         carried = "".join(whole for _, whole in opened)
     return f'<table class="tabla"><tr>{"".join(cells)}</tr></table>'
 
 
-def _cell_style(options, first, last, left, right):
-    """style="…" de una celda con las opciones de su tabla; "" si va como dice table.tabla en BASE_CSS. Cada fila es
-    su propia tabla: la de debajo no repite la raya de arriba (dos tablas seguidas no juntan sus bordes: salía doble)."""
-    rules = [f"text-align: {TABLE_ALIGNS[o]}" for o in options if o in TABLE_ALIGNS]
+def _cell_style(options, first, last, left, right, code="i"):
+    """style="…" de una celda con las opciones de su tabla y la letra de su alineación; "" si va como dice table.tabla
+    en BASE_CSS. Cada fila es su propia tabla: la de debajo no repite la raya de arriba (dos tablas seguidas no juntan
+    sus bordes: salía doble)."""
+    rules = [f"text-align: {CELL_ALIGNS[code]}"] if code != "i" else []
     gone = {"top": "sin-arriba" in options if first else True,
             "bottom": ("sin-abajo" if last else "sin-horizontales") in options,
             "left": ("sin-izquierda" if left else "sin-verticales") in options,

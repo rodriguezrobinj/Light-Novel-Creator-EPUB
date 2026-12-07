@@ -481,8 +481,9 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
                     painter.drawLine(QPointF(left, bottom), QPointF(right, bottom))
                 xs = [x for x, side in ((left, "sin-izquierda"), (right, "sin-derecha")) if side not in gone]
                 # la mitad de la raya por su ancho de letra: con la tabla centrada, Look ensancha a veces la « | »
-                metrics = QFontMetricsF(self.document().defaultFont())
-                half = metrics.horizontalAdvance("|") / 2
+                font = QFont(self.document().defaultFont())
+                font.setBold(f.property(TABLE_ROW).startswith("table-head"))  # la cabecera, en negrita (Look)
+                half = QFontMetricsF(font).horizontalAdvance("|") / 2
                 for m in convert.TABLE_CELL.finditer(block.text()) if "sin-verticales" not in gone else ():
                     bar = u16(block.text(), m.start() + m.group().index("|"))
                     line = text.lineForTextPosition(bar)

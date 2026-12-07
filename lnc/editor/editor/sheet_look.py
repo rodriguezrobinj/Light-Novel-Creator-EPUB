@@ -269,9 +269,9 @@ def table_columns(look, text, at, head, options=()):
             if n <= 0:
                 break
         return width
-    side = next((o for o in options if o in ("centro", "derecha")), None)
-    if side:
-        _aligned_cells(look, text, at, row, advance, side)
+    codes = convert.cell_aligns(options, len(bars) + 1)
+    if set(codes) & {"c", "d"}:  # alguna celda centrada o a la derecha
+        _aligned_cells(look, text, at, row, advance, codes)
         return
     pushed = 0.0
     for k, bar in enumerate(bars, 1):
@@ -290,8 +290,8 @@ def table_columns(look, text, at, head, options=()):
         look.setFormat(at(bar), 1, f)
 
 
-def _aligned_cells(look, text, at, row, advance, side):
-    """Celdas centradas o a la derecha (side: "centro", "derecha"). El hueco de delante de una celda va en la última
+def _aligned_cells(look, text, at, row, advance, codes):
+    """Celdas centradas o a la derecha (codes: la letra de cada una, convert.CELL_ALIGNS). El hueco de delante de una celda va en la última
     letra de la « | » anterior; la primera celda no tiene letra delante: la fila va a la derecha (table_format) y su
     última letra se ensancha hasta el borde, así empieza donde toca."""
     seps = list(convert.TABLE_CELL.finditer(text))
@@ -304,7 +304,7 @@ def _aligned_cells(look, text, at, row, advance, side):
         low, high = (edges[k] + TABLE_PAD if k else 0.0), (edges[k + 1] - TABLE_PAD if k < columns - 1 else inner)
         width = advance(ends[k]) - advance(starts[k])
         room = high - low - width
-        wanted.append(low + max(0.0, room / 2 if side == "centro" else room))
+        wanted.append(low + max(0.0, {"c": room / 2, "d": room}.get(codes[k], 0.0)))
     shift, pushed, spacing = wanted[0], 0.0, {}  # la línea empieza en shift: todo, relativo a eso
 
     def push(index, target):

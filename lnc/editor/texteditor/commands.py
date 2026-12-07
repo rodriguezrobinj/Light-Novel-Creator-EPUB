@@ -212,8 +212,9 @@ class CommandsMixin:
             "set_family": lambda family: call("css", "fontName", family or "inherit"),
             "grow_font": lambda step: call("size", "1.2" if step > 0 else "0.83"),
         }
-        # Alineación nativa en Chromium (entra en su deshacer); en listas (<li>) sigue por on_sheet porque Qt saca de la lista
-        if self.web_state.get("tag") != "li":
+        # Alineación nativa en Chromium (entra en su deshacer); en listas (<li>) sigue por on_sheet porque Qt saca de la
+        # lista, y en una fila de tabla también: alinea su celda (con un style, la fila dejaba de serlo)
+        if self.web_state.get("tag") != "li" and not self.web_state.get("table"):
             actions.update({
                 "toggle_center": lambda: self.web_align("center", True),
                 "toggle_right": lambda: self.web_align("right", True),

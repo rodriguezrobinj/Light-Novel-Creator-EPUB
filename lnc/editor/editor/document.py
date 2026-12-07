@@ -23,6 +23,7 @@ from PySide6.QtGui import (
 )
 
 from lnc.motor import convert
+from lnc.qt.qtk import from_u16
 
 from .formats import (
     BOOK_LOOK,
@@ -212,15 +213,27 @@ def frame_format(f, first=False, last=False, sub=False, kind=None):
 def table_format(f, row, last=False):
     """Fila de tabla (row: su alineación, convert.table_align): sitio para los bordes de sus celdas, que pinta
     Sheet.paint_tables; Look la pone en columnas iguales. last: la última, con el espacio de párrafo debajo."""
-    f.setProperty(TABLE_ROW, row)
-    # centrada o a la derecha, la fila va a la derecha y Look la ensancha hasta el borde (sheet_look._aligned_cells)
-    aligned = any(o in ("centro", "derecha") for o in convert.table_options(row)[1])
-    f.setAlignment(Qt.AlignmentFlag.AlignRight if aligned else Qt.AlignmentFlag.AlignLeft)
+    row_format(f, row)
     f.setLeftMargin(TABLE_PAD)
     f.setRightMargin(TABLE_PAD)
     f.setTopMargin(TABLE_PAD / 2)
     f.setBottomMargin(TABLE_PAD / 2 + (SPACE if last else 0))
     return f
+
+
+def row_format(f, row):
+    """La alineación (convert.table_align) de una fila de tabla en su formato. Con alguna celda centrada o a la
+    derecha, la fila va a la derecha y Look la ensancha hasta el borde (sheet_look._aligned_cells)."""
+    f.setProperty(TABLE_ROW, row)
+    aligned = bool(set(convert.cell_aligns(convert.table_options(row)[1], 64)) & {"c", "d"})
+    f.setAlignment(Qt.AlignmentFlag.AlignRight if aligned else Qt.AlignmentFlag.AlignLeft)
+    return f
+
+
+def cell_at(text, offset):
+    """Número de la celda de una fila de tabla (texto del párrafo) en la posición offset (UTF-16) de su párrafo."""
+    at = from_u16(text, offset)
+    return sum(1 for m in convert.TABLE_CELL.finditer(text) if m.start() + m.group().index("|") < at)
 
 
 def unframe_format(f):
@@ -695,7 +708,8 @@ class DocumentMixin:
 
     def table_at(self, block=None):
         """Si block (o el cursor) está en una tabla de la hoja, devuelve (primer_bloque, último_bloque, [[celdas]],
-        tiene_cabecera, [opciones de convert.TABLE_OPTIONS]); si no, None."""
+        tiene_cabecera, [bordes quitados de convert.TABLE_BORDERS], [letras de alineación de cada fila]); si no,
+        None."""
         here = block if block is not None else self.textCursor().block()
         if not here.isValid() or not here.blockFormat().property(TABLE_ROW):
             return None
@@ -705,8 +719,9 @@ class DocumentMixin:
         while end.next().isValid() and end.next().blockFormat().property(TABLE_ROW):
             end = end.next()
         has_head, options = convert.table_options(start.blockFormat().property(TABLE_ROW))
-        rows_data, cur = [], start
+        rows_data, row_options, cur = [], [], start
         while cur.isValid():
+            row_options.append(convert.table_options(cur.blockFormat().property(TABLE_ROW))[1])
             raw = _lines(cur)
             body = convert.split_prefix(raw[0])[1] if raw else cur.text()
             cells = [c.strip() for c in convert.TABLE_CELL.split(body)]
@@ -716,19 +731,22 @@ class DocumentMixin:
             cur = cur.next()
         width = max((len(r) for r in rows_data), default=1)
         rows_data = [r + [""] * (width - len(r)) for r in rows_data]
-        return start, end, rows_data, has_head, options
+        aligns = [convert.cell_aligns(chosen, width) for chosen in row_options]
+        return start, end, rows_data, has_head, [o for o in options if o in convert.TABLE_BORDERS], aligns
 
-    def set_table(self, rows_data, head=True, replace=None, options=()):
+    def set_table(self, rows_data, head=True, replace=None, options=(), aligns=None):
         """Inserta o sustituye una tabla ([[celda, …], …]) en un solo paso de deshacer. Si replace=(inicio, fin)
         está dado, sustituye esas filas contiguas; si rows_data está vacío, borra la tabla. options: las de
-        convert.TABLE_OPTIONS (alineación del texto y bordes quitados), en todas sus filas."""
+        convert.TABLE_OPTIONS (alineación del texto y bordes quitados), en todas sus filas; aligns: las letras de
+        alineación de cada fila (convert.CELL_ALIGNS), que cambian la de options."""
         if not rows_data:
             if replace:
                 self.delete_table(replace)
             return
         lines = []
         for idx, row in enumerate(rows_data):
-            prefix = convert.align_prefix(convert.table_align(head and idx == 0, options))
+            chosen = convert.with_cell_aligns(options, aligns[idx]) if aligns else options
+            prefix = convert.align_prefix(convert.table_align(head and idx == 0, chosen))
             cells = [re.sub(r"\s*\|\s*", " / ", str(c).replace("\n", " ").strip()) for c in row]
             lines.append((None, prefix + " | ".join(cells)))
         cursor = self.textCursor()

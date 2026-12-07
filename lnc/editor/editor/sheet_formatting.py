@@ -13,9 +13,11 @@ from .document import (
     _is_text,
     align_format,
     block_look,
+    cell_at,
     frame_format,
     objects_of,
     original_of,
+    row_format,
     shape_format,
     unframe_format,
 )
@@ -36,6 +38,7 @@ from .formats import (
     SIZES,
     SPACE,
     STACK,
+    TABLE_ROW,
     STACK_SEP,
     USER_STYLE,
     VOID,
@@ -488,6 +491,8 @@ class FormattingMixin:
         """Como set_paragraph_css con varias declaraciones a la vez ({clave: valor o None}), en un deshacer."""
         blocks = self._selected_text_blocks() or ([self.textCursor().block()]
                                                   if self.textCursor().blockFormat().property(OPENING) else [])
+        # una fila de tabla con <p style="…"> dejaba de ser fila: su tabla perdía la fila al aceptar
+        blocks = [b for b in blocks if not b.blockFormat().property(TABLE_ROW)]
         if not blocks:
             QApplication.beep()
             return
@@ -571,7 +576,54 @@ class FormattingMixin:
         self.viewport().update()
 
     def toggle_justify(self):
+        if self.cell_align():  # en una tabla, la celda: el párrafo de la fila no cambia (perdía su tabla)
+            self.align_cells("i" if self.cell_align() == "j" else "j")
+            return
         self.set_paragraph_css("text-align", None if self.paragraph_css("text-align") == "justify" else "justify")
+
+    def is_justified(self):
+        return self.cell_align() == "j" if self.cell_align() else self.paragraph_css("text-align") == "justify"
+
+    def cell_align(self):
+        """Letra de alineación (convert.CELL_ALIGNS) de la celda de tabla del cursor; None fuera de una tabla."""
+        block = self.textCursor().block()
+        row = block.blockFormat().property(TABLE_ROW)
+        if not row:
+            return None
+        text = block.text()
+        codes = convert.cell_aligns(convert.table_options(row)[1], len(convert.TABLE_CELL.findall(text)) + 1)
+        return codes[min(len(codes) - 1, cell_at(text, self.textCursor().position() - block.position()))]
+
+    def align_cells(self, code):
+        """Alinea las celdas de tabla de la selección (o la del cursor) con code (convert.CELL_ALIGNS): solo esas, sin
+        tocar las demás, los bordes ni el párrafo de la fila. Un deshacer. True si había alguna."""
+        cursor, doc = self.textCursor(), self.document()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        block, last, touched = doc.findBlock(start), doc.findBlock(end), []
+        edit = QTextCursor(doc)
+        edit.beginEditBlock()
+        while block.isValid():
+            row = block.blockFormat().property(TABLE_ROW)
+            if row:
+                text = block.text()
+                head, options = convert.table_options(row)
+                codes = list(convert.cell_aligns(options, len(convert.TABLE_CELL.findall(text)) + 1))
+                first = cell_at(text, start - block.position()) if start > block.position() else 0
+                final = cell_at(text, end - block.position()) if block == last else len(codes) - 1
+                for k in range(first, min(final, len(codes) - 1) + 1):
+                    codes[k] = code
+                new = convert.table_align(head, convert.with_cell_aligns(options, "".join(codes)))
+                if new != row:
+                    edit.setPosition(block.position())
+                    edit.setBlockFormat(row_format(block.blockFormat(), new))
+                touched.append(block)
+            if block == last:
+                break
+            block = block.next()
+        edit.endEditBlock()
+        for block in touched:
+            self.look.rehighlightBlock(block)
+        return bool(touched)
 
     def toggle_indent(self):
         """Con sangría de primera línea o sin ella (text-indent). Sin nada dicho, el párrafo la lleva (el estilo de la
@@ -657,9 +709,12 @@ class FormattingMixin:
     def set_align(self, how):
         """Alinea los párrafos elegidos: "center", "right" o None (izquierda); también dentro de un recuadro. Un
         elemento de lista que se centra o va a la derecha sale de ella (la lista va a la izquierda). Un deshacer."""
-        blocks = self._selected_text_blocks()
+        # las filas de tabla alinean sus celdas: centrar el párrafo descolocaba sus columnas y sus bordes
+        tables = self.align_cells({"center": "c", "right": "d"}.get(how, "i"))
+        blocks = [b for b in self._selected_text_blocks() if not b.blockFormat().property(TABLE_ROW)]
         if not blocks:
-            QApplication.beep()
+            if not tables:
+                QApplication.beep()
             return
         changes = []
         for block in blocks:
@@ -701,10 +756,14 @@ class FormattingMixin:
         self.set_align(None if self.is_right() else "right")
 
     def is_centered(self):
+        if self.cell_align():
+            return self.cell_align() == "c"
         f = self.textCursor().blockFormat()
         return self.paragraph_css("text-align") == "center" if f.property(OPENING) else bool(f.property(CENTERED))
 
     def is_right(self):
+        if self.cell_align():
+            return self.cell_align() == "d"
         f = self.textCursor().blockFormat()
         return self.paragraph_css("text-align") == "right" if f.property(OPENING) else bool(f.property(RIGHTED))
 
