@@ -879,7 +879,7 @@ def test_editor_tables_are_real_qt_tables_with_equal_columns_and_wrapping():
     from PySide6.QtGui import QTextLength
 
     from lnc.editor import editor
-    from lnc.editor.editor.sheet_tables import table_of
+    from lnc.editor.editor.table_doc import table_of
 
     long = "palabra " * 40
     lines = ["<tabla cabecera sin-verticales>Atributo | Valor", f"<tabla>Nombre | {long.strip()}",
@@ -908,7 +908,7 @@ def test_editor_tables_are_real_qt_tables_with_equal_columns_and_wrapping():
 
 def test_editor_table_header_starts_a_new_table():
     """Una cabecera separa dos tablas contiguas y las opciones de cada una siguen con ella."""
-    from lnc.editor.editor.sheet_tables import table_of, table_options
+    from lnc.editor.editor.table_doc import table_of, table_options
 
     lines = ["<tabla compacta>A | B", "<tabla cabecera cebra>C | D", "<tabla cebra>E | F"]
     sheet = visual_sheet(list(enumerate(lines)))
@@ -965,7 +965,7 @@ def test_editor_enter_and_tab_in_a_table():
     from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QKeyEvent, QTextCursor
 
-    from lnc.editor.editor.sheet_tables import table_of
+    from lnc.editor.editor.table_doc import table_of
 
     sheet = visual_sheet([(0, "Antes."), (1, "<tabla cabecera>Atributo | Valor"), (2, "<tabla alinear-ic>Nivel | 1"),
                           (3, "Después.")])
@@ -1025,7 +1025,7 @@ def test_editor_table_columns_widen_by_dragging_their_edge():
     from PySide6.QtGui import QMouseEvent, QTextCursor
     from PySide6.QtWidgets import QApplication
 
-    from lnc.editor.editor.sheet_tables import cell_box, table_of
+    from lnc.editor.editor.table_doc import cell_box, table_of
 
     sheet = visual_sheet([(0, "Antes."), (1, "<tabla cabecera>Atributo | Valor"), (2, "<tabla>Nivel | 1"),
                           (3, "Después.")])
@@ -1088,7 +1088,7 @@ def test_editor_current_cell_band_marks_only_its_cell():
     todo, con la posición de dentro de la celda)."""
     from PySide6.QtGui import QTextCursor
 
-    from lnc.editor.editor.sheet_tables import cell_box, table_of
+    from lnc.editor.editor.table_doc import cell_box, table_of
 
     sheet = visual_sheet([(0, "Antes."), (1, "<tabla>Nivel | 1"), (2, "Después.")])
     sheet.resize(700, 500)
@@ -1112,7 +1112,7 @@ def test_editor_table_borders_and_alignment_in_the_sheet():
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextFrameFormat
 
-    from lnc.editor.editor.sheet_tables import table_of
+    from lnc.editor.editor.table_doc import table_of
 
     sheet = visual_sheet([(0, "Antes."), (1, "<tabla cabecera alinear-cd sin-verticales sin-arriba>A | B"),
                           (2, "<tabla derecha sin-verticales sin-arriba>C | D")])
@@ -1154,7 +1154,7 @@ def test_editor_table_cells_merge_split_and_align_vertically():
     solo deshacer, Tab salta la unida una vez y su borde derecho es el de la tabla."""
     from PySide6.QtGui import QTextCharFormat, QTextCursor, QTextFrameFormat
 
-    from lnc.editor.editor.sheet_tables import cell_blocks, table_of
+    from lnc.editor.editor.table_doc import cell_blocks, table_of
 
     lines = ["Antes.", "<tabla cabecera unir-3>Título", "<tabla vertical-m unir-2-1>Uno | Dos", "<tabla>A |  | C",
              "Después."]
@@ -1281,7 +1281,7 @@ def test_editor_table_rowspans_round_trip_merge_split_and_resize():
     from PySide6.QtGui import QTextCursor
 
     from lnc.editor import editor
-    from lnc.editor.editor.sheet_tables import cell_blocks, row_line, row_sources, table_of
+    from lnc.editor.editor.table_doc import cell_blocks, row_line, row_sources, table_of
 
     lines = ["Antes.", "<tabla alto-2>A | B", "<tabla>C", "Después."]
     sheet = visual_sheet(list(enumerate(lines)))
@@ -2542,7 +2542,7 @@ def test_editor_table_direct_structural_ops_and_undo():
     sumando 100, quita la tabla al borrar la última fila/columna y se deshace cada cambio en un solo Ctrl+Z."""
     from PySide6.QtGui import QTextCursor
 
-    from lnc.editor.editor.sheet_tables import table_of
+    from lnc.editor.editor.table_doc import table_of
 
     lines = ["Antes.", "<tabla cabecera alinear-ic anchos-40-60>A | B", "<tabla alinear-cd anchos-40-60>C | D", "Después."]
     sheet = visual_sheet(list(enumerate(lines)))
@@ -2665,7 +2665,7 @@ def test_editor_table_styles_paint_in_qt_and_web_sheet():
 
     from lnc.editor import editor, websheet
     from lnc.editor.editor.formats import TABLE_PAD
-    from lnc.editor.editor.sheet_tables import ZEBRA_TINT, table_of
+    from lnc.editor.editor.table_doc import ZEBRA_TINT, table_of
 
     lines = ["Antes.", "<tabla cabecera>H1 | H2", "<tabla>R1 | 1", "<tabla>R2 | 2", "<tabla>R3 | 3"]
     sheet = visual_sheet(list(enumerate(lines)))
@@ -2835,3 +2835,99 @@ def test_table_dialog_cells_show_italic_and_bold_not_tags():
     rich, raw, plain = ink("<b>Espada</b> <i>rara</i>", True), ink("<b>Espada</b> <i>rara</i>", False), ink("Espada rara", False)
     assert rich[1] - rich[0] < (raw[1] - raw[0]) * 0.7, (rich, raw)
     assert rich[0] == plain[0] and abs(rich[2] - plain[2]) <= 1, (rich, plain)
+
+
+def test_editor_keyboard_deletes_a_whole_table():
+    """Supr y Retroceso quitan la tabla entera como un párrafo: elegida entera (todas sus celdas), Supr la quita;
+    Retroceso al principio del párrafo de detrás (o Supr al final del de delante) primero la elige y la segunda
+    pulsación la quita. Antes solo vaciaba las celdas y la tabla no se podía quitar sin la cinta. Un deshacer."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+
+    from lnc.editor.editor.table_doc import table_of
+
+    lines = ["Uno.", "<tabla cabecera>A | B", "<tabla>C | D", "Dos."]
+    sheet = visual_sheet(list(enumerate(lines)))
+    doc = sheet.document()
+
+    def whole():
+        table = table_of(_cell_block(doc, "A"))
+        cursor = sheet.textCursor()
+        cursor.setPosition(table.firstPosition())
+        cursor.setPosition(table.lastPosition(), QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(cursor)
+
+    whole()
+    QTest.keyClick(sheet, Qt.Key.Key_Delete)
+    assert sheet.content() == "Uno.\n\nDos.", sheet.content()
+    sheet.undo()
+    assert sheet.content() == "\n\n".join(lines), sheet.content()
+
+    cursor = QTextCursor(_cell_block(doc, "Dos."))
+    sheet.setTextCursor(cursor)
+    QTest.keyClick(sheet, Qt.Key.Key_Backspace)
+    chosen = sheet.textCursor().selectedTableCells()
+    assert sheet.content() == "\n\n".join(lines) and chosen == (0, 2, 0, 2), (sheet.content(), chosen)
+    QTest.keyClick(sheet, Qt.Key.Key_Backspace)
+    assert sheet.content() == "Uno.\n\nDos.", sheet.content()
+    sheet.undo()
+
+    cursor = QTextCursor(_cell_block(doc, "Uno."))
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+    sheet.setTextCursor(cursor)
+    QTest.keyClick(sheet, Qt.Key.Key_Delete)
+    assert sheet.textCursor().selectedTableCells() == (0, 2, 0, 2)
+    QTest.keyClick(sheet, Qt.Key.Key_Delete)
+    assert sheet.content() == "Uno.\n\nDos.", sheet.content()
+    sheet.undo()
+
+    cursor = QTextCursor(_cell_block(doc, "A"))  # dos celdas de cuatro: solo se vacían, como antes
+    cursor.setPosition(_cell_block(doc, "B").position() + 1, QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    QTest.keyClick(sheet, Qt.Key.Key_Delete)
+    assert sheet.content() == "Uno.\n\n<tabla cabecera> | \n\n<tabla>C | D\n\nDos.", sheet.content()
+
+
+def test_editor_row_below_a_tall_cell_goes_under_it():
+    """«Fila abajo» e Intro en una celda unida a lo alto (2 filas): la fila nueva va debajo de la celda, no dentro
+    de ella (la alargaba a 3 filas)."""
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor.editor.table_doc import row_line, table_of
+
+    lines = ["Antes.", "<tabla alto-2>A | B", "<tabla>C", "Después."]
+    sheet = visual_sheet(list(enumerate(lines)))
+    doc = sheet.document()
+    table = table_of(_cell_block(doc, "A"))
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "A")))
+    assert sheet.insert_row(above=False)
+    below = [row_line(table, r) for r in range(table.rows())]
+    sheet.undo()
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "A")))
+    sheet.new_table_row()
+    entered = [row_line(table, r) for r in range(table.rows())]
+    assert below == ["<tabla alto-2>A | B", "<tabla>C", "<tabla> | "], below
+    assert entered == below, entered
+
+
+def test_table_dialog_cell_with_angle_text_is_painted():
+    """«Tabla…»: una casilla con «<Habilidad>» o «HP < 50» se pinta con su texto; setHtml tomaba «<Habilidad>» por
+    una etiqueta y la casilla salía vacía."""
+    from lnc.qt import qtk
+    from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
+
+    from lnc.editor.texteditor import tables
+
+    qtk.app()
+    grid = QTableWidget(1, 1)
+    grid.resize(400, 80)
+    grid.setColumnWidth(0, 380)
+    grid.setItemDelegate(tables.RichCell(grid))
+    grid.setItem(0, 0, QTableWidgetItem("<Habilidad>"))
+    grid.show()
+    qtk.pump()
+    img = grid.viewport().grab().toImage()
+    inked = sum(1 for x in range(img.width()) for y in range(img.height()) if img.pixelColor(x, y).lightness() < 100)
+    grid.close()
+    assert inked > 30, inked

@@ -72,7 +72,7 @@ class RichCell(QStyledItemDelegate):
         doc.setDefaultFont(option.font)
         doc.setDocumentMargin(0)
         doc.setDefaultTextOption(QTextOption(option.displayAlignment & Qt.AlignmentFlag.AlignHorizontal_Mask))
-        doc.setHtml(text)
+        doc.setHtml(convert._inline(text))  # «<Habilidad>» o «HP < 50»: texto, no una etiqueta
         doc.setTextWidth(box.width())
         v = option.displayAlignment & Qt.AlignmentFlag.AlignVertical_Mask
         top = box.top() + {Qt.AlignmentFlag.AlignVCenter: (box.height() - doc.size().height()) / 2,

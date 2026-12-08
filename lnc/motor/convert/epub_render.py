@@ -62,7 +62,7 @@ div.marco.nota { border: 0; border-left: 4px solid #8a8a8a; background-color: #f
 div.marco.cita { border: 0; border-top: 1px solid #999999; border-bottom: 1px solid #999999; font-family: serif;
   font-size: 1.1em; font-style: italic; }
 div.marco.cita p { text-align: center; }
-table.tabla { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }
+table.tabla { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0.8em 0; }
 table.tabla td, table.tabla th { border: 1px solid #888888; padding: 0.2em 0.4em; text-align: left;
   vertical-align: top; text-indent: 0; font-size: 0.95em; overflow-wrap: break-word; word-wrap: break-word; }
 table.tabla th { background-color: rgba(128, 128, 128, 0.16); font-weight: bold; }

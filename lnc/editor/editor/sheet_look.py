@@ -10,7 +10,7 @@ from lnc.qt.qtk import u16
 from .changes import Changes, group_changes, mark_changes, original_group, removed_pieces, settle, watch_groups
 from .document import _matches, block_lines, compared, deleted_paragraphs, format_spans, objects_of, plain_line, removed_text
 from .formats import BOOK_LOOK, FRAMED, FRAME_KIND, HEADING, LEVEL, MONO, NOTE, SIZES
-from .sheet_tables import GAME_INK, cell_blocks, row_cells, row_start, table_of, table_options
+from .table_doc import GAME_INK, cell_blocks, row_cells, row_start, table_of, table_options
 
 REPAINT_BATCH = 40  # párrafos subrayados por tanda (Look._repaint)
 

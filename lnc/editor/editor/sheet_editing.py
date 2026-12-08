@@ -29,7 +29,7 @@ from .document import (
     unframe_format,
     validate_line,
 )
-from .sheet_tables import block_rows, row_sources, set_row_sources, table_of
+from .table_doc import block_rows, row_sources, set_row_sources, table_of
 from .formats import (
     BOOK_LOOK,
     CANON,

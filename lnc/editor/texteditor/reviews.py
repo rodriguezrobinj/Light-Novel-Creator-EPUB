@@ -126,6 +126,26 @@ def _change_html(pieces, text, skip, tint):
     return "".join(out) + "</table>" * table
 
 
+def _paired(old, new, at):
+    """Trozo cambiado con distinto n.º de párrafos: [(antes, ahora, línea)] con cada párrafo de antes frente al de
+    ahora que más se le parece, en orden, y lo demás quitado o puesto aparte. Una tabla puesta junto a un párrafo
+    cambiado salía dentro del cambio de ese párrafo."""
+    def apart(gone, put, line):
+        return [("\n".join(gone), "\n".join(put), line)] if gone or put else []
+    out, j, gone = [], 0, []
+    for line in old:
+        scores = [difflib.SequenceMatcher(None, line, now, autojunk=False).ratio() for now in new[j:]]
+        best = max(range(len(scores)), key=scores.__getitem__, default=None)
+        if best is None or scores[best] < 0.5:
+            gone.append(line)
+            continue
+        k = j + best
+        out += apart(gone, new[j:k], at + j)
+        out.append((line, new[k], at + k))
+        gone, j = [], k + 1
+    return out + apart(gone, new[j:], at + j)
+
+
 def _duration(minutes):
     """«45 min», «1 h 05 min»."""
     minutes = round(minutes)
@@ -646,6 +666,8 @@ class ReviewsMixin:
             for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, now, autojunk=False).get_opcodes():
                 if op == "replace" and i2 - i1 == j2 - j1:  # párrafos seguidos cambiados: uno a uno
                     diffs += [(old[i1 + n], now[j1 + n], j1 + n) for n in range(i2 - i1)]
+                elif op == "replace" and (i2 - i1) * (j2 - j1) <= 400:
+                    diffs += _paired(old[i1:i2], now[j1:j2], j1)
                 elif op != "equal":
                     diffs.append(("\n".join(old[i1:i2]), "\n".join(now[j1:j2]), j1))
             if diffs:
@@ -758,61 +780,7 @@ class ReviewsMixin:
             menu.addAction("Editar furigana…", lambda: self.add_ruby(at))
             menu.addAction("Quitar furigana", lambda: self.on_sheet(lambda: self.sheet.set_ruby(at, "")))
             menu.addSeparator()
-        tbl = sheet.table_at(here.block())
-        if tbl:  # tabla de la hoja: edición visual, quitar entera y submenú estructural/estilo
-            def run_table(fn):
-                def step():
-                    cur = self.sheet.textCursor()
-                    if not self.web_on and not (cur.hasSelection()
-                                                and cur.selectionStart() <= here.position() <= cur.selectionEnd()):
-                        self.sheet.setTextCursor(here)
-                    fn()
-                    self.update_tools()
-                self.on_sheet(step)
-
-            menu.addAction("Editar tabla…", lambda t=tbl: self.table_dialog(t))
-            menu.addAction("Quitar tabla", lambda r=tbl[:2]: self.on_sheet(
-                lambda: (self.sheet.delete_table(r), self.update_tools())))
-            sub = menu.addMenu("Tabla")
-            sub.addAction("Insertar fila arriba", lambda: run_table(lambda: self.sheet.insert_row(True)))
-            sub.addAction("Insertar fila abajo", lambda: run_table(lambda: self.sheet.insert_row(False)))
-            sub.addAction("Eliminar fila", lambda: run_table(self.sheet.delete_row))
-            sub.addSeparator()
-            sub.addAction("Insertar columna a la izquierda", lambda: run_table(lambda: self.sheet.insert_column(True)))
-            sub.addAction("Insertar columna a la derecha", lambda: run_table(lambda: self.sheet.insert_column(False)))
-            sub.addAction("Eliminar columna", lambda: run_table(self.sheet.delete_column))
-            sub.addSeparator()
-            merge = sub.addAction("Unir celdas", lambda: self.on_sheet(
-                lambda: (self.sheet.merge_cells(), self.update_tools())))
-            merge.setEnabled(sheet.merge_span() is not None)
-            merge.setToolTip("Elige dos o más celdas seguidas: a lo ancho, a lo alto o un rectángulo")
-            cell = editor.table_of(here.block()).cellAt(here)
-            split = sub.addAction("Separar celdas", lambda: run_table(self.sheet.split_cell))
-            split.setEnabled(cell.columnSpan() > 1 or cell.rowSpan() > 1)
-            sub.addSeparator()
-            inside = sub.addMenu("Alinear en la celda")
-            for label, code in (("Arriba", "a"), ("En medio", "m"), ("Abajo", "b")):
-                inside.addAction(label, lambda c=code: run_table(lambda: self.sheet.valign_cells(c)))
-            inside.addSeparator()
-            inside.addAction("Centrado en medio (horizontal y vertical)",
-                             lambda: run_table(self.sheet.center_cells))
-            sub.addSeparator()
-            head_act = sub.addAction("Primera fila de cabecera", lambda: run_table(self.sheet.toggle_head))
-            head_act.setCheckable(True)
-            head_act.setChecked(tbl[3])
-            borders_menu = sub.addMenu("Bordes")
-            for name in convert.BORDER_PRESETS:
-                borders_menu.addAction(name, lambda n=name: run_table(lambda: self.sheet.quick_borders(n)))
-            style_menu = sub.addMenu("Estilo")
-            style_group = QActionGroup(style_menu)
-            style_group.setExclusive(True)
-            cur_style = next((o for o in tbl[4] if o in convert.TABLE_STYLES), "")
-            for code, label in (("", "Normal"), *convert.TABLE_STYLES.items()):
-                act = style_menu.addAction(label, lambda s=code: run_table(lambda: self.sheet.set_table_style(s)))
-                act.setCheckable(True)
-                act.setChecked(cur_style == code)
-                style_group.addAction(act)
-            menu.addSeparator()
+        self.table_menu(menu, here)
         block = here.block()
         for name in editor.objects_of(block):
             if name.startswith("Ilustración "):
@@ -880,3 +848,66 @@ class ReviewsMixin:
             else:
                 menu.addAction(item[0], item[1]).setEnabled(item[2])
         return menu
+
+
+    def table_menu(self, menu, here, web_selected=None):
+        """Lo de la tabla de here en el clic derecho: «Editar tabla…», «Quitar tabla» y el submenú «Tabla». Desde
+        la hoja web (web_selected: lo elegido allí) actúa en la tabla del cursor de la web, que on_sheet trae."""
+        sheet, web = self.sheet, web_selected is not None
+        tbl = sheet.table_at(here.block())
+        if tbl:  # tabla de la hoja: edición visual, quitar entera y submenú estructural/estilo
+            def run_table(fn):
+                def step():
+                    cur = self.sheet.textCursor()
+                    if not self.web_on and not (cur.hasSelection()
+                                                and cur.selectionStart() <= here.position() <= cur.selectionEnd()):
+                        self.sheet.setTextCursor(here)
+                    fn()
+                    self.update_tools()
+                self.on_sheet(step)
+
+            menu.addAction("Editar tabla…", lambda t=None if web else tbl: self.table_dialog(t))
+            menu.addAction("Quitar tabla", lambda r=None if web else tbl[:2]: self.on_sheet(
+                lambda: (self.sheet.delete_table(r), self.update_tools())))
+            sub = menu.addMenu("Tabla")
+            sub.addAction("Insertar fila arriba", lambda: run_table(lambda: self.sheet.insert_row(True)))
+            sub.addAction("Insertar fila abajo", lambda: run_table(lambda: self.sheet.insert_row(False)))
+            sub.addAction("Eliminar fila", lambda: run_table(self.sheet.delete_row))
+            sub.addSeparator()
+            sub.addAction("Insertar columna a la izquierda", lambda: run_table(lambda: self.sheet.insert_column(True)))
+            sub.addAction("Insertar columna a la derecha", lambda: run_table(lambda: self.sheet.insert_column(False)))
+            sub.addAction("Eliminar columna", lambda: run_table(self.sheet.delete_column))
+            sub.addSeparator()
+            merge = sub.addAction("Unir celdas", lambda: self.on_sheet(
+                lambda: (self.sheet.merge_cells(), self.update_tools())))
+            merge.setEnabled(bool(web_selected) if web else sheet.merge_span() is not None)
+            merge.setToolTip("Elige dos o más celdas seguidas: a lo ancho, a lo alto o un rectángulo")
+            table = editor.table_of(here.block())  # en la web no se sabe la celda: cualquiera unida
+            cells = ([table.cellAt(r, c) for r in range(table.rows()) for c in range(table.columns())] if web
+                     else [table.cellAt(here)])
+            split = sub.addAction("Separar celdas", lambda: run_table(self.sheet.split_cell))
+            split.setEnabled(any(c.columnSpan() > 1 or c.rowSpan() > 1 for c in cells))
+            sub.addSeparator()
+            inside = sub.addMenu("Alinear en la celda")
+            for label, code in (("Arriba", "a"), ("En medio", "m"), ("Abajo", "b")):
+                inside.addAction(label, lambda c=code: run_table(lambda: self.sheet.valign_cells(c)))
+            inside.addSeparator()
+            inside.addAction("Centrado en medio (horizontal y vertical)",
+                             lambda: run_table(self.sheet.center_cells))
+            sub.addSeparator()
+            head_act = sub.addAction("Primera fila de cabecera", lambda: run_table(self.sheet.toggle_head))
+            head_act.setCheckable(True)
+            head_act.setChecked(tbl[3])
+            borders_menu = sub.addMenu("Bordes")
+            for name in convert.BORDER_PRESETS:
+                borders_menu.addAction(name, lambda n=name: run_table(lambda: self.sheet.quick_borders(n)))
+            style_menu = sub.addMenu("Estilo")
+            style_group = QActionGroup(style_menu)
+            style_group.setExclusive(True)
+            cur_style = next((o for o in tbl[4] if o in convert.TABLE_STYLES), "")
+            for code, label in (("", "Normal"), *convert.TABLE_STYLES.items()):
+                act = style_menu.addAction(label, lambda s=code: run_table(lambda: self.sheet.set_table_style(s)))
+                act.setCheckable(True)
+                act.setChecked(cur_style == code)
+                style_group.addAction(act)
+            menu.addSeparator()
