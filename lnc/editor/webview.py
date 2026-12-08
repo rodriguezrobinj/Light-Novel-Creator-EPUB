@@ -101,11 +101,11 @@ body { box-sizing: border-box !important; margin: 0 !important; padding: %(pad_y
 img, svg, video { -webkit-user-drag: none !important; max-width: 100%% !important;
                   max-height: calc(100vh - %(pad_y2)spx) !important; object-fit: contain; }
 """
-# Hoja web en modo oscuro: como DARK, sobre la hoja
+# Hoja web en modo oscuro: como DARK, sobre la hoja (los recuadros, con su diseño)
 SHEET_DARK = """
 html, body { background: #1a1a1a !important; color: #ececec !important; }
-#lnc-sheet, #lnc-sheet *:not(img):not(svg):not(image) { color: #ececec !important; background-color: transparent !important;
-                                                        border-color: #555555 !important; }
+#lnc-sheet, #lnc-sheet *:not(img):not(svg):not(image):not(.marco):not(.marco *) {
+  color: #ececec !important; background-color: transparent !important; border-color: #555555 !important; }
 #lnc-sheet a { color: #8fb4ff !important; }
 """
 # Chromium avisa de su desplazamiento por la consola (sin QWebChannel): la barra de Qt de fuera lo sigue
@@ -321,11 +321,11 @@ GOTO_OVERFLOW_JS = """
   return true;
 })(%s)
 """
-# Modo oscuro de lector: fondo oscuro y letra clara; las ilustraciones, tal cual
+# Modo oscuro de lector: fondo oscuro y letra clara; las ilustraciones y los recuadros (su diseño), tal cual
 DARK = """
 html, body { background: #1a1a1a !important; color: #ececec !important; }
-body *:not(img):not(svg):not(image) { color: inherit !important; background-color: transparent !important;
-                                      border-color: #555555 !important; }
+body *:not(img):not(svg):not(image):not(.marco):not(.marco *) {
+  color: inherit !important; background-color: transparent !important; border-color: #555555 !important; }
 a { color: #8fb4ff !important; }
 """
 

@@ -26,7 +26,7 @@ from lnc.qt import qtk, theme
 from lnc.qt.qtk import Dialog, filedialog, messagebox
 from lnc.qt.qtk import button as _button, label as _label, row as _row
 
-from . import tables
+from . import frames, tables
 
 
 class CommandsMixin:
@@ -243,6 +243,14 @@ class CommandsMixin:
             self.web_to_sheet(lambda: self.table_dialog(synced=True))
             return
         tables.show(self, existing or self.sheet.table_at())
+        self.update_tools()
+
+    def frame_dialog(self, existing=None, synced=False):
+        """Editor visual de recuadros (frames.show): crea un recuadro nuevo o edita el del cursor."""
+        if self.web_on and not existing and not synced:  # el cursor de la web, a la hoja de Qt: así ve su recuadro
+            self.web_to_sheet(lambda: self.frame_dialog(synced=True))
+            return
+        frames.show(self, existing or self.sheet.frame_at())
         self.update_tools()
 
     def note_dialog(self, note=None):

@@ -45,6 +45,7 @@ from .code_view import CodeViewMixin
 from .commands import CommandsMixin
 from .css_panel import CssPanelMixin
 from .epub_device import EPUB_DEVICES, EPUB_FREE, EpubDeviceMixin, _EpubStage
+from .frame_tools import FrameToolsMixin
 from .language_tools import LanguageToolsMixin
 from .navigation_history import NavigationHistoryMixin
 from .navigator import NavigatorMixin
@@ -65,6 +66,7 @@ DRAFT_MS = 5000  # el editor escribe su borrador este tiempo después del primer
 
 class TextEditor(
     RibbonMixin,
+    FrameToolsMixin,
     ChapterPickerMixin,
     ViewTogglesMixin,
     SearchMixin,
@@ -436,7 +438,7 @@ class TextEditor(
         self.link_selection, self.split_cursor = None, None
         self.matches_popup, self.matches_window, self.saved_window = None, None, None
         self.changes_window, self.stats_window, self.file_view = None, None, None
-        self.snippets_window, self.table_window = None, None
+        self.snippets_window, self.table_window, self.frame_window = None, None, None
         self.plan_kept, self.toc_ignored = 0, False
         self.pages = {}  # (inicio, fin) -> {"doc", "look", "lines"} de cada sección visitada
         self.renamed = {}  # {bloque: título} renombrado en una hoja: las demás lo toman al abrirse (enter_titles)
@@ -823,7 +825,6 @@ class TextEditor(
         sheet.pictures.clear()
         sheet.paints.clear()
         sheet.bars = []
-        sheet.table_key = None
         self.pages.clear()
         for document in documents:
             document.deleteLater()

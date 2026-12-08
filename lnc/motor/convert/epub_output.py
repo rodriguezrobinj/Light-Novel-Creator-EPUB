@@ -47,7 +47,10 @@ from .markup import (
     OPENING,
     TAGS,
     _plain,
+    box_border,
     box_kind,
+    frame_css,
+    style_border,
     double_quoted,
     group_table_blocks,
     link_targets,
@@ -230,9 +233,12 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
                     parts.extend(pieces)
                     rows, row_marks, row_keys = [], [], []
                 continue
-            kind = box_kind(b.align) if framed[at] else None
-            if framed[at] and (at == 0 or not framed[at - 1] or box_kind(blocks[at - 1][1].align) != kind):
-                parts.append(f'<div class="marco{" " + kind if kind else ""}">')
+            frame_key = (box_kind(b.align), box_border(b.align)) if framed[at] else None
+            if framed[at] and (at == 0 or not framed[at - 1]
+                               or (box_kind(blocks[at - 1][1].align), box_border(blocks[at - 1][1].align)) != frame_key):
+                classes = " ".join(c for c in ("marco", frame_key[0], style_border(frame_key[1])) if c)
+                colors = frame_css(frame_key[1], frame_key[0])  # los colores elegidos: en línea, cada recuadro los suyos
+                parts.append(f'<div class="{classes}"' + (f' style="{colors}"' if colors else "") + ">")
             if listed[at] and (at == 0 or listed[at - 1] != listed[at]):
                 tag = "ul" if listed[at] in LIST_STYLES[:3] else "ol"
                 parts.append(f'<{tag} class="lista" style="list-style-type: {listed[at]}">')
@@ -280,7 +286,7 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
             if listed[at] and (at == len(blocks) - 1 or listed[at + 1] != listed[at]):
                 parts.append("</ul>" if listed[at] in LIST_STYLES[:3] else "</ol>")
             if framed[at] and (at == len(blocks) - 1 or not framed[at + 1]
-                               or box_kind(blocks[at + 1][1].align) != box_kind(b.align)):
+                               or (box_kind(blocks[at + 1][1].align), box_border(blocks[at + 1][1].align)) != frame_key):
                 parts.append("</div>")
         # Los lectores con notas emergentes (Kobo, Kindle, Apple Books) ocultan el aside y lo muestran
         # al tocar la llamada; los demás lo dejan al final de la sección, con enlace de vuelta.

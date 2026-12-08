@@ -781,6 +781,7 @@ class ReviewsMixin:
             menu.addAction("Quitar furigana", lambda: self.on_sheet(lambda: self.sheet.set_ruby(at, "")))
             menu.addSeparator()
         self.table_menu(menu, here)
+        self.frame_menu(menu, here)
         block = here.block()
         for name in editor.objects_of(block):
             if name.startswith("Ilustración "):
@@ -910,4 +911,6 @@ class ReviewsMixin:
                 act.setCheckable(True)
                 act.setChecked(cur_style == code)
                 style_group.addAction(act)
+            sub.addSeparator()
+            sub.addAction("Convertir a recuadro", lambda: run_table(self.sheet.table_to_frame))
             menu.addSeparator()

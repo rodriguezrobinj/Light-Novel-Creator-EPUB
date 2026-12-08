@@ -12,12 +12,18 @@ from .formats import VOID_TAGS
 # ------------------------------------------------------------------ vista de código
 # Cada línea del editor como el elemento que será en el libro, uno por línea; las alineaciones de la app con sus
 # clases (las de convert.BASE_CSS) y las ilustraciones como comentario, que se mueven o se borran pero no se escriben
-CODE_CLASSES = {"center": '<p class="center">', "right": '<p class="right">', "frame": '<p class="marco">',
-                "frame-center": '<p class="marco center">', "frame-right": '<p class="marco right">'} | {
+CODE_CLASSES = {"center": '<p class="center">', "right": '<p class="right">',
+                "table": '<p class="tabla">', "table-head": '<p class="tabla cabecera">'} | {
     f"list-{style}": f'<li class="lista-{style}">' for style in convert.LIST_STYLES} | {
-    f"frame{'-' + side if side else ''}:{kind}": f'<p class="marco {kind}{" " + side if side else ""}">'
-    for kind in convert.BOX_KINDS for side in ("", "center", "right")} | {
-    "table": '<p class="tabla">', "table-head": '<p class="tabla cabecera">'}
+    convert.frame_align(side, kind, border):
+        f'<p class="marco{"".join(" " + c for c in (kind, side, border) if c)}">'
+    for kind in ("", *convert.BOX_KINDS)
+    for side in ("", "center", "right")
+    for border in ("", *convert.FRAME_BORDERS)}
+# <p class="marco …"> con sus colores: las clases mandan (fondo-1a2b3c) y el style, que solo los pinta, se rehace
+FRAME_OPENING = re.compile(r'<p class="marco((?: [\w-]+)*)"(?: style="([^"<>]*)")?>')
+FRAME_WORDS = {*convert.BOX_KINDS, *convert.FRAME_BORDERS, convert.NO_GLOW, "center", "right"}
+FRAME_CSS_PROPS = {"background-color", "border-color", "color", "box-shadow", "text-shadow"}  # los de convert.frame_css
 CODE_LINE = re.compile(r'<(p|h[1-6]|li|div|blockquote|dd|dt|pre)((?:\s+[\w:.-]+="[^"<>]*")*)\s*>(.*)</\1>', re.S)
 CODE_TOKEN = re.compile(r"<!--\s*(\[[^\]]+\])\s*-->")  # como las escribía antes (y la hoja web): se siguen leyendo
 # Ilustraciones, imágenes nuevas y separadores en el código, como etiquetas: <img> y <hr> (antes un comentario, que
@@ -34,6 +40,12 @@ def code_opening(align):
     if align.startswith("table"):
         head, options = convert.table_options(align)
         return '<p class="tabla' + " cabecera" * head + "".join(" " + o for o in options) + '">'
+    if align.startswith("frame") and align not in CODE_CLASSES:
+        side = align.partition(":")[0].removeprefix("frame").lstrip("-")
+        style = convert.box_border(align)
+        classes = "".join(" " + c for c in (convert.box_kind(align), side, style) if c)
+        colors = convert.frame_css(style, convert.box_kind(align))
+        return f'<p class="marco{classes}"' + (f' style="{colors}"' if colors else "") + ">"
     return CODE_CLASSES.get(align, "<p>")
 
 
@@ -41,6 +53,14 @@ def code_align(opening):
     """Alineación de una etiqueta de apertura de «Código HTML», al revés que code_opening; "" si no es de una."""
     if m := re.fullmatch(r'<p class="tabla((?: [\w-]+)*)">', opening):
         return convert.prefix_align(f"<tabla{m[1]}>")
+    if (m := FRAME_OPENING.fullmatch(opening)) and all(w in FRAME_WORDS or convert.FRAME_COLOR.fullmatch(w)
+                                                       for w in m[1].split()):
+        props = {d.partition(":")[0].strip().lower() for d in (m[2] or "").split(";") if d.strip()}
+        if props <= FRAME_CSS_PROPS:  # otro estilo en línea: es del libro, se queda como etiqueta
+            words = m[1].split()
+            side = "center" if "center" in words else "right" if "right" in words else ""
+            return convert.frame_align(side, next((w for w in words if w in convert.BOX_KINDS), ""),
+                                       convert.frame_style(words))
     return next((a for a, o in CODE_CLASSES.items() if o == opening), "")
 
 

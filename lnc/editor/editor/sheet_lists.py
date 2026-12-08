@@ -55,6 +55,7 @@ class ListMixin:
                     group = edit.createList(LISTS[style])
             elif style:
                 group.add(block)
+        self.refit_frames(blocks)
         edit.endEditBlock()
         for block in blocks:
             self.look.rehighlightBlock(block)

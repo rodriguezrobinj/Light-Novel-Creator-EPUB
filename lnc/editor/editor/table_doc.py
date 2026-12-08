@@ -146,9 +146,31 @@ def set_row_sources(table, sources):
         table.setFormat(fmt)
 
 
+_TAG = re.compile(r"<[^<>]*>")
+
+
+def shield_tags(text):
+    """La barra dentro de una etiqueta (un href) como &#124;, que el lector lee igual: si no, partía la celda."""
+    return _TAG.sub(lambda m: m[0].replace("|", "&#124;"), text)
+
+
 def cell_text(text):
-    """Protege la barra literal para que al cargar no parta la celda."""
-    return re.sub(r"\s*\|\s*", " / ", text)
+    """Protege la barra literal para que al cargar no parta la celda: en el texto, « / »; en una etiqueta, &#124;."""
+    out, at = [], 0
+    for m in _TAG.finditer(text):
+        out += [re.sub(r"\s*\|\s*", " / ", text[at:m.start()]), m[0].replace("|", "&#124;")]
+        at = m.end()
+    return "".join(out) + re.sub(r"\s*\|\s*", " / ", text[at:])
+
+
+def follows_table(table):
+    """¿La tabla va justo tras otra? Qt deja entre las dos un párrafo vacío que no se vuelca: sin la marca «nueva»
+    en su primera fila, al recargar eran una sola tabla."""
+    block = table.document().findBlock(table.firstPosition() - 1)  # el párrafo que Qt deja delante
+    while block.isValid() and table_of(block) is None and not block.text().strip():
+        block = block.previous()
+    other = table_of(block) if block.isValid() else None
+    return other is not None and other != table
 
 
 def row_line(table, r, *, head=None):
@@ -165,7 +187,8 @@ def row_line(table, r, *, head=None):
         vcodes += cell_vletter(cell)
         spans.append(cell.columnSpan())
         heights.append(cell.rowSpan())
-    chosen = (borders + convert.align_options(codes) + convert.valign_options(vcodes)
+    fresh = [convert.TABLE_NEW] if r == 0 and not head and follows_table(table) else []
+    chosen = (fresh + borders + convert.align_options(codes) + convert.valign_options(vcodes)
               + convert.spans_options(spans) + convert.rowspans_options(heights))
     return convert.align_prefix(convert.table_align(head and r == 0, chosen)) + " | ".join(cells)
 

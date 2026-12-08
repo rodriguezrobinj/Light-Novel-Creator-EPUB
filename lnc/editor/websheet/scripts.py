@@ -1,15 +1,20 @@
 """CSS y JavaScript que la hoja web inyecta en Chromium (window.lnc)."""
 from .diff import DIFF_JS
 
-_PLAIN_FRAME = "p.marco:not(.juego):not(.carta):not(.nota):not(.cita)"
+_NO_KIND = ":not(.juego):not(.carta):not(.nota):not(.cita)"
+_NO_BORDER = ":not(.simple):not(.redondeado):not(.sin-borde)"
+_PLAIN_FRAME = "p.marco" + _NO_KIND + _NO_BORDER
 
 
-def _join_frames(selector):
-    """Une párrafos seguidos del mismo tipo de recuadro en una sola caja, como div.marco en el EPUB."""
+def _join_frames(kind, border):
+    """Une párrafos seguidos del mismo tipo y borde de recuadro en una sola caja, como div.marco en el EPUB."""
+    full = kind + border
+    # Para el borde propio del tipo, «kind:has(+ kind)» seguido de la negación del borde evita unir con otro borde.
+    before = f"{kind}:has(+ {kind}){border}:has(+ {border})" if border == _NO_BORDER else f"{full}:has(+ {full})"
     return (
-        f"#lnc-sheet {selector} + {selector} {{ margin-top: 0; padding-top: 0.15em; border-top: 0;"
+        f"#lnc-sheet {full} + {full} {{ margin-top: 0; padding-top: 0.15em; border-top: 0;"
         " border-top-left-radius: 0; border-top-right-radius: 0; }\n"
-        f"#lnc-sheet {selector}:has(+ {selector}) {{ margin-bottom: 0; padding-bottom: 0.15em; border-bottom: 0;"
+        f"#lnc-sheet {before} {{ margin-bottom: 0; padding-bottom: 0.15em; border-bottom: 0;"
         " border-bottom-left-radius: 0; border-bottom-right-radius: 0; }\n"
     )
 
@@ -34,7 +39,8 @@ SHEET_CSS = ("""
 #lnc-sheet .lnc-obj img { max-width: 100%; max-height: 60vh; -webkit-user-drag: none; }
 #lnc-sheet p.lnc-break { text-align: center; text-indent: 0; color: #888888; }
 #lnc-sheet p.marco { text-indent: 0; text-align: left; margin: 1em 0; padding: 0.5em 0.9em;
-                     border: 3px double #777777; font-family: sans-serif; font-size: 0.95em; }
+                     border: 3px double #777777; font-family: sans-serif; font-size: 0.95em;
+                     overflow-wrap: break-word; }
 """ + _game_frame_css("p.marco.juego") + """
 #lnc-sheet p.marco.carta { border: 1px solid #b9a77f; border-radius: 3px; background-color: #fbf6e9;
                            color: #3a3226; font-family: serif; font-style: italic; }
@@ -42,10 +48,14 @@ SHEET_CSS = ("""
                           color: #333333; font-size: 0.85em; }
 #lnc-sheet p.marco.cita { border: 0; border-top: 1px solid #999999; border-bottom: 1px solid #999999;
                           font-family: serif; font-size: 1.1em; font-style: italic; text-align: center; }
+#lnc-sheet p.marco.simple { border: 1px solid #777777; }
+#lnc-sheet p.marco.redondeado { border: 1px solid #777777; border-radius: 8px; }
+#lnc-sheet p.marco.sin-borde { border: 0; box-shadow: none; }
 #lnc-sheet p.marco.center { text-align: center; }
 #lnc-sheet p.marco.right { text-align: right; }
-""" + "".join(_join_frames(s) for s in (_PLAIN_FRAME, "p.marco.juego", "p.marco.carta", "p.marco.nota",
-                                        "p.marco.cita")) + """
+""" + "".join(_join_frames(k, b) for k in ("p.marco" + _NO_KIND, "p.marco.juego", "p.marco.carta",
+                                           "p.marco.nota", "p.marco.cita")
+              for b in (_NO_BORDER, ".simple", ".redondeado", ".sin-borde")) + """
 #lnc-sheet span.nota { font-size: 0.8em; color: #6b5a1e; background: #fff3cd; border-radius: 3px; padding: 0 0.3em; }
 #lnc-sheet span.nota::before { content: "Nota: "; font-weight: bold; }
 #lnc-sheet [style*="lnc-mono"] { font-family: Consolas, monospace !important; }
@@ -437,6 +447,25 @@ SHEET_JS = DIFF_JS + r"""
       sheet.focus();
       document.execCommand(cmd, false, null);
       return lnc.dump();
+    },
+    // «Salir del recuadro»: párrafo normal vacío bajo el último del recuadro, con el cursor dentro. Aquí y no en la
+    // hoja de Qt: al recargar, la web no pinta párrafos vacíos y el cursor caía en el de debajo
+    exitFrame: function () {
+      var b = here();
+      if (!b || !b.classList.contains('marco')) return false;
+      var key = function (p) {
+        return p && p.classList.contains('marco') ? Array.from(p.classList).filter(function (c) {
+          return c !== 'center' && c !== 'right'; }).sort().join(' ') : null;
+      };
+      var mine = key(b);
+      while (b.nextElementSibling && key(b.nextElementSibling) === mine) b = b.nextElementSibling;
+      sheet.focus();
+      var r = document.createRange(); r.selectNodeContents(b); r.collapse(false);
+      var s = getSelection(); s.removeAllRanges(); s.addRange(r);
+      document.execCommand('insertParagraph');
+      var p = here();
+      if (p && p !== b) { p.removeAttribute('class'); p.removeAttribute('style'); }
+      return !!p && p !== b;
     },
     css: function (name, value) {  // color o letra: un <span style>
       sheet.focus(); document.execCommand('styleWithCSS', false, true); document.execCommand(name, false, value);

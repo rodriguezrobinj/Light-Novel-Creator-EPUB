@@ -348,13 +348,10 @@ class RibbonMixin:
                              glyph="left")
         self.center_btn = tool("", "Centrar el párrafo: cartas, carteles (Ctrl+E)", lambda: self.do("toggle_center"), True,
                                glyph="center")
-        self.frame_btn, _ = menu_tool("Recuadro ▾", "Meter los párrafos elegidos en un recuadro (ventana de estado, "
-                                      "carta, nota del traductor, cita) o sacarlos de él",
-                                      [("Recuadro", lambda: self.on_sheet(lambda: self.sheet.set_frame("")))]
-                                      + [(name, lambda k=kind: self.on_sheet(lambda: self.sheet.set_frame(k)))
-                                         for kind, name in convert.BOX_KINDS.items()]
-                                      + [None, ("Quitar recuadro", lambda: self.on_sheet(lambda: self.sheet.set_frame(None)))])
-        self.frame_btn.setCheckable(True)
+        # Solo abre el editor de recuadros: tipo, borde y quitarlo están allí y en la pestaña «Recuadro»
+        self.frame_btn = tool("Recuadro", "Editor de recuadros: crea uno nuevo (ventana de estado, carta, nota del "
+                              "traductor, cita), mete en uno los párrafos seleccionados o edita el del cursor",
+                              self.frame_dialog, True, glyph="frame")
         self.right_btn = tool("", "Alinear el párrafo a la derecha: firmas y fechas de cartas (Ctrl+D)",
                               lambda: self.do("toggle_right"), True, glyph="right")
         self.list_btn, _ = menu_tool("Lista ▾", "Lista de viñetas o numerada con los párrafos elegidos, como en Word. "
@@ -610,11 +607,57 @@ class RibbonMixin:
             self.table_style_actions[code] = action
         group("Formato", [self.table_head_btn, self.table_borders_btn, self.table_style_btn])
         # pequeños, en dos filas: con botones grandes era la pestaña más ancha y la cinta no cabía en 1366 px
+        self.table_to_frame_btn = tool(
+            "Convertir a recuadro", "Convertir esta tabla en un recuadro",
+            lambda: self.on_sheet(lambda: (self.sheet.table_to_frame(), self.update_tools())), glyph="frame", level=1)
         group("Tabla", [tool("Editar tabla…", "Editor visual de la tabla actual", self.table_dialog, glyph="table",
-                             level=1)],
+                             level=1), self.table_to_frame_btn],
               [tool("Quitar tabla", "Quitar la tabla entera del texto",
                     lambda: self.on_sheet(self.sheet.delete_table), glyph="close", level=1)])
         tabs.setTabVisible(self.table_tab, False)
+
+        # Pestaña contextual: solo visible mientras el cursor esté dentro de un recuadro (update_frame_tab)
+        self.frame_tab = tabs.count()
+        page("Recuadro")
+        self.frame_kind_btn, self.frame_kind_menu = menu_tool(
+            "Tipo", "Tipo de recuadro en el EPUB y en la hoja", [], icon="frame")
+        kind_group = QActionGroup(self.frame_kind_menu)
+        kind_group.setExclusive(True)
+        self.frame_kind_actions = {}
+        for code, label in (("", "Normal"), *convert.BOX_KINDS.items()):
+            action = self.frame_kind_menu.addAction(
+                label, lambda k=code: (self.drop_ribbon(), self.on_sheet(lambda: self.sheet.set_frame_kind(k)),
+                                       self.focus_page(), self.update_tools()))
+            action.setCheckable(True)
+            action.setChecked(code == "")
+            kind_group.addAction(action)
+            self.frame_kind_actions[code] = action
+        group("Tipo", [self.frame_kind_btn])
+        self.frame_border_btn, self.frame_border_menu = menu_tool(
+            "Borde", "Borde del recuadro en el EPUB y en la hoja", [], icon="style")
+        border_group = QActionGroup(self.frame_border_menu)
+        border_group.setExclusive(True)
+        self.frame_border_actions = {}
+        for code, label in (("", "De su tipo"), *convert.FRAME_BORDERS.items()):
+            action = self.frame_border_menu.addAction(
+                label, lambda b=code: (self.drop_ribbon(), self.on_sheet(lambda: self.sheet.set_frame_border(b)),
+                                       self.focus_page(), self.update_tools()))
+            action.setCheckable(True)
+            action.setChecked(code == "")
+            border_group.addAction(action)
+            self.frame_border_actions[code] = action
+        group("Borde", [self.frame_border_btn])
+        self.frame_to_table_btn = tool(
+            "Convertir a tabla", "Convertir este recuadro en una tabla",
+            lambda: self.on_sheet(lambda: (self.sheet.frame_to_table(), self.update_tools())), glyph="table", level=1)
+        group("Recuadro",
+              [tool("Editar recuadro…", "Editor visual del recuadro actual", self.frame_dialog, glyph="frame", level=1),
+               tool("Salir del recuadro", "Insertar un párrafo normal debajo del recuadro",
+                    self.exit_frame, glyph="newline", level=1)],
+              [self.frame_to_table_btn,
+               tool("Quitar recuadro", "Sacar todos los párrafos de este recuadro",
+                    lambda: self.on_sheet(self.sheet.unframe_box), glyph="close", level=1)])
+        tabs.setTabVisible(self.frame_tab, False)
 
         for row in self.ribbon_rows:
             row.addStretch(1)
@@ -801,39 +844,12 @@ class RibbonMixin:
                                  True, "", self.toggle_focus),)
         return palette.show(self, extra=extra)
 
-    def update_table_tab(self):
-        """Muestra la pestaña contextual «Tabla» solo con el cursor dentro de una tabla y sincroniza sus controles."""
-        if not shiboken6.isValid(self.ribbon_tabs):
-            return
-        table = editor.table_of(self.sheet.textCursor().block())
-        in_table = table is not None
-        if not in_table and self.ribbon_tabs.currentIndex() == self.table_tab:
-            self.ribbon_tabs.setCurrentIndex(0)
-        if self.ribbon_tabs.isTabVisible(self.table_tab) != in_table:
-            self.ribbon_tabs.setTabVisible(self.table_tab, in_table)
-            # Qt no pide sitio para la pestaña nueva: la fila se quedaba estrecha y desplazaba «Inicio» fuera
-            self.ribbon_tabs.updateGeometry()
-        if not in_table:
-            self.table_head_btn.setChecked(False)
-            self.table_merge_btn.setEnabled(False)
-            self.table_split_btn.setEnabled(False)
-            for code, action in self.table_style_actions.items():
-                action.setChecked(code == "")
-            return
-        head, _ = editor.table_options(table)
-        style = editor.table_style(table)
-        self.table_head_btn.setChecked(head)
-        self.table_merge_btn.setEnabled(self.sheet.merge_span() is not None)
-        cell = table.cellAt(self.sheet.textCursor())
-        self.table_split_btn.setEnabled(cell.isValid() and (cell.columnSpan() > 1 or cell.rowSpan() > 1))
-        for code, action in self.table_style_actions.items():
-            action.setChecked(code == style)
-
     def update_tools(self):
         """La cinta sigue al cursor, como en Word: N y K marcadas si lo están, y el estilo del párrafo."""
         if not shiboken6.isValid(self.sheet) or not shiboken6.isValid(self.style):
             return
         self.update_table_tab()
+        self.update_frame_tab()
         if getattr(self, "web_on", False):
             st = self.web_state
             for button, key in ((self.bold_btn, "bold"), (self.italic_btn, "italic"), (self.underline_btn, "underline"),

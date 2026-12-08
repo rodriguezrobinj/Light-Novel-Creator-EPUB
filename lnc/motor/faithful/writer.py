@@ -307,9 +307,13 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
                         f"</{tag}><!--lnc-lista {kind}-->")
             css = {"center": "text-align: center; text-indent: 0", "right": "text-align: right; text-indent: 0"}.get(
                 side.removeprefix("frame-"), "")
-            if b.align.startswith("frame"):  # recuadro: el de siempre o el de su tipo (convert.BOX_INLINE)
+            if b.align.startswith("frame"):  # recuadro: el de siempre o el de su tipo (convert.BOX_INLINE) y su borde
                 css = (css + "; " if css else "") + convert.BOX_INLINE.get(
                     convert.box_kind(b.align), "border: 1px solid #777777; padding: 0.4em 0.8em")
+                style = convert.box_border(b.align)
+                for extra in (convert.BORDER_INLINE.get(convert.style_border(style), ""), convert.frame_css(style, convert.box_kind(b.align))):
+                    css += "; " + extra if extra else ""
+                css += "; overflow-wrap: break-word"  # una palabra muy larga se salía del recuadro
             return (_with_css(opening, css) if css else opening), closing, "", ""
 
         chapter_src = {title: book.blocks[k].src[0] for k, title in chapters if book.blocks[k].src}

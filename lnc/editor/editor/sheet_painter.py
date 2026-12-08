@@ -19,6 +19,7 @@ from .formats import (
     BREAK_TAG,
     CENTERED,
     FRAMED,
+    FRAME_BORDER,
     FRAME_KIND,
     HEADING,
     HIGHLIGHT_INK,
@@ -136,6 +137,7 @@ class PainterMixin:
             },
             "framed": framed,
             "frame_kind": (bf.property(FRAME_KIND) or "") if framed else None,
+            "frame_border": (bf.property(FRAME_BORDER) or "") if framed else None,
             "list_style": list_style(block),
             "bold": cf.fontWeight() >= QFont.Weight.DemiBold,
             "italic": cf.fontItalic(),
@@ -265,6 +267,7 @@ class PainterMixin:
         align = fmt.get("align")
         framed = bool(fmt.get("framed"))
         frame_kind = fmt.get("frame_kind") or ""
+        frame_border = fmt.get("frame_border") or ""
         lst = fmt.get("list_style")
 
         edit = QTextCursor(doc)
@@ -325,9 +328,16 @@ class PainterMixin:
                         if framed:
                             f.setObjectIndex(-1)
                             align_format(f, align)
-                            frame_format(f, n == 0 and not blk.previous().blockFormat().property(FRAMED),
-                                         n == len(blocks) - 1 and not blk.next().blockFormat().property(FRAMED),
-                                         kind=frame_kind)
+
+                            def same_frame(other):
+                                bf = other.blockFormat()
+                                return bool(other.isValid() and bf.property(FRAMED)
+                                            and (bf.property(FRAME_KIND) or "",
+                                                 bf.property(FRAME_BORDER) or "") == (frame_kind, frame_border))
+
+                            frame_format(f, n == 0 and not same_frame(blk.previous()),
+                                         n == len(blocks) - 1 and not same_frame(blk.next()),
+                                         kind=frame_kind, border=frame_border)
                         else:
                             unframe_format(f)
                             f.setObjectIndex(-1)
@@ -369,6 +379,7 @@ class PainterMixin:
                     piece.setPosition(a)
                     piece.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
                     piece.setCharFormat(new_cf)
+            self.refit_frames(blocks)
         finally:
             edit.endEditBlock()
         for blk in blocks:
