@@ -538,7 +538,7 @@ def test_text_editor_ribbon_tabs_like_word():
     owners = {b: [n for n, page in enumerate(buttons) if b in page] for page in buttons for b in page}
     where = {b.text().split("\n")[0]: names[n[0]] for b, n in owners.items()}
     visible = []
-    for n in range(tabs.count()):
+    for n in range(5):  # «Tabla» (la sexta) solo se ve con el cursor en una tabla
         tabs.setCurrentIndex(n)
         visible.append((pages.currentIndex(), editor.chapter_btn.isVisibleTo(editor.win),
                         editor.review_btn.isVisibleTo(editor.win)))
@@ -550,10 +550,10 @@ def test_text_editor_ribbon_tabs_like_word():
     tones = editor.glyph_color("▲"), editor.glyph_color("▷"), editor.colors["warn"], editor.colors["ink"]
     editor.win.done(0)
     window.close()
-    assert names == ["Inicio", "Formato", "Insertar", "Revisar", "Vista"], names
+    assert names == ["Inicio", "Formato", "Insertar", "Revisar", "Vista", "Tabla"] and not tabs.isTabVisible(5), names
     assert tones[:2] == tones[2:], tones  # «Avisos» con su ▲ en rojo de aviso, como en el resto de la app
     assert all(len(n) == 1 for n in owners.values()), owners
-    assert (where["N"], where["Color"], where["Símbolos"], where["Leer"], where["Navegación"]) == tuple(names), where
+    assert (where["N"], where["Color"], where["Símbolos"], where["Leer"], where["Navegación"]) == tuple(names[:5]), where
     assert where["S"] == where["x₂"] == "Inicio" and where["Furigana"] == "Formato" and where["Navegación"] == "Vista"
     assert visible == [(n, True, True) for n in range(5)], visible
     assert from_box and not from_menu, (from_box, from_menu)
@@ -877,7 +877,9 @@ def test_style_guide_tokens_icons_and_no_loose_colors():
     allowed.update({path.relative_to(root).as_posix(): {"#1f6fd1", "#7e57c2", "#f08c00"}
                     for path in (root / "lnc/ventana/app").rglob("*.py")})
     editor_colors = {"formats.py": {"#2a62c8", "#888888"}, "document.py": {"#888888"}, "objects.py": {"#888888"},
-                     "sheet_look.py": {"#888888"}, "sheet_tables.py": {"#888888"},  # el gris de table.tabla del EPUB
+                     "sheet_look.py": {"#888888"},
+                     # el gris de table.tabla del EPUB y los de table.tabla.juego: la tabla se ve como en el libro
+                     "sheet_tables.py": {"#888888", "#000000", "#00219b", "#001248", "#ffffff"},
                      "sheet.py": {"#888888", "#2e9d4a"}}  # marcas que no cambian con el tema
     editor_dir = root / "lnc/editor/editor"
     allowed.update({path.relative_to(root).as_posix(): editor_colors.get(path.relative_to(editor_dir).as_posix(), set())

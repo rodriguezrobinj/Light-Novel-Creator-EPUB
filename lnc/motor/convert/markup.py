@@ -126,6 +126,9 @@ _ALIGN_LETTER = {"": "i", "centro": "c", "derecha": "d", "justificado": "j"}
 CELL_ALIGN = re.compile(r"alinear-[icdj]+")
 TABLE_BORDERS = {"sin-arriba": "Arriba", "sin-abajo": "Abajo", "sin-izquierda": "Izquierda", "sin-derecha": "Derecha",
                  "sin-horizontales": "Entre filas", "sin-verticales": "Entre columnas"}  # opción -> su casilla
+BORDER_PRESETS = {"Todos": (), "Ninguno": tuple(TABLE_BORDERS),
+                  "Solo fuera": ("sin-horizontales", "sin-verticales"),
+                  "Solo entre filas": ("sin-arriba", "sin-abajo", "sin-izquierda", "sin-derecha", "sin-verticales")}
 TABLE_STYLES = {"compacta": "Compacta", "cebra": "Filas alternas", "juego": "Pantalla de juego"}
 TABLE_OPTIONS = (*TABLE_ALIGNS, *TABLE_BORDERS, *TABLE_STYLES)
 COL_WIDTHS = re.compile(r"anchos(?:-\d{1,3})+")  # ancho de cada columna en %, arrastrando su borde: «anchos-30-70»

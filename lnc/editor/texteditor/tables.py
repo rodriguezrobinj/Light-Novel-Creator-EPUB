@@ -46,9 +46,7 @@ QT_ALIGN = {"i": Qt.AlignmentFlag.AlignLeft, "c": Qt.AlignmentFlag.AlignHCenter,
             "j": Qt.AlignmentFlag.AlignJustify}
 VALIGNS = {"Arriba": "a", "En medio": "m", "Abajo": "b"}  # botón -> convert.CELL_VALIGNS
 QT_VALIGN = {"a": Qt.AlignmentFlag.AlignTop, "m": Qt.AlignmentFlag.AlignVCenter, "b": Qt.AlignmentFlag.AlignBottom}
-BORDER_PRESETS = {"Todos": (), "Ninguno": tuple(convert.TABLE_BORDERS),
-                  "Solo fuera": ("sin-horizontales", "sin-verticales"),
-                  "Solo entre filas": ("sin-arriba", "sin-abajo", "sin-izquierda", "sin-derecha", "sin-verticales")}
+BORDER_PRESETS = convert.BORDER_PRESETS
 
 
 def show(ed, found=None):
@@ -70,6 +68,11 @@ def show(ed, found=None):
     head.setChecked(init_head)
     template = QComboBox()
     template.addItems(list(TEMPLATES))
+    style_box = QComboBox()
+    style_box.addItem("Normal", "")
+    for code, label in convert.TABLE_STYLES.items():
+        style_box.addItem(label, code)
+    style_box.setToolTip("Aspecto de la tabla en el EPUB y en la hoja")
     grid = QTableWidget(len(init_rows), 1)
     grid.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     grid.setAlternatingRowColors(True)
@@ -186,6 +189,9 @@ def show(ed, found=None):
         """Bordes de chosen y, si trae la de toda la tabla (plantilla), su alineación en todas las celdas."""
         nonlocal table_style
         table_style = next((o for o in chosen if o in convert.TABLE_STYLES), "")
+        style_box.blockSignals(True)
+        style_box.setCurrentIndex(max(0, style_box.findData(table_style)))
+        style_box.blockSignals(False)
         for option, box in borders.items():
             box.setChecked(option not in chosen)
         code = convert.cell_aligns(chosen, 1)
@@ -322,6 +328,12 @@ def show(ed, found=None):
         for option, box in borders.items():
             box.setChecked(option not in BORDER_PRESETS[name])
 
+    def style_changed(n):
+        nonlocal table_style
+        table_style = style_box.itemData(n) or ""
+        if shiboken6.isValid(redraw):
+            redraw.start()
+
     columns.valueChanged.connect(lambda _: resize_grid())
     rows.valueChanged.connect(lambda _: resize_grid())
     head.toggled.connect(lambda _: style_cells())
@@ -330,6 +342,7 @@ def show(ed, found=None):
     grid.currentCellChanged.connect(lambda *_: show_align())
     template.currentTextChanged.connect(apply_template)
     redraw = QTimer(win, singleShot=True, interval=0)  # muchos cambios seguidos, un solo repintado
+    style_box.currentIndexChanged.connect(style_changed)
     load_grid(init_rows, init_head, init_spans)
     set_options(init_options)
     for r, (codes, vcodes) in enumerate(zip(init_aligns, init_valigns or [""] * len(init_aligns))):
@@ -479,8 +492,8 @@ def show(ed, found=None):
 
     column = QVBoxLayout(win)
     column.setSpacing(10)
-    column.addLayout(_row(_label("Plantilla:"), template, sep(), _label("Columnas:"), columns,
-                          _label("Filas:"), rows, sep(), head, 1))
+    column.addLayout(_row(_label("Plantilla:"), template, sep(), _label("Estilo:"), style_box, sep(),
+                          _label("Columnas:"), columns, _label("Filas:"), rows, sep(), head, 1))
     column.addWidget(split, 1)
     if found:
         drop_btn = _button("Quitar tabla", remove_table, "warn")
@@ -489,6 +502,7 @@ def show(ed, found=None):
         drop_btn = None
         column.addLayout(_row(1, ok, cancel))
     win.parts = {"table": grid, "columns": columns, "rows": rows, "head": head, "template": template,
+                 "style": style_box,
                  "add_row": add_row, "del_row": del_row, "add_col": add_col, "del_col": del_col,
                  "move_up": lambda: move_row(-1), "move_down": lambda: move_row(1), "read": read_grid,
                  "bold": lambda: wrap_cells("b"), "italic": lambda: wrap_cells("i"), "preview": preview,
