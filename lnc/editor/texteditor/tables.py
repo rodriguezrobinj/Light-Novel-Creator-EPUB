@@ -6,7 +6,7 @@ import re
 
 import shiboken6
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QTextLength, QTextTable
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -87,11 +87,13 @@ def show(ed, found=None):
         box.setToolTip(f"Borde: {box.text().lower()}")
 
     widths = [o for o in init_options if convert.COL_WIDTHS.fullmatch(o)]  # los de arrastrar los bordes en la hoja
+    table_style = ""
 
     def options():
-        """Los bordes quitados (convert.TABLE_BORDERS) y los anchos, si siguen las mismas columnas: la alineación va
-        en cada celda (letters)."""
+        """Conserva el estilo y los anchos que siguen encajando al editar los bordes."""
         kept = [o for o in widths if convert.col_widths([o], grid.columnCount())]
+        if table_style:
+            kept.append(table_style)
         return [option for option, box in borders.items() if not box.isChecked()] + kept
 
     def letter(item):
@@ -182,6 +184,8 @@ def show(ed, found=None):
 
     def set_options(chosen):
         """Bordes de chosen y, si trae la de toda la tabla (plantilla), su alineación en todas las celdas."""
+        nonlocal table_style
+        table_style = next((o for o in chosen if o in convert.TABLE_STYLES), "")
         for option, box in borders.items():
             box.setChecked(option not in chosen)
         code = convert.cell_aligns(chosen, 1)
@@ -347,8 +351,7 @@ def show(ed, found=None):
                           (del_c_btn, "Quitar la columna elegida"),
                           (bold_btn, "Negrita en las celdas elegidas (otra vez la quita)"),
                           (italic_btn, "Cursiva en las celdas elegidas (otra vez la quita)"),
-                          (merge_btn, "Unir las celdas elegidas de cada fila en una (solo a lo ancho: en el EPUB "
-                                      "cada fila es su propia tabla)"),
+                          (merge_btn, "Unir a lo ancho las celdas elegidas de cada fila"),
                           (split_btn, "Separar la celda unida elegida en sus columnas")):
         btn.setToolTip(tip_text)
     presets = [_button(name, lambda n=name: preset(n)) for name in BORDER_PRESETS]
@@ -365,7 +368,7 @@ def show(ed, found=None):
         line.setFixedWidth(1)
         return line
 
-    # Vista previa: las filas como las escribe el EPUB (table_row) con sus bordes, entre los párrafos de alrededor
+    # La vista previa sitúa la tabla entre los párrafos de alrededor.
     cursor_block = ed.sheet.textCursor().block()
     before, after = (found[0].previous(), found[1].next()) if found else (cursor_block, cursor_block.next())
 
@@ -387,29 +390,44 @@ def show(ed, found=None):
 
     def render():
         data, has_head, chosen = read_grid(), head.isChecked(), options()
-        row_options = [chosen + convert.align_options(letters(r)) + convert.valign_options(vletters(r))
-                       + convert.spans_options(row_spans(r)) for r in range(len(data))]
+        rows = [(" | ".join(re.sub(r"\s*\|\s*", " / ", c.replace("\n", " ").strip()) for c in row),
+                 has_head and r == 0, chosen + convert.align_options(letters(r)) + convert.valign_options(vletters(r))
+                 + convert.spans_options(row_spans(r))) for r, row in enumerate(data)]
+        cols = grid.columnCount()
+        column_widths = convert.col_widths(chosen, cols) or [100 / cols] * cols
+        game = table_style == "juego"
+        border = "#00219b" if game else "#888888"
+        font = "color: #ffffff; " if game else "font-size: 85%; " if table_style == "compacta" else ""
 
-        def cell(m, spans):
-            # Qt no lee table.tabla (BASE_CSS) ni «border-top: 0»: el borde entero y cada lado quitado con «none»
-            style = re.sub(r"border-(\w+): 0", r"border-\1-style: none", m[2] or "")
-            # ni el ancho en style: en su atributo
-            width = re.search(r"width: (\d+)%", style)
-            width = width[1] if width else 100 // max(1, grid.columnCount())
-            style = re.sub(r"width: \d+%;? ?", "", style)
-            shade = ' bgcolor="#eeeeee"' if m[1] == "th" else ""
-            span = next(spans)  # todas las filas en una tabla: la unida necesita su colspan
-            joined = f' colspan="{span}"' if span > 1 else ""
-            return f'<{m[1]} width="{width}%"{joined}{shade} style="border: 1px solid #888888; {style}">'
-        # Las filas del EPUB (una tabla cada una) en una sola: Qt deja hueco entre tablas seguidas
-        cells = "".join(re.sub(r'<(t[dh])(?: style="([^"]*)")?>', lambda m, s=iter(row_spans(n)): cell(m, s),
-                               re.search(r"<tr>.*</tr>", convert.table_row(
-            " | ".join(re.sub(r"\s*\|\s*", " / ", c.replace("\n", " ").strip()) for c in row),
-            has_head and n == 0, row_options[n], n == 0, n == len(data) - 1))[0]) for n, row in enumerate(data))
-        body = f'<table width="100%" cellspacing="0" cellpadding="4" style="border-collapse: collapse">{cells}</table>'
+        def qt_row(part):
+            row = re.search(r"<tr\b[^>]*>.*?</tr>", part, re.S)[0]
+            striped = row.startswith('<tr class="par">')
+
+            def cell(m):
+                # Qt necesita «none» para suprimir un lado del borde.
+                style = re.sub(r"border-(\w+): 0", r"border-\1-style: none", m[3] or "")
+                if game:
+                    shade = "#001248" if m[1] == "th" else "#000000"
+                else:
+                    shade = "#ebebeb" if m[1] == "th" else "#f6f6f6" if striped else ""
+                shade = f' bgcolor="{shade}"' if shade else ""
+                return f'<{m[1]}{m[2] or ""}{shade} style="border: 1px solid {border}; {font}{style}">'
+
+            return re.sub(r'<(t[dh])( colspan="\d+")?(?: style="([^"]*)")?>', cell, row)
+
+        cells = "".join(qt_row(part) for part in convert.table_parts(rows))
+        padding = 2 if table_style == "compacta" else 4
+        body = (f'<table width="100%" cellspacing="0" cellpadding="{padding}" style="border-collapse: collapse">'
+                f'{cells}</table>')
         bar = preview.verticalScrollBar().value()
         preview.setHtml(f"<p>{context['before']}</p>" * bool(context["before"]) + body
                         + f"<p>{context['after']}</p>" * bool(context["after"]))
+        # Qt reparte por igual el ancho de una celda unida al importar el HTML.
+        table = next((frame for frame in preview.document().rootFrame().childFrames() if isinstance(frame, QTextTable)), None)
+        if table is not None:
+            fmt = table.format()
+            fmt.setColumnWidthConstraints([QTextLength(QTextLength.Type.PercentageLength, width) for width in column_widths])
+            table.setFormat(fmt)
         preview.verticalScrollBar().setValue(bar)
 
     redraw.timeout.connect(render)

@@ -126,13 +126,13 @@ _ALIGN_LETTER = {"": "i", "centro": "c", "derecha": "d", "justificado": "j"}
 CELL_ALIGN = re.compile(r"alinear-[icdj]+")
 TABLE_BORDERS = {"sin-arriba": "Arriba", "sin-abajo": "Abajo", "sin-izquierda": "Izquierda", "sin-derecha": "Derecha",
                  "sin-horizontales": "Entre filas", "sin-verticales": "Entre columnas"}  # opción -> su casilla
-TABLE_OPTIONS = (*TABLE_ALIGNS, *TABLE_BORDERS)
+TABLE_STYLES = {"compacta": "Compacta", "cebra": "Filas alternas", "juego": "Pantalla de juego"}
+TABLE_OPTIONS = (*TABLE_ALIGNS, *TABLE_BORDERS, *TABLE_STYLES)
 COL_WIDTHS = re.compile(r"anchos(?:-\d{1,3})+")  # ancho de cada columna en %, arrastrando su borde: «anchos-30-70»
 # Alineación vertical de cada celda, una letra por celda («vertical-ma»: la primera en medio); sin ella, arriba
 CELL_VALIGNS = {"a": "top", "m": "middle", "b": "bottom"}
 CELL_VALIGN = re.compile(r"vertical-[amb]+")
-# Celdas unidas: cuántas columnas ocupa cada celda de la fila («unir-2-1»). Solo en horizontal: en el EPUB cada fila
-# es su propia tabla, una celda no puede bajar a la de debajo
+# Celdas unidas a lo ancho: cuántas columnas ocupa cada celda de la fila («unir-2-1»).
 CELL_SPANS = re.compile(r"unir(?:-\d{1,2})+")
 TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|alinear-[icdj]+|vertical-[amb]+|unir(?:-\d{1,2})+|"
                           r"anchos(?:-\d{1,3})+|" + "|".join(TABLE_OPTIONS) + "))*)>")
@@ -142,13 +142,14 @@ def table_align(head=False, options=()):
     """Alineación (Block.align) de una fila de tabla: "table", "table-head" y sus opciones tras «:»."""
     chosen = ([o for o in TABLE_ALIGNS if o in options] + [o for o in options if CELL_ALIGN.fullmatch(o)][:1]
               + [o for o in options if CELL_VALIGN.fullmatch(o)][:1] + [o for o in options if CELL_SPANS.fullmatch(o)][:1]
-              + [o for o in TABLE_BORDERS if o in options] + [o for o in options if COL_WIDTHS.fullmatch(o)][:1])
+              + [o for o in TABLE_BORDERS if o in options] + [o for o in options if COL_WIDTHS.fullmatch(o)][:1]
+              + [o for o in options if o in TABLE_STYLES][:1])
     return ("table-head" if head else "table") + (":" + " ".join(chosen) if chosen else "")
 
 
 def table_kept(options):
-    """Las opciones de toda la tabla (bordes quitados y anchos), sin la alineación, que es de cada celda."""
-    return [o for o in options if o in TABLE_BORDERS or COL_WIDTHS.fullmatch(o)]
+    """Conserva los bordes, los anchos y el estilo al editar una fila."""
+    return [o for o in options if o in TABLE_BORDERS or o in TABLE_STYLES or COL_WIDTHS.fullmatch(o)]
 
 
 def col_widths(options, count):
@@ -193,8 +194,7 @@ def spans_options(spans):
 
 
 def cell_widths(options, count):
-    """% de cada una de las count celdas de una fila: la suma de sus columnas («anchos-…» o iguales si hay celdas
-    unidas: cada fila es su propia tabla y sin ellos repartía el ancho por celdas); None las que van como dice el CSS."""
+    """Suma los anchos de las columnas de cada celda para la hoja web, que muestra las filas por separado."""
     spans = cell_spans(options, count)
     total = sum(spans)
     widths = col_widths(options, total) or ([100 / total] * total if total > count else None)
@@ -218,7 +218,7 @@ def align_options(codes):
 
 
 def with_cell_aligns(options, codes):
-    """options con la alineación cambiada por la de esas letras (los bordes y los anchos, igual)."""
+    """Cambia la alineación de las celdas y conserva el formato de la tabla."""
     return table_kept(options) + align_options(codes)
 
 
@@ -244,17 +244,64 @@ def prefix_align(prefix):
     return next((a for a, p in ALIGN_PREFIX.items() if p == prefix), "")
 
 
-def table_row(body, head=False, options=(), first=True, last=True):
-    """Fila de tabla del editor («Nivel | 5») en XHTML: una tabla de una fila de ancho fijo, para que las de un mismo
-    número de columnas casen unas con otras (el escritor fiel parchea párrafo a párrafo, sin agruparlos). options:
-    las de TABLE_OPTIONS, en estilo de cada celda; first/last: si es la primera o la última fila de su tabla."""
-    tag = "th" if head else "td"
-    parts = table_cells(body)
-    codes, widths = cell_aligns(options, len(parts)), cell_widths(options, len(parts))
-    vcodes = cell_valigns(options, len(parts))
-    cells = [f"<{tag}{_cell_style(options, first, last, n == 0, n == len(parts) - 1, codes[n], widths[n], vcodes[n])}>"
-             f"{cell}</{tag}>" for n, cell in enumerate(parts)]
-    return f'<table class="tabla"><tr>{"".join(cells)}</tr></table>'
+def group_table_blocks(blocks, breaks=()):
+    """Agrupa las filas contiguas y deja los demás bloques sueltos; cada cabecera abre otra tabla."""
+    run = []
+    for k, block in blocks:
+        table = block.kind == "p" and block.align.startswith("table") and k not in breaks
+        # un hueco en k (una ilustración quitada) también separa: en el editor eran dos tablas
+        if run and (not table or table_options(block.align)[0] or k != run[-1][0] + 1):
+            yield True, run
+            run = []
+        if table:
+            run.append((k, block))
+        else:
+            yield False, [(k, block)]
+    if run:
+        yield True, run
+
+
+def table_parts(rows, marks=None, *, epub2=False):
+    """Una pieza XHTML por fila (texto, cabecera, opciones), para colocar su sello y sus marcas de página."""
+    if not rows:
+        return []
+    parsed = []
+    for body, _, options in rows:
+        cells = table_cells(body)
+        count = len(cells)
+        parsed.append((cells, cell_spans(options, count), cell_aligns(options, count), cell_valigns(options, count)))
+    head, options = rows[0][1:]
+    # XHTML 1.1 exige al menos una fila de cuerpo si hay thead.
+    thead = head and (len(rows) > 1 or not epub2)
+    style = next((o for o in options if o in TABLE_STYLES), "")
+    cols = max(sum(spans) for _, spans, _, _ in parsed)
+    widths = col_widths(options, cols) or [100 / cols] * cols
+    columns = "".join(f'<col style="width: {width:.6g}%"/>' for width in widths)
+    opening = f'<table class="tabla{" " + style if style else ""}"><colgroup>{columns}</colgroup>'
+    parts = []
+    for r, (cells, spans, codes, vcodes) in enumerate(parsed):
+        first, last = r == 0, r == len(parsed) - 1
+        tag = "th" if head and first else "td"
+        missing = cols - sum(spans)
+        rendered, col = [], 0
+        for cell, span, code, vcode in zip(cells + [""] * missing, spans + [1] * missing,
+                                           codes + "i" * missing, vcodes + "a" * missing):
+            colspan = f' colspan="{span}"' if span > 1 else ""
+            css = _cell_style(options, first, last, col == 0, col + span == cols, code, vcode)
+            mark = marks[r] if marks is not None and col == 0 else ""
+            rendered.append(f"<{tag}{colspan}{css}>{mark}{cell}</{tag}>")
+            col += span
+        body_number = r if head else r + 1
+        stripe = ' class="par"' if style == "cebra" and body_number > 0 and body_number % 2 == 0 else ""
+        part = f'<tr{stripe}>{"".join(rendered)}</tr>'
+        if first:
+            part = opening + ("<thead>" if thead else "<tbody>") + part
+            if thead:
+                part += "</thead>" if last else "</thead><tbody>"
+        if last:
+            part += ("" if thead and first else "</tbody>") + "</table>"
+        parts.append(part)
+    return parts
 
 
 def table_cells(body):
@@ -270,13 +317,11 @@ def table_cells(body):
     return cells
 
 
-def _cell_style(options, first, last, left, right, code="i", width=None, vcode="a"):
-    """style="…" de una celda con las opciones de su tabla, la letra de su alineación y su ancho en % (table-layout:
-    fixed: cada fila, su propia tabla, casa con las demás); "" si va como dice table.tabla en BASE_CSS. Cada fila es
-    su propia tabla: la de debajo no repite la raya de arriba (dos tablas seguidas no juntan sus bordes: salía doble)."""
-    rules = (([f"width: {width:g}%"] if width else []) + ([f"text-align: {CELL_ALIGNS[code]}"] if code != "i" else [])
-             + ([f"vertical-align: {CELL_VALIGNS[vcode]}"] if vcode != "a" else []))
-    gone = {"top": "sin-arriba" in options if first else True,
+def _cell_style(options, first, last, left, right, code, vcode):
+    """Quita ambos lados de cada borde interior oculto en la tabla de bordes colapsados."""
+    rules = ([f"text-align: {CELL_ALIGNS[code]}"] if code != "i" else []) + (
+        [f"vertical-align: {CELL_VALIGNS[vcode]}"] if vcode != "a" else [])
+    gone = {"top": ("sin-arriba" if first else "sin-horizontales") in options,
             "bottom": ("sin-abajo" if last else "sin-horizontales") in options,
             "left": ("sin-izquierda" if left else "sin-verticales") in options,
             "right": ("sin-derecha" if right else "sin-verticales") in options}

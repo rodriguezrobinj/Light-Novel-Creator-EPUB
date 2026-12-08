@@ -1,4 +1,5 @@
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 import pymupdf
 from lnc.motor import convert
@@ -16,6 +17,43 @@ from tests.helpers import (
 )
 
 TMP = None
+
+
+def test_faithful_tables_group_new_rows_and_keep_source_anchors():
+    """Las filas nuevas se agrupan y las que conservan su origen llevan el ancla a la celda."""
+    src = sigil_epub(TMP / "sigil-tablas.epub")
+    book = convert.analyze(src)
+    existing = next(k for k, b in enumerate(book.blocks) if b.html == "Quinto párrafo.")
+    origin = book.blocks[existing].src
+    convert.edit_section(book, existing, existing + 1, "<tabla>Valor | 10", exact=True)
+    assert book.blocks[existing].src == origin
+    convert.edit_section(book, existing + 1, existing + 1, "<tabla>Otro | 20\n<tabla cabecera juego>Fin | 30", exact=True)
+    # Las filas quedan seguidas en el libro aunque sus archivos sean distintos.
+    start = existing - 1
+    assert book.blocks[start].kind == "heading" and book.blocks[start - 1].src[0] != origin[0]
+    convert.edit_section(book, start, existing, "", exact=True)
+    convert.edit_section(book, start, start, "<tabla cabecera cebra>Campo | Valor\n<tabla>Nivel | 5\n<tabla>Fuerza | 8",
+                         exact=True)
+    out = TMP / "sigil-tablas-editadas.epub"
+    convert.write_epub(book, faithful_chapters(book), out, style=convert.ORIGINAL, contents=False, stamp=True)
+    ns = {"h": "http://www.w3.org/1999/xhtml"}
+    page = ET.fromstring(epub_file(out, "OEBPS/Text/capitulo01.xhtml"))
+    table, = page.findall(".//h:table", ns)
+    head = table.find("h:thead/h:tr", ns)
+    first, second = table.findall("h:tbody/h:tr", ns)
+    assert table.attrib == {"class": "tabla cebra", "data-lnc": str(start)}
+    assert head[0].text == "Campo" and first.get("data-lnc") == str(start + 1)
+    assert second.attrib == {"class": "par", "data-lnc": str(start + 2)}
+    page = ET.fromstring(epub_file(out, "OEBPS/Text/capitulo02.xhtml", marks=True))
+    table, game = page.findall(".//h:table", ns)
+    row, new = table.findall("h:tbody/h:tr", ns)
+    mark = row[0].find("h:span", ns)
+    assert mark is not None and mark.get("id") == "pg9" and mark.tail == "Valor"
+    assert new[0].text == "Otro" and game.find("h:thead/h:tr/h:th", ns).text == "Fin"
+    assert not page.findall(".//h:p", ns)
+    css = epub_file(out, "OEBPS/lnc/estilo.css")
+    assert "table.tabla.compacta" in css and "table.tabla.cebra tr.par" in css and "table.tabla.juego" in css
+    assert not convert.check_epub(out), convert.check_epub(out)
 
 
 def test_faithful_index_drops_links_to_removed_anchors():

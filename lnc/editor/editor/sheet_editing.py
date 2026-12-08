@@ -196,16 +196,32 @@ class EditingMixin:
         def tied(k):  # en una lista o un recuadro: depende de sus vecinos, se rehacen con él
             block = doc.findBlockByNumber(k)
             return block.textList() is not None or bool(block.blockFormat().property(FRAMED))
-        while b < n and (a == b or i == j or tied(b)):
-            j += len(old[b])
-            b += 1
-        while a > 0 and (a == b or i == j or tied(a - 1)):
-            a -= 1
-            i -= len(old[a])
-        if any(table_of(doc.findBlockByNumber(k)) is not None for k in range(max(a - 1, 0), min(b + 1, n))):
-            # una tabla en el tramo: rehecho dentro de una celda, las filas nuevas se metían en ella (al reabrir el
-            # editor tras aceptar una tabla, replay_history la rompía). La hoja entera, como al cargar
-            a, b, i, j = 0, n, 0, len(lines)
+        # una tabla en el tramo o junto a él: se rehace entera con el párrafo de delante y el de detrás (rehecho
+        # dentro de una celda, las filas nuevas se metían en ella). Antes, la hoja entera: lento en capítulos largos
+        def wider():  # (primer, último + 1) bloque de la primera tabla que se sale del tramo; None si ninguna
+            for k in range(max(a - 1, 0), min(b + 1, n)):
+                table = table_of(doc.findBlockByNumber(k))
+                if table is not None:
+                    lo = max(doc.findBlock(table.firstPosition()).blockNumber() - 1, 0)
+                    hi = min(doc.findBlock(table.lastPosition()).blockNumber() + 2, n)
+                    if lo < a or hi > b:
+                        return lo, hi
+            return None
+        bounds = (a, b)
+        while bounds:  # listas y tablas a la vez: al crecer por una tabla, una lista vecina entraba a medias
+            while a > bounds[0]:
+                a -= 1
+                i -= len(old[a])
+            while b < bounds[1]:
+                j += len(old[b])
+                b += 1
+            while b < n and (a == b or i == j or tied(b)):
+                j += len(old[b])
+                b += 1
+            while a > 0 and (a == b or i == j or tied(a - 1)):
+                a -= 1
+                i -= len(old[a])
+            bounds = wider()
         before, kept, last, block = [], {}, None, doc.findBlockByNumber(a)  # kept: tipo de los títulos de ahora
         for k in range(a - 1, -1, -1):  # el bloque del libro del párrafo de antes: lo heredan los nuevos
             last = source_of(doc.findBlockByNumber(k))
@@ -223,10 +239,10 @@ class EditingMixin:
         pairs = []
         for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [line for _, line in before], lines,
                                                           autojunk=False).get_opcodes():
-            for n in range(j2 - j1):
+            for m in range(j2 - j1):  # n no: es el número de grupos, lo usan los de fuera del tramo
                 same = op == "equal" or (op == "replace" and i2 - i1 == j2 - j1)
-                k = before[i1 + n][0] if same else last
-                pairs.append((k, lines[j1 + n]))
+                k = before[i1 + m][0] if same else last
+                pairs.append((k, lines[j1 + m]))
                 last = k if k is not None else last
         if src is not None:
             pairs = [(k, line) for (k, _), line in zip(src[i:j], lines)]
@@ -245,6 +261,9 @@ class EditingMixin:
                 cursor.setPosition(first)
                 cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
                 cursor.removeSelectedText()
+                if cursor.block().textList() is not None:  # quedó con el formato del último quitado (una lista):
+                    cursor.block().textList().remove(cursor.block())  # una tabla delante la dejaba como punto
+                    cursor.setBlockFormat(QTextBlockFormat())
             insert_lines(cursor, pairs, self.pictures, remember=True, color=self.color, levels=levels)
             block = doc.findBlockByNumber(a)
             for _ in pairs:  # solo los párrafos como al cargar recuerdan su línea (Volver al original, cambios)
@@ -266,6 +285,8 @@ class EditingMixin:
                     outside.append((block, src[at][0]))
                     block = block.previous()
                 for block, k in outside:
+                    if table_of(block) is not None and not block_lines(block):
+                        continue  # celda sin línea propia: el bloque es de la fila, en su primera celda
                     f = block.blockFormat()
                     if f.property(SOURCE) != k:
                         f.clearProperty(SOURCE) if k is None else f.setProperty(SOURCE, k)

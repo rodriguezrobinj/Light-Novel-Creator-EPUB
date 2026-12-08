@@ -49,9 +49,10 @@ from .markup import (
     _plain,
     box_kind,
     double_quoted,
+    group_table_blocks,
     link_targets,
     table_options,
-    table_row,
+    table_parts,
 )
 from .model import Block
 from .pdf_ocr import title_picture
@@ -195,6 +196,13 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
             pages.append((name, page))
             return f'<span epub:type="pagebreak" role="doc-pagebreak" id="pg{page}" title="{page}"></span>'
 
+        def paragraph(b, frame=False):
+            body = NOTE.sub(noteref, ICON.sub(icon_file, fix(b.html, dashes=not frame)))
+            return _hyphenate(body) if hyphenate else body
+
+        table_ends = {k: k == group[-1][0] for table, group in group_table_blocks(blocks, breaks) if table
+                      for k, _ in group}
+        rows, row_marks, row_keys = [], [], []
         framed = [b.kind == "p" and b.align.startswith("frame") for _, b in blocks]
         # estilo de la lista de cada párrafo ("" si no es de una): los seguidos del mismo estilo son una lista
         listed = [b.align[5:] if b.kind == "p" and b.align.startswith("list-") else "" for _, b in blocks]
@@ -211,6 +219,17 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
             if b.page not in marked:
                 marked.add(b.page)
                 pending = b.page
+            if k in table_ends:
+                rows.append((paragraph(b), *table_options(b.align)))
+                row_marks.append(mark())
+                row_keys.append(k)
+                if table_ends[k]:
+                    pieces = table_parts(rows, row_marks, epub2=epub2)
+                    if stamp:
+                        pieces = [_stamp(piece, key) for piece, key in zip(pieces, row_keys)]
+                    parts.extend(pieces)
+                    rows, row_marks, row_keys = [], [], []
+                continue
             kind = box_kind(b.align) if framed[at] else None
             if framed[at] and (at == 0 or not framed[at - 1] or box_kind(blocks[at - 1][1].align) != kind):
                 parts.append(f'<div class="marco{" " + kind if kind else ""}">')
@@ -246,15 +265,9 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
                     css = ("status" if STATUS.fullmatch(_plain(b)) else "right" if b.align == "right"
                            else "center" if b.align else "")
                 attr = f' class="{css}"' if css else ""
-                body = NOTE.sub(noteref, ICON.sub(icon_file, fix(b.html, dashes=not framed[at])))  # la nota sale del párrafo: no se parte
+                body = paragraph(b, framed[at])
                 item = "li" if listed[at] else "p"
-                body = _hyphenate(body) if hyphenate else body
-                if b.align.startswith("table"):  # fila de tabla del editor
-                    head, options = table_options(b.align)
-                    parts.append(mark() + table_row(
-                        body, head, options, at == 0 or not blocks[at - 1][1].align.startswith("table"),
-                        at == len(blocks) - 1 or not blocks[at + 1][1].align.startswith("table")))
-                elif b.opening and not listed[at] and not framed[at]:  # estilo del editor: justificado, cita, sin sangría
+                if b.opening and not listed[at] and not framed[at]:  # estilo del editor: justificado, cita, sin sangría
                     opened = OPENING.match(double_quoted(b.opening))
                     if opened:
                         parts.append(f"{opened[0]}{mark()}{body}</{opened[1]}>")

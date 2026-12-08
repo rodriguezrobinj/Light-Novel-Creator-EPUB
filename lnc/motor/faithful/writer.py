@@ -228,8 +228,10 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
                                            "Icono del original") else b.html or "* * *")
             return f'<p style="text-align: center; text-indent: 0; margin: 1em 0">{symbol}</p>'
 
-        def render(k, b, base, notes, own):
+        def render(k, b, base, notes, own, table):
             """XHTML del bloque en el archivo base; own: ocupa su propio elemento del original."""
+            if k in table:
+                return table[k]
             alt = (alts or {}).get(convert.image_key(b.image)) if b.kind == "image" and b.image else None
             if b.kind == "image":
                 if own:
@@ -282,11 +284,6 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
                     opening, closing, before, after = shape(b, opening, closing)
                     return before + opening + text[o0 + len(start):i0] + new + closing + after
                 return opening + text[o0 + len(start):i0] + new + closing
-            if b.align.startswith("table"):  # fila de tabla del editor
-                rows = book.blocks
-                return convert.table_row(new, *convert.table_options(b.align),
-                                         k == 0 or not rows[k - 1].align.startswith("table"),
-                                         k == len(rows) - 1 or not rows[k + 1].align.startswith("table"))
             if b.opening:  # párrafo nuevo con el estilo que le dio el editor
                 return f"{b.opening}{new}</{OPENING_TAG.match(b.opening)[1]}>"
             if b.kind == "heading":
@@ -317,25 +314,46 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
         chapter_src = {title: book.blocks[k].src[0] for k, title in chapters if book.blocks[k].src}
         shells = {b.shell[0]: b.shell for b in book.blocks if b.shell and b.shell[0] in spans}
         texts = {}  # archivo -> texto nuevo
+
+        def row_marks(text, block, node):
+            """Lleva las anclas del elemento sustituido a la primera celda para conservar los enlaces."""
+            ident = _attr(node.attrs, "id")
+            anchor = f'<span id="{html.escape(ident)}"></span>' if ident else ""
+            return anchor + text[node.inner:block.src[1]] + text[block.src[2]:node.inner_end]
+
         for name in file_order:
             if name is None or name in gone:
                 continue
             text = source(name)
             root, found = spans[name]
-            starts = {n.start for n in found}
-            placed, inserts, last, last_pos, notes = {}, {}, None, -1, []
-            for k, b in per_file[name]:
-                if b.src and b.src[3] == -1:
-                    continue  # título sintético: solo es el nombre de la sección
-                own = bool(b.src) and b.src[0] == name and b.src[3] in starts and b.src[3] > last_pos
-                piece = render(k, b, name, notes, own)
-                if stamp:
-                    piece = convert._stamp(piece, k)
-                if own:
-                    placed[b.src[3]] = piece
-                    last = last_pos = b.src[3]
+            nodes = {n.start: n for n in found}
+            placed, inserts, last, notes = {}, {}, None, []
+            blocks = ((k, b) for k, b in per_file[name] if b.src[3:4] != (-1,))  # sin títulos sintéticos
+            for is_table, group in convert.group_table_blocks(blocks, breaks):
+                entries, last_pos = [], last
+                for k, b in group:
+                    own = (bool(b.src) and b.src[0] == name and b.src[3] in nodes
+                           and (last_pos is None or b.src[3] > last_pos))
+                    entries.append((k, b, own))
+                    if own:
+                        last_pos = b.src[3]
+                table = {}
+                if is_table:
+                    rows = [(notes_in(fix(b.html), name, notes), *convert.table_options(b.align)) for _, b, _ in entries]
+                    marks = [row_marks(text, b, nodes[b.src[3]]) if own else "" for _, b, own in entries]
+                    table = dict(zip((k for k, _, _ in entries), convert.table_parts(rows, marks)))
+                pieces = []
+                for k, b, own in entries:
+                    piece = render(k, b, name, notes, own, table)
+                    pieces.append(convert._stamp(piece, k) if stamp else piece)
+                # Los elementos de origen pueden tener envoltorios distintos: la tabla entera va en el primer hueco.
+                piece = "".join(pieces)
+                _, first_block, first_own = entries[0]
+                if first_own:
+                    placed[first_block.src[3]] = piece
                 else:
                     inserts.setdefault(last, []).append(piece)
+                last = last_pos
             out, cursor = [], 0
             if None in inserts:
                 at = found[0].start

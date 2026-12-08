@@ -28,6 +28,74 @@ from tests.helpers import (
 TMP = None
 
 
+def test_epub_groups_table_blocks_and_keeps_row_marks():
+    """La tabla comparte columnas y cada fila conserva su posición en el libro."""
+    blocks = [
+        convert.Block("heading", 1, "Entrada"),
+        convert.Block("p", 2, "Campo | Nivel | Valor", align="table-head:anchos-20-30-50"),
+        convert.Block("p", 3, "Estado | 5", align="table:unir-2-1"),
+        convert.Block("p", 4, "Vacío", align="table"),
+        convert.Block("p", 5, "Otra cabecera", align="table-head"),
+        convert.Block("p", 5, "Fin de la entrada."),
+        convert.Block("heading", 6, "Salida"),
+        convert.Block("p", 7, "Final", align="table"),
+        convert.Block("p", 7, "Fin de la salida."),
+    ]
+    book = convert.Book("Tablas", "", b"", blocks, [0, 6])
+    ns = {"h": "http://www.w3.org/1999/xhtml"}
+    for epub2 in (False, True):
+        out = TMP / f"tablas-{2 if epub2 else 3}.epub"
+        convert.write_epub(book, [(0, "Entrada"), (6, "Salida")], out, epub2=epub2, stamp=not epub2, contents=False)
+        page = epub_file(out, "OEBPS/sec001.xhtml", marks=True)
+        first, second = ET.fromstring(page).findall(".//h:table", ns)
+        assert first.attrib["class"] == second.attrib["class"] == "tabla"
+        assert "</table><table" not in page
+        cols = first.findall("h:colgroup/h:col", ns)
+        assert [col.get("style") for col in cols] == ["width: 20%", "width: 30%", "width: 50%"]
+        head = first.find("h:thead/h:tr", ns)
+        merged, short = first.findall("h:tbody/h:tr", ns)
+        assert len(head) == len(short) == 3 and short[1].text is None and short[2].text is None
+        assert merged[0].attrib == {"colspan": "2"} and len(merged) == 2
+        if epub2:
+            assert second.find("h:tbody/h:tr/h:th", ns).text == "Otra cabecera"
+        else:
+            assert [node.get("data-lnc") for node in (first, merged, short, second)] == ["1", "2", "3", "4"]
+            tail = second.find("h:thead/h:tr", ns)
+            for page_no, row in enumerate((head, merged, short, tail), 2):
+                mark = row[0].find("h:span", ns)
+                assert mark is not None and mark.get("id") == f"pg{page_no}"
+                assert mark.get("{http://www.idpf.org/2007/ops}type") == "pagebreak"
+        chapter2 = ET.fromstring(epub_file(out, "OEBPS/sec002.xhtml"))
+        assert len(chapter2.findall(".//h:table/h:tbody/h:tr", ns)) == 1
+        assert not convert.check_epub(out), convert.check_epub(out)
+
+
+def test_epub_table_styles_follow_the_first_row():
+    """La primera fila elige el estilo y las franjas cuentan solo las filas del cuerpo."""
+    for style in convert.TABLE_STYLES:
+        prefix = f"<tabla cabecera {style}>"
+        align = convert.prefix_align(prefix)
+        assert convert.align_prefix(align) == prefix
+        assert convert.table_kept(convert.table_options(align)[1]) == [style]
+    blocks = [convert.Block("p", 1, "Uno", align="table:compacta"),
+              convert.Block("p", 1, "Cabecera", align="table-head:cebra"),
+              convert.Block("p", 1, "Dos", align="table:juego"),
+              convert.Block("p", 1, "Tres", align="table"),
+              convert.Block("p", 1, "Cuatro", align="table"),
+              convert.Block("p", 1, "Pantalla", align="table-head:juego")]
+    out = TMP / "estilos-tabla.epub"
+    convert.write_epub(convert.Book("Tablas", "", b"", blocks, []), [], out, contents=False)
+    page = epub_file(out, "OEBPS/sec001.xhtml")
+    assert re.findall(r'<table class="([^"]+)"', page) == ["tabla compacta", "tabla cebra", "tabla juego"]
+    assert page.count('class="par"') == 1 and '<tr class="par"><td>Tres</td></tr>' in page
+    css = epub_file(out, "OEBPS/style.css")
+    assert "table.tabla th { background-color: rgba(128, 128, 128, 0.16);" in css
+    assert "table.tabla.compacta th { font-size: 0.85em; padding: 0.1em 0.25em;" in css
+    assert "table.tabla.cebra tr.par td { background-color: rgba(128, 128, 128, 0.07);" in css
+    assert "table.tabla.juego th { border-color: #00219b; color: #ffffff;" in css
+    assert not convert.check_epub(out), convert.check_epub(out)
+
+
 def test_epub_has_series_metadata():
     ns = {"o": "http://www.idpf.org/2007/opf"}
     book = convert.analyze(make_novel())
