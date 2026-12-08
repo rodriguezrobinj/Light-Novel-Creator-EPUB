@@ -491,10 +491,14 @@ class SidePanelMixin:
         return f"rgba({c.red()},{c.green()},{c.blue()},0.1)"
 
     def here_cell(self):
-        """Columna de la celda del cursor de la hoja, para que la banda de la web marque solo esa; -1 fuera de una."""
+        """Número de la celda del cursor en su fila (las unidas cuentan una), para que la banda de la web marque solo
+        esa; -1 fuera de una tabla."""
         cursor = self.sheet.textCursor()
         table = editor.table_of(cursor.block())
-        return -1 if table is None else table.cellAt(cursor).column()
+        if table is None:
+            return -1
+        cell = table.cellAt(cursor)
+        return next((n for n, c in enumerate(editor.row_cells(table, cell.row())) if c == cell), -1)
 
     def step_page(self, delta):
         """◀ ▶ bajo el PDF: la hoja va al primer párrafo de la página anterior o siguiente (abriendo su capítulo si
