@@ -879,7 +879,7 @@ def test_style_guide_tokens_icons_and_no_loose_colors():
     editor_colors = {"formats.py": {"#2a62c8", "#888888"}, "document.py": {"#888888"}, "objects.py": {"#888888"},
                      "sheet_look.py": {"#888888"},
                      # el gris de table.tabla del EPUB y los de table.tabla.juego: la tabla se ve como en el libro
-                     "sheet_tables.py": {"#888888", "#000000", "#00219b", "#001248", "#ffffff"},
+                     "table_doc.py": {"#888888", "#000000", "#00219b", "#001248", "#ffffff"},
                      "sheet.py": {"#888888", "#2e9d4a"}}  # marcas que no cambian con el tema
     editor_dir = root / "lnc/editor/editor"
     allowed.update({path.relative_to(root).as_posix(): editor_colors.get(path.relative_to(editor_dir).as_posix(), set())

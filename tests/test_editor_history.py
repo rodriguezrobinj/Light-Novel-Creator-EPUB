@@ -1718,3 +1718,51 @@ def test_old_history_shows_untouched_link_as_unchanged():
     assert [x for x in back if x not in baseline] == [], (back, baseline)
     assert history.escaped_tags('<a href="?a=1&b=2" title="x &amp; y">a & b</a>') == \
         '<a href="?a=1&amp;b=2" title="x &amp; y">a & b</a>'  # solo dentro de etiquetas, y sin escapar dos veces
+
+
+def test_window_all_changes_shows_a_table_apart_from_the_paragraph_above():
+    """«Ver todos los cambios» con un párrafo cambiado y una tabla nueva debajo: salía un solo cambio, el párrafo de
+    antes frente a la tabla y el párrafo de ahora. Ahora son dos: el párrafo con su cambio y la tabla puesta sola."""
+    from PySide6.QtGui import QTextCursor
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "La historia comenzó."),
+                                      B("p", 1, "Dos.")], [0])
+    block = editor.sheet.document().findBlockByNumber(1)
+    cursor = QTextCursor(block)
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+    cursor.insertText(" kkk")
+    editor.sheet.setTextCursor(QTextCursor(block))
+    editor.sheet.set_table([["Columna 1", "Columna 2"], ["Celda 1", "Celda 2"]], head=True)
+    found = editor.all_changes()
+    editor.win.done(0)
+    window.close()
+    diffs = found[0][3]
+    assert [(before, after.split("\n")[0]) for before, after, _ in diffs] == [
+        ("La historia comenzó.", "La historia comenzó. kkk"), ("", "<tabla cabecera>Columna 1 | Columna 2")], diffs
+    assert diffs[1][1].count("<tabla") == 2 and diffs[1][2] == diffs[0][2] + 1, diffs
+
+
+def test_window_web_sheet_menu_offers_the_table_actions():
+    """Clic derecho en una tabla de la hoja web: «Editar tabla…», «Quitar tabla» y el submenú «Tabla», como en la
+    hoja de Qt; antes solo los tenía la cinta. «Quitar tabla» quita la del cursor (el de la web, que on_sheet trae)."""
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtWidgets import QMenu
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno."), B("p", 1, "Dos.")], [0])
+    editor.sheet.setTextCursor(QTextCursor(editor.sheet.document().findBlockByNumber(1)))
+    editor.sheet.set_table([["A", "B"], ["C", "D"]], head=False)
+    menu = QMenu(editor.win)
+    editor.web_menu_more(menu, {"home": 2}, "A", "")
+    names = [a.text() for a in menu.actions()]
+    sub = next((a.menu() for a in menu.actions() if a.text() == "Tabla"), None)
+    inner = [a.text() for a in sub.actions()] if sub else []
+    plain = QMenu(editor.win)
+    editor.web_menu_more(plain, {"home": 1}, "Uno", "")
+    outside = [a.text() for a in plain.actions()]
+    next(a for a in menu.actions() if a.text() == "Quitar tabla").trigger()
+    after = editor.sheet.content()
+    editor.win.done(0)
+    window.close()
+    assert "Editar tabla…" in names and "Quitar tabla" in names and "Insertar fila abajo" in inner, (names, inner)
+    assert "Quitar tabla" not in outside, outside
+    assert "tabla" not in after and "Uno." in after and "Dos." in after, after

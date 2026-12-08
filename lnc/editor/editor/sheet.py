@@ -60,7 +60,8 @@ from .sheet_lists import ListMixin
 from .sheet_links import LinkMixin
 from .sheet_look import Look, REPAINT_BATCH
 from .sheet_painter import PainterMixin
-from .sheet_tables import TableMixin, cell_box, table_of
+from .sheet_tables import TableMixin
+from .table_doc import cell_box, table_of
 
 
 class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, PainterMixin, EditingMixin, TableMixin,
@@ -501,7 +502,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
                 Qt.Key.Key_Backspace, Qt.Key.Key_Delete, Qt.Key.Key_Return, Qt.Key.Key_Enter) \
                 or event.matches(QKeySequence.StandardKey.Cut) or event.matches(QKeySequence.StandardKey.Paste):
             self.keep_objects_apart()
-        if not mods and key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) and self.object_key(key):
+        if not mods and key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) and (self.table_key(key)
+                                                                               or self.object_key(key)):
             return
         if ctrl and alt and key == Qt.Key.Key_K:  # como Word en español: Ctrl+K ya es cursiva
             self.command.emit("link")

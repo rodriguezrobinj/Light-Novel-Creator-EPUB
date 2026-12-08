@@ -9,7 +9,7 @@ from PySide6.QtGui import QTextDocument
 from lnc.motor import convert
 
 from .document import block_lines
-from .sheet_tables import cell_text, row_line, table_of
+from .table_doc import cell_text, row_line, table_of
 
 _ATTR = re.compile(r"""([^\s=/>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""")
 

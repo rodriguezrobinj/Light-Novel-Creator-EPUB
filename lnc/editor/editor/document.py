@@ -249,15 +249,15 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
         if i <= done:  # fila de una tabla ya puesta
             continue
         if not raw and convert.split_prefix(line)[0].startswith("<tabla"):
-            from . import sheet_tables
-            if sheet_tables.table_of(cursor.block()) is None:  # dentro de una celda va su texto, sin otra tabla
+            from . import table_doc
+            if table_doc.table_of(cursor.block()) is None:  # dentro de una celda va su texto, sin otra tabla
                 done = i
                 while done + 1 < len(lines):
                     next_align = align_of(lines[done + 1][1])
                     if not next_align.startswith("table") or convert.table_options(next_align)[0]:
                         break
                     done += 1
-                sheet_tables.build_table(cursor, lines[i:done + 1], color, remember)
+                table_doc.build_table(cursor, lines[i:done + 1], color, remember)
                 before, fresh = None, True  # el párrafo de detrás de la tabla, para la línea siguiente
                 continue
         bare = line.strip()
@@ -367,7 +367,7 @@ def _canonical(line):
         return bare
     head, body = convert.split_prefix(line)
     if head.startswith("<tabla"):
-        from .sheet_tables import canonical_row
+        from .table_doc import canonical_row
         return canonical_row(line)
     text = _serialize(parse_inline(body))
     if not head.startswith(("<pre>", "<pre ")):
@@ -378,10 +378,10 @@ def _canonical(line):
 
 def _lines(block):
     """Líneas de section_text de un párrafo de la hoja: su texto con sus etiquetas (las que tenía y las que pide
-    lo puesto con la cinta), y cada objeto en su línea. En una tabla, la fila entera o nada (sheet_tables)."""
-    from . import sheet_tables
-    if sheet_tables.table_of(block) is not None:
-        return sheet_tables.row_lines(block)
+    lo puesto con la cinta), y cada objeto en su línea. En una tabla, la fila entera o nada (table_doc)."""
+    from . import table_doc
+    if table_doc.table_of(block) is not None:
+        return table_doc.row_lines(block)
     return _plain_lines(block)
 
 
@@ -642,7 +642,7 @@ class DocumentMixin:
             return
         known, block, last = self.known[document], document.findBlock(pos), document.findBlock(pos + added)
         lines = self.lines_known.setdefault(document, {})
-        from .sheet_tables import table_blocks, table_of
+        from .table_doc import table_blocks, table_of
         while block.isValid():
             known.pop(block.fragmentIndex(), None)
             lines.pop(block.fragmentIndex(), None)

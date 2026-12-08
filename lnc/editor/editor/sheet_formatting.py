@@ -19,7 +19,7 @@ from .document import (
     shape_format,
     unframe_format,
 )
-from .sheet_tables import table_of
+from .table_doc import table_of
 from .formats import (
     BOOK_LOOK,
     BREAK_TAG,
