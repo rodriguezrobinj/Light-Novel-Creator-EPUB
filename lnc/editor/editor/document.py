@@ -31,6 +31,7 @@ from .formats import (
     CENTERED,
     FONT_SIZE,
     FRAMED,
+    FRAME_BORDER,
     FRAME_GAP,
     FRAME_KIND,
     FRAME_PAD,
@@ -176,8 +177,9 @@ def align_of(line):
 
 
 def side_of(align):
-    """"center", "right" o None (izquierda) de una alineación, también dentro de un recuadro ("frame-center")."""
-    return next((side for side in ("center", "right") if align.endswith(side)), None)
+    """"center", "right" o None (izquierda) de una alineación, también dentro de un recuadro ("frame-center:carta")."""
+    base = align.partition(":")[0]
+    return next((side for side in ("center", "right") if base.endswith(side)), None)
 
 
 def list_style(block):
@@ -189,12 +191,18 @@ def list_style(block):
     return next((name for name, qt in LISTS.items() if qt == style), "disc")  # pegada de fuera, con otro estilo
 
 
-def frame_format(f, first=False, last=False, sub=False, kind=None):
+def frame_format(f, first=False, last=False, sub=False, kind=None, border=None):
     """Formato de un párrafo en recuadro: cerca unos de otros y con sitio para el borde. Conserva su alineación.
-    kind: tipo del recuadro (convert.BOX_KINDS, "" el de siempre); None lo deja como estaba."""
+    kind: tipo del recuadro (convert.BOX_KINDS, "" el de siempre); border: borde (convert.FRAME_BORDERS, "" el del tipo).
+    None los deja como estaban."""
     f.setProperty(FRAMED, True)
     if kind is not None:
         f.setProperty(FRAME_KIND, kind)
+    if border is not None:
+        if border:
+            f.setProperty(FRAME_BORDER, border)
+        else:
+            f.clearProperty(FRAME_BORDER)
     actual = f.property(FRAME_KIND) or ""
     if actual == "cita" and not f.property(RIGHTED):
         f.setAlignment(Qt.AlignmentFlag.AlignHCenter)
@@ -211,6 +219,7 @@ def unframe_format(f):
     """Saca el párrafo del recuadro: sus márgenes de párrafo normal."""
     f.clearProperty(FRAMED)
     f.clearProperty(FRAME_KIND)
+    f.clearProperty(FRAME_BORDER)
     if not f.property(CENTERED) and not f.property(RIGHTED):
         f.setAlignment(Qt.AlignmentFlag.AlignLeft)
     f.setLeftMargin(0)
@@ -223,17 +232,21 @@ def unframe_format(f):
 def _frame_runs(lines):
     """{posición en lines: (primera de su recuadro, última, sangrada)} de las líneas con <marco>."""
     out, run = {}, []
+
+    def key(align):
+        return convert.box_kind(align), convert.box_border(align)
+
     for i, (_, line) in enumerate(lines + [(None, "")]):
         align = align_of(line)
-        # seguidas y del mismo tipo: un recuadro; otro tipo empieza otro
-        if align.startswith("frame") and (not run or convert.box_kind(align) == convert.box_kind(align_of(lines[run[0]][1]))):
+        # seguidas y del mismo tipo y borde: un recuadro; otro tipo o borde empieza otro
+        if align.startswith("frame") and (not run or key(align) == key(align_of(lines[run[0]][1]))):
             run.append(i)
             continue
         bulleted = any(_strip(lines[j][1]).lstrip()[:1] in convert.BULLETS for j in run)
         for j in run:
             out[j] = (j == run[0], j == run[-1],
                       bulleted and _strip(lines[j][1]).lstrip()[:1] not in convert.BULLETS)
-        run = []
+        run = [i] if align.startswith("frame") else []
     return out
 
 
@@ -254,7 +267,7 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
                 done = i
                 while done + 1 < len(lines):
                     next_align = align_of(lines[done + 1][1])
-                    if not next_align.startswith("table") or convert.table_options(next_align)[0]:
+                    if not next_align.startswith("table") or convert.table_starts(next_align):
                         break
                     done += 1
                 table_doc.build_table(cursor, lines[i:done + 1], color, remember)
@@ -286,7 +299,7 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
             if centered or right:
                 align_format(f, "center" if centered else "right")
             if framed:
-                frame_format(f, *frames[i], kind=convert.box_kind(align))
+                frame_format(f, *frames[i], kind=convert.box_kind(align), border=convert.box_border(align))
             if ruler:  # la raya que Qt dibuja para el <hr> de HTML, a lo ancho de la hoja
                 f.setProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth,
                               QTextLength(QTextLength.Type.PercentageLength, 100))
@@ -391,8 +404,8 @@ def _plain_lines(block, bare=False):
     f = block.blockFormat()
     heading = bool(f.property(HEADING))
     side = "center" if f.property(CENTERED) else "right" if f.property(RIGHTED) else ""
-    kind = f.property(FRAME_KIND) or ""
-    align = (f"frame-{side}".rstrip("-") + (f":{kind}" if kind else "") if f.property(FRAMED)
+    kind, border = f.property(FRAME_KIND) or "", f.property(FRAME_BORDER) or ""
+    align = (convert.frame_align(side, kind, border) if f.property(FRAMED)
              else f"list-{list_style(block)}" if block.textList() else side)
     opening = None if bare else f.property(OPENING)
     prefix = "" if bare else opening if opening else "# " if heading else convert.align_prefix(align)
@@ -652,6 +665,14 @@ class DocumentMixin:
                     known.pop(cell.fragmentIndex(), None)
                     lines.pop(cell.fragmentIndex(), None)
             if block == last:
+                # la tabla de detrás también: su primera fila lleva «nueva» si queda pegada a otra (table_doc.follows_table)
+                after = last.next()
+                while after.isValid() and table_of(after) is None and not after.text().strip():
+                    after = after.next()
+                if after.isValid() and table_of(after) is not None:
+                    for cell in table_blocks(table_of(after)):
+                        known.pop(cell.fragmentIndex(), None)
+                        lines.pop(cell.fragmentIndex(), None)
                 break
             block = block.next()
 

@@ -44,7 +44,7 @@ p.right { text-indent: 0; text-align: right; }
 small.sc { font-size: 1em; font-variant: small-caps; }
 img.icono { height: 1em; vertical-align: -0.15em; }
 div.marco { border: 3px double #777777; padding: 0.5em 0.9em; margin: 1em 0; font-family: sans-serif;
-  font-size: 0.95em; }
+  font-size: 0.95em; overflow-wrap: break-word; word-wrap: break-word; }
 div.marco p { text-indent: 0; margin: 0.3em 0; text-align: left; }
 div.marco p.center { text-align: center; }
 div.marco p.right { text-align: right; }
@@ -54,7 +54,7 @@ div.marco p.sub { padding-left: 1.3em; }
 div.marco p.head { margin-top: 0.6em; }
 div.marco.juego { border: 0; border-radius: 5px; background-color: #000000; box-shadow: 0 0 10px 1px #00219b;
   color: #ffffff; padding: 0.6em 1.2em; }
-div.marco.juego p { text-shadow: -1px 0 10px #004fff, -1px 0 6px #002775; }
+div.marco.juego { text-shadow: -1px 0 10px #004fff, -1px 0 6px #002775; }
 div.marco.carta { border: 1px solid #b9a77f; border-radius: 3px; background-color: #fbf6e9; color: #3a3226;
   font-family: serif; font-style: italic; }
 div.marco.nota { border: 0; border-left: 4px solid #8a8a8a; background-color: #f2f2f2; color: #333333;
@@ -62,6 +62,9 @@ div.marco.nota { border: 0; border-left: 4px solid #8a8a8a; background-color: #f
 div.marco.cita { border: 0; border-top: 1px solid #999999; border-bottom: 1px solid #999999; font-family: serif;
   font-size: 1.1em; font-style: italic; }
 div.marco.cita p { text-align: center; }
+div.marco.simple { border: 1px solid #777777; }
+div.marco.redondeado { border: 1px solid #777777; border-radius: 8px; }
+div.marco.sin-borde { border: 0; box-shadow: none; }
 table.tabla { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0.8em 0; }
 table.tabla td, table.tabla th { border: 1px solid #888888; padding: 0.2em 0.4em; text-align: left;
   vertical-align: top; text-indent: 0; font-size: 0.95em; overflow-wrap: break-word; word-wrap: break-word; }
@@ -388,7 +391,7 @@ BOX_STYLES = {"Sencillo": "",
               # Ventanas de opciones de los juegos (Date A Live): fondo negro, brillo azul y letra blanca
               "Pantalla de juego": """div.marco { border: 0; border-radius: 5px; background-color: #000000;
   box-shadow: 0 0 10px 1px #00219b; color: #ffffff; padding: 0.6em 1.2em; }
-div.marco p { text-shadow: -1px 0 10px #004fff, -1px 0 6px #002775; }
+div.marco { text-shadow: -1px 0 10px #004fff, -1px 0 6px #002775; }
 """}
 # Apple Books solo usa las fuentes incrustadas si el libro lo pide
 APPLE_OPTIONS = """<?xml version="1.0" encoding="utf-8"?>

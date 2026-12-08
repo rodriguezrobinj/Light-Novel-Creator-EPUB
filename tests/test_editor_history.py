@@ -1766,3 +1766,35 @@ def test_window_web_sheet_menu_offers_the_table_actions():
     assert "Editar tabla…" in names and "Quitar tabla" in names and "Insertar fila abajo" in inner, (names, inner)
     assert "Quitar tabla" not in outside, outside
     assert "tabla" not in after and "Uno." in after and "Dos." in after, after
+
+
+def test_reopened_editor_backspace_and_delete_still_work():
+    """Reabierto (ventana reutilizada), Retroceso y Supr en la hoja funcionan: el reinicio de la sesión ponía
+    sheet.table_key = None, que tapaba el método y cada tecla daba «'NoneType' object is not callable»."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+
+    _, window = visible_window()
+    editor_book(window)
+    window.tree.selection_set("0")
+    ed = window.edit_text()
+    try:
+        assert ed.win.close()
+        again = window.edit_text()
+        assert again is ed
+        doc = ed.sheet.document()
+        block = doc.findBlockByNumber(1)
+        before = block.text()
+        cursor = QTextCursor(block)
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+        ed.sheet.setTextCursor(cursor)
+        QTest.keyClick(ed.sheet, Qt.Key.Key_Backspace)
+        assert doc.findBlockByNumber(1).text() == before[:-1]
+        ed.sheet.setTextCursor(QTextCursor(doc.findBlockByNumber(1)))
+        QTest.keyClick(ed.sheet, Qt.Key.Key_Delete)
+        assert doc.findBlockByNumber(1).text() == before[1:-1]
+    finally:
+        if not ed.closed:
+            ed.win.done(0)
+        window.close()

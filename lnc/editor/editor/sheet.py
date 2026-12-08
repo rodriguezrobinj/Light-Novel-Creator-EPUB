@@ -42,6 +42,7 @@ from .formats import (
     CANON,
     FONT_SIZE,
     FRAMED,
+    FRAME_BORDER,
     FRAME_KIND,
     FRAME_PAD,
     MIME,
@@ -56,6 +57,7 @@ from .objects import PictureMixin, _insert_object
 from .paste_tables import html_paste_lines, tsv_paste_lines
 from .sheet_editing import EditingMixin
 from .sheet_formatting import FormattingMixin
+from .sheet_frames import FrameMixin
 from .sheet_lists import ListMixin
 from .sheet_links import LinkMixin
 from .sheet_look import Look, REPAINT_BATCH
@@ -64,8 +66,8 @@ from .sheet_tables import TableMixin
 from .table_doc import cell_box, table_of
 
 
-class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, PainterMixin, EditingMixin, TableMixin,
-            QTextEdit):
+class Sheet(DocumentMixin, PictureMixin, FormattingMixin, FrameMixin, ListMixin, LinkMixin, PainterMixin,
+            EditingMixin, TableMixin, QTextEdit):
     """La hoja: un QTextEdit con atajos de Word en español, pegar solo texto de fuera y objetos únicos."""
     command = Signal(str)  # atajos que resuelve la ventana: "link" (Ctrl+Alt+K), "find" (Ctrl+F), "replace" (Ctrl+H)
     released = Signal()    # al soltar el botón izquierdo del ratón en la hoja (brocha de copiar formato)
@@ -330,12 +332,11 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             under = QPainter(self.viewport())
             tint = QColor(self.look.changes)
             tint.setAlpha(tint.alpha() // 3)
-            width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
             for block in self.bars:
                 if block.isValid() and block.document() is doc:
                     text = block.layout().boundingRect().translated(block.layout().position())
-                    band = QRectF(doc.documentMargin() - 10 - dx, text.top() - 2 - dy,
-                                  width - 2 * doc.documentMargin() + 20, text.height() + 4)
+                    left, wide = self.band_x(block)
+                    band = QRectF(left - dx, text.top() - 2 - dy, wide, text.height() + 4)
                     if band.intersects(QRectF(event.rect())):
                         under.fillRect(band, tint)
             under.end()
@@ -385,9 +386,18 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             pad = TABLE_PAD / 2
             return cell_box(table.cellAt(block.position())).adjusted(-pad, -pad, pad, pad)
         text = block.layout().boundingRect().translated(block.layout().position())  # el texto, sin márgenes
+        left, wide = self.band_x(block)
+        return QRectF(left, text.top() - 3, wide, text.height() + 6)
+
+    def band_x(self, block):
+        """(izquierda, ancho) de la banda de un párrafo: a lo ancho de la hoja o, en un recuadro, dentro de su borde
+        (a lo ancho se salía por los lados del recuadro)."""
+        doc = self.document()
         margin = doc.documentMargin()
         width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
-        return QRectF(margin - 10, text.top() - 3, width - 2 * margin + 20, text.height() + 6)
+        if block.blockFormat().property(FRAMED):
+            return margin + 5, width - 2 * margin - 10  # el rectángulo de paint_frames, 3 px por dentro
+        return margin - 10, width - 2 * margin + 20
 
     def paint_frames(self, painter, doc, dx, dy, area, under=False):
         """Cada grupo de párrafos seguidos en recuadro, con el aspecto de su tipo en el EPUB (juego, carta, nota,
@@ -395,66 +405,73 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
         width = doc.textWidth() if doc.textWidth() > 0 else self.viewport().width()
         margin, gap, palette = doc.documentMargin(), FRAME_PAD / 2, theme.frame_colors(self.is_dark())
 
-        def draw(top, bottom, kind):
+        def draw(top, bottom, kind, look):
             actual = kind or ("juego" if self.box_style == "Pantalla de juego" else "")
-            style = palette.get(actual, palette[""])
+            # look: el estilo del recuadro (borde y colores elegidos); cada color elegido pisa el del tipo
+            border, chosen = convert.style_border(look), convert.style_colors(look)
+            style = {**palette.get(actual, palette[""]), **{key: chosen[name] for name, key in
+                                                             (("fondo", "bg"), ("borde", "border"), ("brillo", "glow"))
+                                                             if chosen.get(name, "none") != "none"}}
+            if border in ("simple", "redondeado") and "borde" not in chosen:
+                style["border"] = palette[""]["border"]
             rect = QRectF(margin + 2 - dx, top - dy, width - 2 * margin - 4, bottom - top)
+            radius = {"redondeado": 6, "simple": 0}.get(border, {"juego": 5, "carta": 3}.get(actual, 0))
             painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, under or bool(radius))
             if under:
-                if actual == "juego":
-                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                # brillo: el de la Pantalla de juego (sin-borde lo quita) o el elegido, en cualquier tipo
+                glow = chosen.get("brillo")  # "none": «sin brillo»
+                if glow != "none" and (glow or (actual == "juego" and border != "sin-borde")):
                     painter.setPen(Qt.PenStyle.NoPen)
                     for spread, alpha in ((9, 14), (7, 22), (5, 34), (3, 52), (2, 72), (1, 105)):
                         glow = QColor(style["glow"])
                         glow.setAlpha(alpha)
                         painter.setBrush(glow)
                         painter.drawRoundedRect(rect.adjusted(-spread, -spread, spread, spread),
-                                                5 + spread * 0.5, 5 + spread * 0.5)
-                    painter.setBrush(QColor(style["bg"]))
-                    painter.drawRoundedRect(rect, 5, 5)
-                elif actual == "carta" and "bg" in style:
-                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                                                radius + spread * 0.5, radius + spread * 0.5)
+                if "bg" in style:
                     painter.setPen(Qt.PenStyle.NoPen)
                     painter.setBrush(QColor(style["bg"]))
-                    painter.drawRoundedRect(rect, 3, 3)
-                elif actual == "nota" and "bg" in style:
-                    painter.fillRect(rect, QColor(style["bg"]))
+                    painter.drawRoundedRect(rect, radius, radius)
             else:
-                if actual == "carta":
-                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                    painter.setPen(QColor(style["border"]))
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.drawRoundedRect(rect, 3, 3)
+                ink = QColor(style.get("border", palette[""]["border"]))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                if border == "sin-borde":
+                    pass  # solo el fondo, sin trazo (normal sin borde = nada)
+                elif border in ("simple", "redondeado") or (actual == "carta"):
+                    painter.setPen(ink)
+                    painter.drawRoundedRect(rect, radius, radius)
                 elif actual == "nota":
-                    painter.fillRect(QRectF(rect.left(), rect.top(), 4, rect.height()), QColor(style["border"]))
+                    painter.fillRect(QRectF(rect.left(), rect.top(), 4, rect.height()), ink)
                 elif actual == "cita":
-                    painter.setPen(QColor(style["border"]))
+                    painter.setPen(ink)
                     painter.drawLine(QPointF(rect.left(), rect.top()), QPointF(rect.right(), rect.top()))
                     painter.drawLine(QPointF(rect.left(), rect.bottom()), QPointF(rect.right(), rect.bottom()))
                 elif actual == "":
-                    painter.setPen(QColor(style["border"]))
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(ink)
                     for inset in (0, 3):
                         painter.drawRect(rect.adjusted(inset, inset, -inset, -inset))
             painter.restore()
 
-        block, top, bottom, kind = doc.firstBlock(), None, None, None
+        block, top, bottom, kind, border = doc.firstBlock(), None, None, None, None
         while block.isValid():
             text = block.layout()
             y = text.position().y()
-            framed = block.blockFormat().property(FRAMED)
-            if top is not None and (not framed or (block.blockFormat().property(FRAME_KIND) or "") != kind):
-                draw(top, bottom, kind)  # acaba el recuadro: el párrafo ya no va en uno, o va en uno de otro tipo
+            bf = block.blockFormat()
+            framed = bf.property(FRAMED)
+            b_kind, b_border = bf.property(FRAME_KIND) or "", bf.property(FRAME_BORDER) or ""
+            if top is not None and (not framed or (b_kind, b_border) != (kind, border)):
+                draw(top, bottom, kind, border)  # acaba el recuadro: ya no va en uno, o cambia de tipo o borde
                 top = None
             if framed:
                 if top is None:
-                    top, kind = y - gap, block.blockFormat().property(FRAME_KIND) or ""
+                    top, kind, border = y - gap, b_kind, b_border
                 bottom = y + text.boundingRect().height() + gap
             if y - dy > area.bottom():  # lo de más abajo no se ve: el recuadro abierto sigue fuera de la vista
                 break
             block = block.next()
         if top is not None:
-            draw(top, bottom if not block.isValid() else max(bottom, area.bottom() + dy + 10), kind)
+            draw(top, bottom if not block.isValid() else max(bottom, area.bottom() + dy + 10), kind, border)
 
     quiet = False  # la próxima carga (set_content o use) es de paso, por Reemplazar todo: sin maquetarla
 
@@ -488,6 +505,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             self.command.emit("redo" if event.matches(QKeySequence.StandardKey.Redo) else "undo")
             return
         mods = event.modifiers()
+        start = (self.document().revision(), self.document().findBlock(self.textCursor().selectionStart()).blockNumber())
         ctrl, alt = mods & Qt.KeyboardModifier.ControlModifier, mods & Qt.KeyboardModifier.AltModifier
         key = event.key()
         actions = {Qt.Key.Key_K: self.toggle_italic, Qt.Key.Key_I: self.toggle_italic,
@@ -549,12 +567,28 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             self.insert_line_break()  # Mayús+Intro: nueva línea en el mismo párrafo (<br/>)
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.split_here()
+            self.refit_typed(start)
         elif ((not mods and self.joins_blocks(key)) or (event.matches(QKeySequence.StandardKey.Cut)
                                                          and self.joins_blocks())):
             with self.lists_joined():  # solo entonces: los Retroceso sueltos siguen juntándose en un deshacer
                 super().keyPressEvent(event)
+            self.refit_typed(start)
         else:
             super().keyPressEvent(event)
+            if not (event.matches(QKeySequence.StandardKey.Undo) or event.matches(QKeySequence.StandardKey.Redo)):
+                self.refit_typed(start)
+
+    def refit_typed(self, start):
+        """Tras una tecla que parte, junta, pega o borra párrafos: los bordes de los recuadros de alrededor
+        (Intro dentro de uno copiaba el margen de abajo del último y dejaba un hueco dentro), en el mismo deshacer.
+        start: (revisión del documento, primer bloque tocado) de antes de la tecla."""
+        revision, first = start
+        doc = self.document()
+        if doc.revision() == revision:
+            return
+        last = self.textCursor().block().blockNumber()
+        blocks = [doc.findBlockByNumber(n) for n in range(min(first, last), max(first, last) + 1)]
+        self.refit_frames([b for b in blocks if b.isValid()], join=True)
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)

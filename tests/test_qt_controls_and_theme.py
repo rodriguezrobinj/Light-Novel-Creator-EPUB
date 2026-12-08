@@ -550,7 +550,8 @@ def test_text_editor_ribbon_tabs_like_word():
     tones = editor.glyph_color("▲"), editor.glyph_color("▷"), editor.colors["warn"], editor.colors["ink"]
     editor.win.done(0)
     window.close()
-    assert names == ["Inicio", "Formato", "Insertar", "Revisar", "Vista", "Tabla"] and not tabs.isTabVisible(5), names
+    assert names == ["Inicio", "Formato", "Insertar", "Revisar", "Vista", "Tabla", "Recuadro"], names
+    assert not tabs.isTabVisible(5) and not tabs.isTabVisible(6)  # contextuales: solo con el cursor dentro
     assert tones[:2] == tones[2:], tones  # «Avisos» con su ▲ en rojo de aviso, como en el resto de la app
     assert all(len(n) == 1 for n in owners.values()), owners
     assert (where["N"], where["Color"], where["Símbolos"], where["Leer"], where["Navegación"]) == tuple(names[:5]), where

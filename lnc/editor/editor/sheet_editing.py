@@ -34,6 +34,8 @@ from .formats import (
     BOOK_LOOK,
     CANON,
     FRAMED,
+    FRAME_BORDER,
+    FRAME_KIND,
     HEADING,
     LEVEL,
     LISTS,
@@ -632,12 +634,20 @@ class EditingMixin:
             f.clearProperty(OPENING)
             f.clearProperty(BOOK_LOOK)
         if framed:
-            frame_format(f, not block.previous().blockFormat().property(FRAMED),
-                         not block.next().blockFormat().property(FRAMED), kind=convert.box_kind(align))
+            kind, border = convert.box_kind(align), convert.box_border(align)
+
+            def same_frame(other):
+                bf = other.blockFormat()
+                return bool(other.isValid() and bf.property(FRAMED)
+                            and (bf.property(FRAME_KIND) or "", bf.property(FRAME_BORDER) or "") == (kind, border))
+
+            frame_format(f, not same_frame(block.previous()), not same_frame(block.next()),
+                         kind=kind, border=border)
         elif f.property(FRAMED):
             unframe_format(f)
         f.setObjectIndex(-1)
         cursor.setBlockFormat(f)
+        self.refit_frames([block])
         if align.startswith("list-"):  # vuelve a su lista: la del vecino del mismo estilo o una nueva
             near = [n for n in (block.previous(), block.next()) if n.isValid() and list_style(n) == align[5:]]
             if near:

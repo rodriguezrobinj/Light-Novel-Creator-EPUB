@@ -39,6 +39,7 @@ FRAME_KIND = _USER + 16  # párrafo en recuadro: su tipo (convert.BOX_KINDS), ""
 BOOK_LOOK = _USER + 15  # párrafo con el aspecto del libro (su etiqueta y su CSS): sin el título azul de la hoja
 MONO = _USER + 19  # letra monoespaciada del libro (<code>): pantallas de estado, chats; vuelve como <code>
 MARKED = _USER + 20  # letra resaltada del libro (<mark>): vuelve como <mark>
+FRAME_BORDER = _USER + 21  # párrafo en recuadro: su borde (convert.FRAME_BORDERS), "" el propio del tipo
 LINK_COLOR = "#2a62c8"  # enlaces en la hoja, como en Word; TextEditor pone el azul del tema
 NOTE = convert.NOTE_MARK  # la de convert: con «[Arco 2]» dentro se pintaba solo hasta su «]»
 THUMB = 160  # alto de las miniaturas de ilustración en la hoja, en píxeles

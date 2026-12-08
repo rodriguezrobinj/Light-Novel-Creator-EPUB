@@ -116,6 +116,7 @@ from .formats import (
     FAMILIES,
     FONT_SIZE,
     FRAMED,
+    FRAME_BORDER,
     FRAME_GAP,
     FRAME_KIND,
     FRAME_PAD,
@@ -168,6 +169,9 @@ from .formats import (
 )
 from .html_code import (
     CODE_CLASSES,
+    FRAME_CSS_PROPS,
+    FRAME_OPENING,
+    FRAME_WORDS,
     CODE_LINE,
     CODE_OBJECT,
     CODE_TOKEN,
@@ -194,6 +198,7 @@ from .html_code import (
 from .objects import PICTURE_FILES, _insert_object, _insert_title, _symbol, object_image
 from .paste_tables import html_paste_lines, tsv_paste_lines
 from .sheet import Look, REPAINT_BATCH, Sheet
+from .sheet_frames import FrameMixin
 from .sheet_tables import TableMixin
 from .table_doc import (build_table, row_cells, row_line, row_offset, row_position, row_start, row_text, style_table,
                         table_of, table_options, table_style)

@@ -436,7 +436,7 @@ def test_editor_converts_clipboard_tables_to_lines():
     assert editor.html_paste_lines(
         '<table><thead><tr><td>Nombre</td><td align="right">Nivel</td></tr>'
         '<tr><td>Aria</td><td>5</td></tr></thead></table><table><tr><td>Otra tabla</td></tr></table>'
-    ) == ["<tabla cabecera alinear-id>Nombre | Nivel", "<tabla>Aria | 5", "", "<tabla>Otra tabla"]
+    ) == ["<tabla cabecera alinear-id>Nombre | Nivel", "<tabla>Aria | 5", "", "<tabla nueva>Otra tabla"]
     assert editor.tsv_paste_lines("Nombre\tNivel\nAria\t5") == ["<tabla>Nombre | Nivel", "<tabla>Aria | 5"]
     assert editor.tsv_paste_lines("<b>\tAria | maga\t") == ["<tabla>&lt;b&gt; | Aria / maga | "]
     for plain in ("Nombre\nNivel", "Nombre", "Nombre\tNivel\nAria"):

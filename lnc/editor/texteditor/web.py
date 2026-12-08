@@ -529,6 +529,7 @@ class WebMixin:
             menu.addAction("Quitar furigana", lambda: self.on_sheet(
                 lambda: self.sheet.set_ruby(self.sheet.textCursor().selectionStart(), "")))
         self.table_menu(menu, QTextCursor(block), selected)
+        self.frame_menu(menu, QTextCursor(block), selected)
         if info.get("edited") or self.sheet.can_restore(block, self.loaded()):
             menu.addAction("Volver al original", lambda: self.on_sheet(self.restore_current))
         if word and word.isalpha() and word.lower() not in {w.lower() for w in self.unknown - self.ignored_words} and self.app.spanish():

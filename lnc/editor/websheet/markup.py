@@ -92,7 +92,7 @@ def _elements(lines, objects, path):
         end, rows, table_options, head0 = i, [], [], False
         while end < len(lines) and (prefix := convert.TABLE_PREFIX.match(lines[end])):
             head, options = convert.table_options(convert.prefix_align(prefix[0]))
-            if head and end > i:
+            if (head or convert.TABLE_NEW in options) and end > i:
                 break
             if end == i:
                 table_options, head0 = options, head
@@ -320,7 +320,9 @@ def _normalize_block_align(tag, values, kept_openings):
         return values
     classes = values.get("class", "").split()
     other_attrs = {k for k in values if k not in ("class", "style")}
-    other_styles = set(decls) - {"text-align"}
+    framed = bool(classes) and classes[0] == "marco"
+    # los colores de un recuadro (editor.FRAME_CSS_PROPS) salen de sus clases: no hacen del párrafo uno del libro
+    other_styles = set(decls) - {"text-align"} - (editor.FRAME_CSS_PROPS if framed else set())
     # Párrafo simple o con clase propia de alineación/recuadro: como editor.Sheet (sin style suelto en el EPUB)
     if tag == "p" and not other_attrs and not other_styles:
         if not classes or classes in (["center"], ["right"]):
@@ -335,16 +337,21 @@ def _normalize_block_align(tag, values, kept_openings):
                 decls["text-align"] = "justify"
             values["style"] = "; ".join(f"{k}: {v}" for k, v in decls.items())
             return values
-        if classes and classes[0] == "marco" and set(classes[1:]) <= (set(convert.BOX_KINDS) | {"center", "right"}):
-            base = [c for c in classes if c not in ("center", "right")]
+        if framed and all(c in editor.FRAME_WORDS or convert.FRAME_COLOR.fullmatch(c) for c in classes[1:]):
+            kind = next((c for c in classes[1:] if c in convert.BOX_KINDS), "")
+            border = convert.frame_style(classes[1:])
+
+            def frame_classes(side=""):
+                return " ".join(c for c in ("marco", kind, side, border) if c)
+
             if align in ("center", "right"):
-                values["class"] = " ".join(base + [align])
+                values["class"] = frame_classes(align)
                 decls.pop("text-align", None)
             elif align in ("left", "start"):
-                values["class"] = " ".join(base)
+                values["class"] = frame_classes()
                 decls.pop("text-align", None)
             elif align == "justify":
-                values["class"] = " ".join(base)
+                values["class"] = frame_classes()
                 decls["text-align"] = "justify"
             values["style"] = "; ".join(f"{k}: {v}" for k, v in decls.items())
             return values

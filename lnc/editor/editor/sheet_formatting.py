@@ -25,7 +25,9 @@ from .formats import (
     BREAK_TAG,
     CENTERED,
     FRAMED,
+    FRAME_BORDER,
     FRAME_KIND,
+    FRAME_PAD,
     HEADING,
     HIGHLIGHT_INK,
     LEVEL,
@@ -565,6 +567,7 @@ class FormattingMixin:
             edit.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
             self.setTextCursor(edit)
             self.clear_format()
+        self.refit_frames(blocks)
         edit.endEditBlock()
         for block in blocks:
             self.look.rehighlightBlock(block)
@@ -631,6 +634,7 @@ class FormattingMixin:
             f.clearProperty(LEVEL)
         f.setTopMargin(SPACE * 2 if level else 0)
         cursor.setBlockFormat(f)
+        self.refit_frames([block])
         cursor.endEditBlock()
         self.look.rehighlightBlock(block)
 
@@ -728,11 +732,11 @@ class FormattingMixin:
         """Mete en un recuadro los párrafos de la selección (ventana de estado, cartel) o los saca. Solo texto."""
         self.set_frame(None if self.is_framed() else "")
 
-    def set_frame(self, kind):
+    def set_frame(self, kind, border=None):
         """Los párrafos de la selección en un recuadro del tipo kind (convert.BOX_KINDS, "" el de siempre), o fuera
-        de él con None. Vale también en párrafos vacíos para empezar a escribir dentro; un deshacer."""
-        cursor = self.textCursor()
-        doc = self.document()
+        de él con None. border: convert.FRAME_BORDERS ("" el del tipo); None conserva el que tenga cada párrafo.
+        Vale también en párrafos vacíos para empezar a escribir dentro; un deshacer."""
+        cursor, doc = self.textCursor(), self.document()
         first, last = doc.findBlock(cursor.selectionStart()), doc.findBlock(cursor.selectionEnd())
         blocks, block = [], first
         while block.isValid():
@@ -746,11 +750,15 @@ class FormattingMixin:
         if not blocks:
             QApplication.beep()
             return
-        on = kind is not None
+        on, selected = kind is not None, {b.blockNumber() for b in blocks}
 
-        def same_kind(other):  # otro tipo de recuadro vecino es un recuadro aparte, con sus propios márgenes
-            return bool(other.isValid() and other.blockFormat().property(FRAMED)
-                        and (other.blockFormat().property(FRAME_KIND) or "") == kind)
+        def key_of(other):  # otro tipo o borde vecino es un recuadro aparte, con sus propios márgenes
+            if not other.isValid():
+                return None
+            bf = other.blockFormat()
+            if other.blockNumber() in selected:
+                return (kind, (bf.property(FRAME_BORDER) or "") if border is None else border) if on else None
+            return (bf.property(FRAME_KIND) or "", bf.property(FRAME_BORDER) or "") if bf.property(FRAMED) else None
 
         # si se pide quitar recuadro y ninguno lo lleva, o ponerlo y ya lo llevan exactamente igual, no-op
         if not on and all(not b.blockFormat().property(FRAMED) for b in blocks):
@@ -758,14 +766,14 @@ class FormattingMixin:
         if on and all(not b.blockFormat().property(OPENING) and not b.blockFormat().property(HEADING)
                      and b.blockFormat().objectIndex() == -1
                      and frame_format(QTextBlockFormat(b.blockFormat()),
-                                      n == 0 and not same_kind(b.previous()),
-                                      n == len(blocks) - 1 and not same_kind(b.next()),
-                                      kind=kind) == b.blockFormat()
-                     for n, b in enumerate(blocks)):
+                                      key_of(b.previous()) != key_of(b), key_of(b.next()) != key_of(b),
+                                      sub=b.blockFormat().leftMargin() > FRAME_PAD,
+                                      kind=kind, border=border) == b.blockFormat()
+                     for b in blocks):
             return
         edit = QTextCursor(doc)
         edit.beginEditBlock()
-        for n, block in enumerate(blocks):
+        for block in blocks:
             if on:
                 self._unopen(block)
             f = block.blockFormat()
@@ -773,17 +781,75 @@ class FormattingMixin:
                 f.clearProperty(HEADING)
                 f.clearProperty(LEVEL)
                 f.setObjectIndex(-1)  # un elemento de lista sale de ella
-                frame_format(f, n == 0 and not same_kind(block.previous()),
-                             n == len(blocks) - 1 and not same_kind(block.next()), kind=kind)
+                my_key = key_of(block)
+                frame_format(f, key_of(block.previous()) != my_key, key_of(block.next()) != my_key,
+                             sub=f.leftMargin() > FRAME_PAD, kind=kind, border=border)
             else:
                 unframe_format(f)
             if f != block.blockFormat():
                 edit.setPosition(block.position())
                 edit.setBlockFormat(f)
+        self.refit_frames(blocks)  # los vecinos: el recuadro de al lado empieza o acaba ahora en otro sitio
         edit.endEditBlock()
         for block in blocks:
             self.look.rehighlightBlock(block)
         self.viewport().update()
+
+    def set_frame_border(self, border):
+        """Cambia el borde (convert.FRAME_BORDERS, "" el del tipo) de todos los párrafos del recuadro del cursor
+        (o de los recuadros tocados por la selección), en un solo deshacer."""
+        border = border if border in convert.FRAME_BORDERS else ""
+        cursor, doc = self.textCursor(), self.document()
+        first, last = doc.findBlock(cursor.selectionStart()), doc.findBlock(cursor.selectionEnd())
+
+        def frame_key(other):
+            bf = other.blockFormat()
+            return (bf.property(FRAME_KIND) or "", bf.property(FRAME_BORDER) or "") if other.isValid() and bf.property(FRAMED) else None
+
+        blocks, seen, block = [], set(), first
+        while block.isValid():
+            key = frame_key(block)
+            if key is not None and block.blockNumber() not in seen:
+                start = block
+                while frame_key(start.previous()) == key:
+                    start = start.previous()
+                while frame_key(start) == key:
+                    seen.add(start.blockNumber())
+                    blocks.append(start)
+                    start = start.next()
+            if block == last:
+                break
+            block = block.next()
+        if not blocks:
+            QApplication.beep()
+            return
+        if all(convert.style_border(b.blockFormat().property(FRAME_BORDER)) == border for b in blocks):
+            return
+
+        def key_of(other):  # el borde nuevo con los colores que ya tenía cada recuadro
+            key = frame_key(other)
+            return (key[0], convert.with_border(key[1], border)) if other.blockNumber() in seen else key
+        edge = list({nb.blockNumber(): nb for b in blocks for nb in (b.previous(), b.next())
+                     if frame_key(nb) is not None and nb.blockNumber() not in seen}.values())
+        edit = QTextCursor(doc)
+        edit.beginEditBlock()
+        for b in blocks + edge:
+            f = QTextBlockFormat(b.blockFormat())
+            my_key = key_of(b)
+            frame_format(f, key_of(b.previous()) != my_key, key_of(b.next()) != my_key,
+                         sub=f.leftMargin() > FRAME_PAD, border=my_key[1] if b.blockNumber() in seen else None)
+            if f != b.blockFormat():
+                edit.setPosition(b.position())
+                edit.setBlockFormat(f)
+        edit.endEditBlock()
+        for b in blocks + edge:
+            self.look.rehighlightBlock(b)
+        self.viewport().update()
+
+    def frame_border(self):
+        """Borde del recuadro del cursor (convert.FRAME_BORDERS) o "" si no lleva o usa el del tipo."""
+        f = self.textCursor().blockFormat()
+        return convert.style_border(f.property(FRAME_BORDER)) if f.property(FRAMED) else ""
 
     def is_framed(self):
         return bool(self.textCursor().blockFormat().property(FRAMED))

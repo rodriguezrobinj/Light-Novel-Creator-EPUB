@@ -104,6 +104,8 @@ LIST_STYLES = ("disc", "circle", "square", "decimal", "lower-alpha", "upper-alph
 # Tipos de recuadro de la cinta («Recuadro ▾»): cada recuadro el suyo, sin escribir CSS
 BOX_KINDS = {"juego": "Pantalla de juego", "carta": "Carta o mensaje", "nota": "Nota del traductor",
              "cita": "Cita destacada"}
+# Bordes opcionales de un recuadro: sin palabra, el borde propio del tipo
+FRAME_BORDERS = {"simple": "Simple", "redondeado": "Redondeado", "sin-borde": "Sin borde"}
 # Su aspecto en un párrafo suelto (el escritor fiel parchea el párrafo, no lo mete en un <div>)
 BOX_INLINE = {"juego": "background-color: #000000; color: #ffffff; padding: 0.4em 0.8em",
               "carta": "border: 1px solid #b9a77f; background-color: #fbf6e9; color: #3a3226; font-style: italic; "
@@ -111,12 +113,92 @@ BOX_INLINE = {"juego": "background-color: #000000; color: #ffffff; padding: 0.4e
               "nota": "border-left: 4px solid #8a8a8a; background-color: #f2f2f2; color: #333333; font-size: 0.85em; "
                       "padding: 0.3em 0.8em",
               "cita": "font-style: italic; font-size: 1.1em; padding: 0.3em 0.8em"}
+# CSS en línea del borde elegido para el escritor fiel, detrás del estilo del tipo
+BORDER_INLINE = {"simple": "border: 1px solid #777777",
+                 "redondeado": "border: 1px solid #777777; border-radius: 8px",
+                 "sin-borde": "border: 0; box-shadow: none"}
+
+
+# Colores propios de un recuadro, tras su borde en la marca («fondo-1a2b3c»); sin ellos, los de su tipo
+FRAME_COLORS = {"fondo": "Fondo", "borde": "Borde", "texto": "Letra", "brillo": "Brillo"}
+FRAME_COLOR = re.compile(r"(fondo|borde|texto|brillo)-([0-9a-f]{6})")
+NO_GLOW = "sin-brillo"  # sin el brillo de la caja ni el de las letras (el azul de la Pantalla de juego)
+
+
+def frame_style(words):
+    """Estilo canónico de un recuadro (su borde y sus colores, «redondeado fondo-1a2b3c») de sus palabras, en
+    texto o lista; lo que no es ni borde ni color se ignora. Es lo que guarda Block.align tras el tipo."""
+    words = words.split() if isinstance(words, str) else list(words)
+    border = next((w for w in words if w in FRAME_BORDERS), "")
+    colors = {m[1]: m[0] for w in words if (m := FRAME_COLOR.fullmatch(w))}
+    dark = NO_GLOW in words and "brillo" not in colors  # un color de brillo elegido manda
+    return " ".join([border] * bool(border) + [NO_GLOW] * dark + [colors[name] for name in FRAME_COLORS
+                                                                   if name in colors])
+
+
+def style_border(style):
+    """Borde (FRAME_BORDERS) de un estilo de recuadro; "" el propio del tipo."""
+    return next((w for w in (style or "").split() if w in FRAME_BORDERS), "")
+
+
+def style_colors(style):
+    """{nombre de FRAME_COLORS: "#rrggbb"} de un estilo de recuadro; «brillo»: "none" si va sin brillo."""
+    words = (style or "").split()
+    colors = {m[1]: "#" + m[2] for w in words if (m := FRAME_COLOR.fullmatch(w))}
+    if NO_GLOW in words and "brillo" not in colors:
+        colors["brillo"] = "none"
+    return colors
+
+
+def with_border(style, border):
+    """El estilo con otro borde y los mismos colores."""
+    return frame_style([border, *(style or "").split()[bool(style_border(style)):]])
+
+
+def with_colors(style, colors):
+    """El estilo con su borde y los colores de colors ({nombre: "#rrggbb" o None}); None o "" quita ese color y
+    «brillo»: "none" lo deja sin brillo."""
+    picked = {name: (value or "").lstrip("#").lower() for name, value in colors.items()}
+    return frame_style([style_border(style)] + [NO_GLOW if (name, value) == ("brillo", "none") else
+                                                f"{name}-{value}" for name, value in picked.items() if value])
+
+
+def frame_css(style, kind=""):
+    """CSS en línea de los colores del estilo (el <div class="marco"> del EPUB, el párrafo del escritor fiel y de
+    la hoja web); "" sin colores. El brillo es la sombra de la caja y, en la Pantalla de juego (kind «juego»),
+    también la de sus letras; «sin brillo» quita las dos."""
+    colors = style_colors(style)
+    rules = {"fondo": "background-color: {}", "borde": "border-color: {}", "texto": "color: {}",
+             "brillo": "box-shadow: 0 0 10px 1px {}" + "; text-shadow: -1px 0 10px {}, -1px 0 6px {}" * (kind == "juego")}
+    if colors.get("brillo") == "none":
+        rules["brillo"] = "box-shadow: none; text-shadow: none"
+    return "; ".join(rules[name].format(*[colors[name]] * 3) for name in FRAME_COLORS if name in colors)
+
+
+def frame_align(side="", kind="", border=""):
+    """Alineación canónica (Block.align) de un recuadro: «frame[-side][:kind estilo]»; border: el estilo
+    (frame_style: borde y colores)."""
+    base = f"frame-{side}" if side in ("center", "right") else "frame"
+    parts = [p for p in (kind if kind in BOX_KINDS else "", frame_style(border or "")) if p]
+    return f"{base}:{' '.join(parts)}" if parts else base
+
+
+def frame_prefix(align):
+    """Prefijo de línea de un recuadro: «<marco tipo lado estilo>»."""
+    side = {"frame-center": "centro", "frame-right": "derecha"}.get(align.partition(":")[0], "")
+    return f"<marco{''.join(' ' + w for w in (box_kind(align), side, box_border(align)) if w)}>"
+
+
 TABLE_CELL = re.compile(r"[ \t]*\|[ \t]*")  # « | » entre las celdas de una fila de tabla del editor (conserva vacías)
-ALIGN_PREFIX = ({"center": CENTER, "frame": FRAME, "right": RIGHT, "frame-center": "<marco centro>",
-                 "frame-right": "<marco derecha>", "table": "<tabla>", "table-head": "<tabla cabecera>"}
-                | {f"list-{style}": f"<lista {style}>" for style in LIST_STYLES}
-                | {f"frame{'-' + side if side else ''}:{kind}": f"<marco {kind}{' ' + word if word else ''}>"
-                   for kind in BOX_KINDS for side, word in (("", ""), ("center", "centro"), ("right", "derecha"))})
+ALIGN_PREFIX = ({"center": CENTER, "right": RIGHT, "table": "<tabla>", "table-head": "<tabla cabecera>"}
+                | {frame_align(side, kind, border): f"<marco{''.join(' ' + w for w in (kind, word, border) if w)}>"
+                   for kind in ("", *BOX_KINDS)
+                   for side, word in (("", ""), ("center", "centro"), ("right", "derecha"))
+                   for border in ("", *FRAME_BORDERS)}
+                | {f"list-{style}": f"<lista {style}>" for style in LIST_STYLES})
+# «<marco …>» con cualquier tipo, lado, borde y colores: los colores no caben en ALIGN_PREFIX
+FRAME_PREFIX = re.compile(r"<marco((?: (?:" + "|".join((*BOX_KINDS, "centro", "derecha", *FRAME_BORDERS, NO_GLOW))
+                          + r"|" + FRAME_COLOR.pattern + r"))*)>")
 _LINE_PREFIXES = ("# ", *ALIGN_PREFIX.values())  # los de split_prefix, en su orden: se mira miles de veces por capítulo
 # Opciones de una tabla del editor, en este orden: alineación del texto (sin ella, a la izquierda) y bordes quitados.
 # Van en la alineación de cada fila («table-head:centro sin-verticales») y en su prefijo («<tabla cabecera centro …>»).
@@ -139,13 +221,22 @@ CELL_VALIGN = re.compile(r"vertical-[amb]+")
 # Celdas unidas a lo ancho: cuántas columnas ocupa cada celda de la fila («unir-2-1»).
 CELL_SPANS = re.compile(r"unir(?:-\d{1,2})+")
 CELL_ROWSPANS = re.compile(r"alto(?:-\d{1,9})+")
-TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|alinear-[icdj]+|vertical-[amb]+|unir(?:-\d{1,2})+|"
+# Primera fila de una tabla pegada a otra sin cabecera: sin esta marca, al recargar las dos eran una sola
+TABLE_NEW = "nueva"
+TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|nueva|alinear-[icdj]+|vertical-[amb]+|unir(?:-\d{1,2})+|"
                           + CELL_ROWSPANS.pattern + r"|anchos(?:-\d{1,3})+|" + "|".join(TABLE_OPTIONS) + "))*)>")
+
+
+def table_starts(align):
+    """¿La fila de tabla empieza una tabla nueva? Sí con cabecera o con «nueva»."""
+    head, options = table_options(align)
+    return head or TABLE_NEW in options
 
 
 def table_align(head=False, options=()):
     """Alineación (Block.align) de una fila de tabla: "table", "table-head" y sus opciones tras «:»."""
-    chosen = ([o for o in TABLE_ALIGNS if o in options] + [o for o in options if CELL_ALIGN.fullmatch(o)][:1]
+    chosen = ([TABLE_NEW] * (TABLE_NEW in options and not head)
+              + [o for o in TABLE_ALIGNS if o in options] + [o for o in options if CELL_ALIGN.fullmatch(o)][:1]
               + [o for o in options if CELL_VALIGN.fullmatch(o)][:1] + [o for o in options if CELL_SPANS.fullmatch(o)][:1]
               + [o for o in options if CELL_ROWSPANS.fullmatch(o)][:1]
               + [o for o in TABLE_BORDERS if o in options] + [o for o in options if COL_WIDTHS.fullmatch(o)][:1]
@@ -305,7 +396,9 @@ def align_prefix(align):
     if align.startswith("table"):
         head, options = table_options(align)
         return "<tabla" + " cabecera" * head + "".join(" " + o for o in options) + ">"
-    return ALIGN_PREFIX.get(align, "")
+    if align in ALIGN_PREFIX:
+        return ALIGN_PREFIX[align]
+    return frame_prefix(align) if align.startswith("frame") else ""
 
 
 def prefix_align(prefix):
@@ -313,6 +406,10 @@ def prefix_align(prefix):
     if m := TABLE_PREFIX.fullmatch(prefix):
         words = m[1].split()
         return table_align("cabecera" in words, words)
+    if m := FRAME_PREFIX.fullmatch(prefix):
+        words = m[1].split()
+        side = "center" if "centro" in words else "right" if "derecha" in words else ""
+        return frame_align(side, next((w for w in words if w in BOX_KINDS), ""), frame_style(words))
     return next((a for a, p in ALIGN_PREFIX.items() if p == prefix), "")
 
 
@@ -322,7 +419,7 @@ def group_table_blocks(blocks, breaks=()):
     for k, block in blocks:
         table = block.kind == "p" and block.align.startswith("table") and k not in breaks
         # un hueco en k (una ilustración quitada) también separa: en el editor eran dos tablas
-        if run and (not table or table_options(block.align)[0] or k != run[-1][0] + 1):
+        if run and (not table or table_starts(block.align) or k != run[-1][0] + 1):
             yield True, run
             run = []
         if table:
@@ -425,8 +522,19 @@ def link_targets(text, resolve):
 
 
 def box_kind(align):
-    """Tipo del recuadro de una alineación («frame-center:carta» -> «carta»); "" si es el de siempre o no es uno."""
-    return align.partition(":")[2] if align.startswith("frame") else ""
+    """Tipo del recuadro de una alineación («frame-center:carta simple» -> «carta»); "" si es el de siempre o no es uno."""
+    if not align or not align.startswith("frame"):
+        return ""
+    words = align.partition(":")[2].split()
+    return words[0] if words and words[0] in BOX_KINDS else ""
+
+
+def box_border(align):
+    """Estilo (frame_style: borde y colores) del recuadro de una alineación («frame-center:juego redondeado
+    fondo-112233» -> «redondeado fondo-112233»); "" si usa el borde y los colores de su tipo."""
+    if not align or not align.startswith("frame"):
+        return ""
+    return frame_style(align.partition(":")[2])
 
 
 
@@ -436,6 +544,8 @@ def split_prefix(line):
     if m := OPENING.match(line):
         return m[0], line[m.end():]
     if line.startswith("<tabla") and (m := TABLE_PREFIX.match(line)):  # con sus opciones: no caben en la lista
+        return m[0], line[m.end():]
+    if line.startswith("<marco") and (m := FRAME_PREFIX.match(line)):  # con sus colores: no caben en la lista
         return m[0], line[m.end():]
     if line.startswith(_LINE_PREFIXES):  # casi nunca: una sola comparación antes de buscar cuál
         for prefix in _LINE_PREFIXES:
