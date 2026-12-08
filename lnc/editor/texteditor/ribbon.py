@@ -811,6 +811,8 @@ class RibbonMixin:
             self.ribbon_tabs.setCurrentIndex(0)
         if self.ribbon_tabs.isTabVisible(self.table_tab) != in_table:
             self.ribbon_tabs.setTabVisible(self.table_tab, in_table)
+            # Qt no pide sitio para la pestaña nueva: la fila se quedaba estrecha y desplazaba «Inicio» fuera
+            self.ribbon_tabs.updateGeometry()
         if not in_table:
             self.table_head_btn.setChecked(False)
             self.table_merge_btn.setEnabled(False)
