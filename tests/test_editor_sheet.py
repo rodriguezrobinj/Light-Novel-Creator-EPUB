@@ -1024,6 +1024,134 @@ def test_editor_table_borders_and_alignment_in_the_sheet():
     assert table.format().border() == 0  # el borde de la tabla no deja quitar uno: van en las celdas
 
 
+def test_table_merged_cells_and_vertical_alignment_reach_the_epub_and_the_web():
+    """Celdas unidas («unir-2-1»: columnas de cada celda) y alineación vertical («vertical-m»): cada fila del EPUB es
+    su propia tabla, así que la unida lleva el ancho de sus columnas; la hoja web, su flex-grow y su align-content."""
+    from lnc.editor.websheet import markup
+
+    row = convert.table_row("A | B", options=["unir-2-1", "vertical-m"])
+    assert row == ('<table class="tabla"><tr><td style="width: 66.67%; vertical-align: middle">A</td>'
+                   '<td style="width: 33.33%">B</td></tr></table>'), row
+    whole = convert.table_row("Todo", options=["unir-3", "anchos-20-30-50"])
+    assert whole == '<table class="tabla"><tr><td style="width: 100%">Todo</td></tr></table>', whole
+    assert convert.cell_widths(["unir-1-2", "anchos-20-30-50"], 2) == [20, 80]
+    assert convert.cell_widths([], 3) == [None] * 3  # sin unir: como dice el CSS (la salida de siempre)
+    prefix = "<tabla cabecera alinear-c vertical-mb unir-2-1 sin-arriba anchos-50-50>"
+    assert convert.align_prefix(convert.prefix_align(prefix)) == prefix
+    assert convert.split_prefix(prefix + "A | B") == (prefix, "A | B")
+    assert convert.valign_options("aaa") == [] and convert.spans_options([1, 1]) == []
+    shown = markup._element("<tabla vertical-ab unir-1-2>A | B", {}, "hoja.xhtml")
+    assert '<span class="lnc-cell" style="flex-grow: 33.33">A</span>' in shown, shown
+    assert '<span class="lnc-cell" style="flex-grow: 66.67; align-content: end">B</span>' in shown, shown
+
+
+def test_editor_table_cells_merge_split_and_align_vertically():
+    """En la hoja: las celdas unidas son celdas de Qt unidas y vuelven a su línea; «Unir celdas» une las elegidas de
+    cada fila (solo a lo ancho), «Separar celdas» las suelta, «Centrado en medio» centra en los dos sentidos con un
+    solo deshacer, Tab salta la unida una vez y su borde derecho es el de la tabla."""
+    from PySide6.QtGui import QTextCharFormat, QTextCursor, QTextFrameFormat
+
+    from lnc.editor.editor.sheet_tables import cell_blocks, table_of
+
+    lines = ["Antes.", "<tabla cabecera unir-3>Título", "<tabla vertical-m unir-2-1>Uno | Dos", "<tabla>A |  | C",
+             "Después."]
+    sheet = visual_sheet(list(enumerate(lines)))
+    assert sheet.content().split("\n\n") == lines, sheet.content()
+    doc = sheet.document()
+    table = table_of(_cell_block(doc, "Título"))
+    assert (table.rows(), table.columns()) == (3, 3)
+    assert table.cellAt(0, 0).columnSpan() == 3 and table.cellAt(1, 0).columnSpan() == 2
+    assert table.cellAt(1, 0).format().verticalAlignment() == QTextCharFormat.VerticalAlignment.AlignMiddle
+    solid = QTextFrameFormat.BorderStyle.BorderStyle_Solid
+    assert table.cellAt(0, 0).format().toTableCellFormat().rightBorderStyle() == solid  # la de la tabla
+    # Tab: de la unida a la siguiente celda de verdad
+    cursor = QTextCursor(_cell_block(doc, "Título"))
+    sheet.setTextCursor(cursor)
+    sheet.next_cell()
+    assert table.cellAt(sheet.textCursor()) == table.cellAt(1, 0)
+    sheet.next_cell()
+    assert table.cellAt(sheet.textCursor()) == table.cellAt(1, 2)
+    # unir «A» y la vacía: sin párrafo vacío de más; un Ctrl+Z la deshace
+    cursor.setPosition(table.cellAt(2, 0).firstPosition())
+    cursor.setPosition(table.cellAt(2, 1).lastPosition(), QTextCursor.MoveMode.KeepAnchor)
+    sheet.setTextCursor(cursor)
+    assert sheet.merge_span()[1:] == (2, 1, 0, 2)
+    assert sheet.merge_cells()
+    assert sheet.content().split("\n\n")[3] == "<tabla unir-2-1>A | C", sheet.content()
+    assert [b.text() for b in cell_blocks(table.cellAt(2, 0))] == ["A"]
+    sheet.undo()
+    assert sheet.content().split("\n\n") == lines, sheet.content()
+    # una sola celda elegida: nada que unir
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "Uno")))
+    assert sheet.merge_span() is None and not sheet.merge_cells()
+    # separar: el texto se queda en la primera
+    assert sheet.split_cell()
+    assert sheet.content().split("\n\n")[2] == "<tabla vertical-mm>Uno |  | Dos", sheet.content()
+    sheet.undo()
+    # centrado en medio: a lo ancho y a lo alto, un deshacer
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "Dos")))
+    assert sheet.center_cells()
+    assert sheet.content().split("\n\n")[2] == "<tabla alinear-ic vertical-mm unir-2-1>Uno | Dos", sheet.content()
+    sheet.undo()
+    assert sheet.content().split("\n\n") == lines, sheet.content()
+    # table_at y set_table con sus uniones: la tabla vuelve igual (en su sitio)
+    found = sheet.table_at()
+    assert found[2] == [["Título"], ["Uno", "Dos"], ["A", "", "C"]] and found[7] == [[3], [2, 1], [1, 1, 1]], found
+    assert found[6] == ["a", "ma", "aaa"], found[6]
+    found[7][2] = [1, 2]
+    found[2][2] = ["A", "B y C"]
+    sheet.set_table(found[2], head=found[3], replace=found[:2], options=found[4], aligns=found[5],
+                    valigns=found[6], spans=found[7])
+    assert sheet.content().split("\n\n") == lines[:3] + ["<tabla unir-1-2>A | B y C", "Después."], sheet.content()
+
+
+def test_editor_table_dialog_merges_cells_and_aligns_them_vertically():
+    """«Tabla…»: «Unir» junta las celdas elegidas de cada fila con sus textos, «Separar» las suelta, «En vertical»
+    alinea a lo alto; la vista previa las une con colspan y al aplicar llegan a la hoja. El clic derecho en la tabla
+    ofrece «Unir celdas», «Separar celdas» y «Alinear en la celda»."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtWidgets import QTableWidgetSelectionRange
+
+    root, window, ed = editor_on([convert.Block("heading", 1, "Capítulo 1"), convert.Block("p", 1, "Antes."),
+                                  convert.Block("p", 1, "Nombre | Nivel | Clase", align="table-head"),
+                                  convert.Block("p", 1, "Ana | 5 | Maga", align="table")], [0])
+    try:
+        ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().findBlockByNumber(2)))
+
+        def drive():
+            dlg = ed.table_window
+            grid = dlg.parts["table"]
+            grid.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 1), True)  # dos filas, dos columnas
+            dlg.parts["join"]()
+            assert dlg.parts["spans"](0) == [2, 1] and dlg.parts["spans"](1) == [2, 1]
+            assert dlg.parts["read"]() == [["Nombre Nivel", "Clase"], ["Ana 5", "Maga"]], dlg.parts["read"]()
+            grid.clearSelection()
+            grid.setCurrentCell(1, 0)
+            dlg.parts["valign"](1)  # «En medio»
+            assert dlg.parts["vletters"](1) == "ma", dlg.parts["vletters"](1)
+            dlg.parts["unjoin"]()
+            assert dlg.parts["spans"](1) == [1, 1, 1] and dlg.parts["read"]()[1] == ["Ana 5", "", "Maga"]
+            dlg.parts["render"]()
+            assert "Nombre Nivel" in dlg.parts["preview"].toPlainText()
+            dlg.parts["ok"].click()
+
+        QTimer.singleShot(0, drive)
+        ed.table_dialog()
+        lines = ed.sheet.content().split("\n\n")
+        assert lines[2:] == ["<tabla cabecera unir-2-1>Nombre Nivel | Clase", "<tabla vertical-m>Ana 5 |  | Maga"], lines
+
+        cursor = QTextCursor(ed.sheet.document().findBlockByNumber(2))
+        ed.sheet.setTextCursor(cursor)
+        menu = ed.mark_menu(ed.sheet.cursorRect(cursor).center())
+        actions = {a.text(): a for a in menu.actions()}
+        assert actions["Separar celdas"].isEnabled() and not actions["Unir celdas"].isEnabled(), list(actions)
+        assert [a.text() for a in actions["Alinear en la celda"].menu().actions() if a.text()][-1].startswith("Centrado")
+    finally:
+        ed.win.done(0)
+        window.close()
+
+
 def test_editor_table_and_chapter_link_reach_the_epub():
     """«Tabla…»: una fila por línea («<tabla>Nivel | 5») que en el EPUB es una tabla de verdad, con su cabecera.
     «Enlace» a otro capítulo: se guarda por su título (lnc:cap:…) y en el EPUB lleva a su archivo, también en el

@@ -107,7 +107,8 @@ def _change_html(pieces, text, skip, tint):
                     lines[-1][-1] += (f'<span style="background-color:{tint[tag]}">{html.escape(bit)}</span>' if tag
                                       else html.escape(bit))
     out, table = [], False
-    for cells, kind in zip(lines, map(_cell_tag, text.split("\n"))):
+    for cells, line in zip(lines, text.split("\n")):
+        kind = _cell_tag(line)
         if table and kind == "th":  # una cabecera empieza otra tabla
             out.append("</table>")
             table = False
@@ -117,7 +118,10 @@ def _change_html(pieces, text, skip, tint):
         elif table and not kind:
             out.append("</table>")
         table = bool(kind)
-        out.append("<tr>" + "".join(f"<{kind}>{c}</{kind}>" for c in cells) + "</tr>" if kind
+        spans = convert.cell_spans(convert.table_options(convert.prefix_align(convert.split_prefix(line)[0]))[1],
+                                   len(cells)) if kind else []  # las celdas unidas, con su colspan
+        out.append("<tr>" + "".join(f"<{kind}{' colspan=' + repr(str(s)) if s > 1 else ''}>{c}</{kind}>"
+                                    for c, s in zip(cells, spans)) + "</tr>" if kind
                    else f"<div>{'&#9;'.join(cells)}</div>")
     return "".join(out) + "</table>" * table
 
@@ -758,6 +762,19 @@ class ReviewsMixin:
         if tbl:  # tabla de la hoja: editarla visualmente o quitarla entera
             menu.addAction("Editar tabla…", lambda t=tbl: self.table_dialog(t))
             menu.addAction("Quitar tabla", lambda r=tbl[:2]: self.on_sheet(lambda: self.sheet.delete_table(r)))
+            # unir solo a lo ancho: en el EPUB cada fila es su propia tabla
+            merge = menu.addAction("Unir celdas", lambda: self.on_sheet(self.sheet.merge_cells))
+            merge.setEnabled(sheet.merge_span() is not None)
+            merge.setToolTip("Elige dos o más celdas de una fila (con varias filas, une las de cada una)")
+            cell = editor.table_of(here.block()).cellAt(here)
+            split = menu.addAction("Separar celdas", lambda: self.on_sheet(self.sheet.split_cell))
+            split.setEnabled(cell.columnSpan() > 1)
+            inside = menu.addMenu("Alinear en la celda")
+            for label, code in (("Arriba", "a"), ("En medio", "m"), ("Abajo", "b")):
+                inside.addAction(label, lambda c=code: self.on_sheet(lambda: self.sheet.valign_cells(c)))
+            inside.addSeparator()
+            inside.addAction("Centrado en medio (horizontal y vertical)",
+                             lambda: self.on_sheet(self.sheet.center_cells))
             menu.addSeparator()
         block = here.block()
         for name in editor.objects_of(block):
