@@ -110,14 +110,21 @@ def row_cells(table, r):
     return [cell for c in range(table.columns()) if (cell := table.cellAt(r, c)).column() == c]
 
 
-def row_line(table, r):
+def cell_text(text):
+    """Protege la barra literal para que al cargar no parta la celda."""
+    return re.sub(r"\s*\|\s*", " / ", text)
+
+
+def row_line(table, r, *, head=None):
     """Línea de section_text de la fila r: su prefijo (cabecera, alineación de cada celda, celdas unidas y bordes) y
     sus celdas."""
-    head, borders = table_options(table)
+    editor_head, borders = table_options(table)
+    if head is None:
+        head = editor_head
     cells, codes, vcodes, spans = [], "", "", []
     for cell in row_cells(table, r):
         text = "<br/>".join(t for t in (" ".join(_plain_lines(b, bare=True)) for b in cell_blocks(cell)) if t)
-        cells.append(re.sub(r"\s*\|\s*", " / ", text))  # una « | » escrita partiría la celda al volver a cargar
+        cells.append(cell_text(text))
         codes += cell_letter(cell)
         vcodes += cell_vletter(cell)
         spans.append(cell.columnSpan())
@@ -372,7 +379,7 @@ class TableMixin:
             chosen = (borders + convert.align_options(codes)
                       + convert.valign_options(valigns[idx] if valigns else "")
                       + convert.spans_options(spans[idx] if spans else []))
-            cells = [re.sub(r"\s*\|\s*", " / ", str(c).replace("\n", " ").strip()) for c in row]
+            cells = [cell_text(str(c).replace("\n", " ").strip()) for c in row]
             lines.append(convert.align_prefix(convert.table_align(head and idx == 0, chosen)) + " | ".join(cells))
         cursor = self.textCursor()
         cursor.beginEditBlock()

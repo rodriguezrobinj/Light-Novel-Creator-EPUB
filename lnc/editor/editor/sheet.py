@@ -53,6 +53,7 @@ from .formats import (
     WHOLE,
 )
 from .objects import PictureMixin, _insert_object
+from .paste_tables import html_paste_lines, tsv_paste_lines
 from .sheet_editing import EditingMixin
 from .sheet_formatting import FormattingMixin
 from .sheet_lists import ListMixin
@@ -589,10 +590,8 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
     def canInsertFromMimeData(self, source):
         return source.hasFormat(MIME) or source.hasHtml() or source.hasText() or source.hasImage() or source.hasUrls()
 
-    def insertFromMimeData(self, source):
-        """De la hoja: con su formato, sin repetir una ilustración que ya está. De Word, Google Docs o la web
-        (HTML): con cursiva, negrita, superíndice, versalitas y enlaces, sin colores ni tamaños. Si no, solo el
-        texto."""
+    def insertFromMimeData(self, source, *, plain=False):
+        """Conserva el formato de la hoja y reconoce tablas de HTML y de texto tabulado."""
         self.keep_objects_apart()
         raw, objects = False, True
         if source.hasFormat(MIME):
@@ -600,11 +599,12 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             lines = [self.adopt(line) for line in bytes(source.data(MIME)).decode("utf-8").split("\n\n")
                      if not (convert.TOKEN.fullmatch(line) and line[1:-1] in present)]
         elif source.hasHtml():
-            outside = QTextDocument()
-            outside.setHtml(source.html())
-            lines, objects = [line for line in dump(outside).split("\n\n") if line.strip()], False
+            lines, objects = html_paste_lines(source.html()), False
         else:
-            lines, raw = [line.strip() for line in source.text().splitlines() if line.strip()], True
+            text = source.text()
+            lines = [] if plain else tsv_paste_lines(text)
+            if not lines:
+                lines, raw = [line.strip() for line in text.splitlines() if line.strip()], True
         if not source.hasFormat(MIME) and (not lines or source.hasUrls()):
             pictures = self.pasted_pictures(source)
             if pictures:
@@ -648,4 +648,4 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, ListMixin, LinkMixin, 
             return
         mime = QMimeData()
         mime.setText(text)
-        self.insertFromMimeData(mime)
+        self.insertFromMimeData(mime, plain=True)
