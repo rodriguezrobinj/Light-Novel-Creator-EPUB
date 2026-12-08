@@ -96,6 +96,32 @@ def test_epub_table_styles_follow_the_first_row():
     assert not convert.check_epub(out), convert.check_epub(out)
 
 
+def test_epub_table_rowspans_clip_and_keep_columns_and_borders():
+    book = convert.Book("Tablas", "", b"", [convert.Block("p", 1, "Texto.")], [])
+    text = ("<tabla alto-2>A | B\n<tabla>C\nSeparación.\n"
+            "<tabla unir-2 alto-9 sin-abajo sin-derecha>Todo\n<tabla>\nSeparación.\n"
+            "<tabla cabecera alto-2 sin-izquierda sin-verticales anchos-30-70>D | E\n<tabla>F")
+    convert.edit_section(book, 0, 1, text, exact=True)
+    out = TMP / "tablas-altas.epub"
+    convert.write_epub(book, [], out, contents=False)
+    ns = {"h": "http://www.w3.org/1999/xhtml"}
+    first, full, head = ET.fromstring(epub_file(out, "OEBPS/sec001.xhtml")).findall(".//h:table", ns)
+    row, below = first.findall("h:tbody/h:tr", ns)
+    assert [(cell.text, cell.attrib) for cell in row] == [("A", {"rowspan": "2"}), ("B", {})]
+    assert len(below) == 1 and below[0].text == "C"
+    assert len(full.findall("h:colgroup/h:col", ns)) == 2
+    row, empty = full.findall("h:tbody/h:tr", ns)
+    assert len(empty) == 0 and row[0].attrib == {"colspan": "2", "rowspan": "2",
+                                               "style": "border-bottom: 0; border-right: 0"}
+    row, below = head.findall("h:tbody/h:tr", ns)
+    assert row[0].tag == f"{{{ns['h']}}}th" and row[0].get("rowspan") == "2"
+    assert below[0].attrib == {"style": "border-left: 0"}
+    assert [col.get("style") for col in head.findall("h:colgroup/h:col", ns)] == ["width: 30%", "width: 70%"]
+    assert not convert.check_epub(out), convert.check_epub(out)
+    prefix = "<tabla unir-2 alto-2 sin-abajo>"
+    assert convert.align_prefix(convert.prefix_align("<tabla alto-2 alto-3 sin-abajo unir-2>")) == prefix
+
+
 def test_epub_has_series_metadata():
     ns = {"o": "http://www.idpf.org/2007/opf"}
     book = convert.analyze(make_novel())

@@ -446,8 +446,13 @@ def block_lines(block):
     lines = _lines(block)
     f = block.blockFormat()
     original = original_of(block)
-    if original is not None and "\n\n".join(lines) == (f.property(CANON) or ""):
-        return [original]
+    if original is not None:
+        canon = f.property(CANON) or ""
+        if "\n\n".join(lines) == canon:
+            return [original]
+        # Las filas tapadas comparten párrafo con la anterior, que sí tiene una línea original propia.
+        if len(lines) > 1 and lines[0] == canon and convert.TABLE_PREFIX.match(original):
+            return [original, *lines[1:]]
     return lines
 
 

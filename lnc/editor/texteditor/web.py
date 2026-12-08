@@ -298,6 +298,13 @@ class WebMixin:
         if len(wants) == 3 and wants[0] == "objeto" and wants[2].isdigit():  # Retroceso o Supr junto a un objeto
             n, back = int(wants[2]), wants[1] == "atrás"
             self.on_sheet(lambda: self.sheet.drop_object(self.web_block(n), back))
+        if len(wants) == 3 and wants[0] == "anchos" and wants[1].isdigit():  # borde de columna arrastrado en la web
+            try:
+                widths = [float(w) for w in wants[2].split("-")]
+            except ValueError:
+                widths = []
+            row = int(wants[1])
+            self.on_sheet(lambda: self.sheet.set_widths(editor.table_of(self.web_block(row)), widths))
         if isinstance(self.reading, int) and self.web_state.get("i", -1) != self.reading:
             self.stop_reading()  # un clic o una tecla en otro párrafo: la voz se calla, como en la hoja
         home = self.web_state.get("home", -1)

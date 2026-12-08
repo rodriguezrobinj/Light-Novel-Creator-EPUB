@@ -22,6 +22,7 @@ META_FIELDS = ("title", "author", "translator", "illustrator", "proofreader", "e
 # Elementos del OPF que salen de los datos del libro: si alguno cambió, se escriben de nuevo; el resto se copia
 MANAGED_DC = ("title", "creator", "contributor", "publisher", "description", "subject", "date", "type", "identifier")
 METADATA_ITEM = re.compile(r"<(dc:\w+|meta)\b(?:[^>]*?/>|[^>]*>.*?</\1>)", re.S)
+XMLNS = re.compile(r"""\sxmlns:[\w.-]+\s*=\s*(?:"[^"]*"|'[^']*')""")
 
 
 def _rel(base, target):
@@ -318,8 +319,16 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
         def row_marks(text, block, node):
             """Lleva las anclas del elemento sustituido a la primera celda para conservar los enlaces."""
             ident = _attr(node.attrs, "id")
-            anchor = f'<span id="{html.escape(ident)}"></span>' if ident else ""
-            return anchor + text[node.inner:block.src[1]] + text[block.src[2]:node.inner_end]
+            marks = text[node.inner:block.src[1]] + text[block.src[2]:node.inner_end]
+            # un xmlns:epub declarado en el elemento quitado: sin él, las marcas de página no serían XML válido
+            spaces = "".join(XMLNS.findall(node.attrs or ""))
+            if not ident and not spaces:
+                return marks
+            return f'<span{f' id="{html.escape(ident)}"' if ident else ""}{spaces}>{marks}</span>'
+
+        def in_list(pos):
+            """¿El elemento del original en pos es un <li>? Una tabla en su sitio quedaría suelta dentro del <ul>."""
+            return pos in nodes and nodes[pos].tag == "li"
 
         for name in file_order:
             if name is None or name in gone:
@@ -349,6 +358,8 @@ def write_faithful(book, chapters, out_path, lang="es", removed=(), typography=F
                 # Los elementos de origen pueden tener envoltorios distintos: la tabla entera va en el primer hueco.
                 piece = "".join(pieces)
                 _, first_block, first_own = entries[0]
+                if is_table and in_list(first_block.src[3] if first_own else last):
+                    piece = f'<li style="list-style-type: none">{piece}</li>'  # <ul> solo admite <li>
                 if first_own:
                     placed[first_block.src[3]] = piece
                 else:

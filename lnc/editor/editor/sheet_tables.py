@@ -1,14 +1,15 @@
 """Tablas de la hoja: las filas del libro («<tabla …>A | B») son una tabla de Qt de verdad, así el texto largo baja
-de línea dentro de su celda. El primer párrafo de la primera celda de cada fila da la línea entera de la fila y las
-demás celdas no dan ninguna (como un párrafo vacío): para el resto del editor, una línea sigue siendo un párrafo.
-La cabecera y los bordes son de la tabla (su formato, TABLE_ROW); la alineación y las celdas unidas, de cada fila
-(unidas solo a lo ancho: en el EPUB cada fila es su propia tabla)."""
+de línea dentro de su celda. El primer párrafo de la primera celda propia de cada fila (no la de una celda alta de
+arriba) da la línea entera de la fila y las demás celdas no dan ninguna: para el resto del editor, una línea sigue
+siendo un párrafo. Una fila tapada entera por celdas altas no tiene párrafo: su línea sale con la de la fila de
+encima. La cabecera y los bordes son de la tabla (su formato, TABLE_ROW); la alineación y las celdas unidas (a lo
+ancho y a lo alto), de cada fila."""
 
 import re
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import (QBrush, QColor, QPalette, QPen, QTextBlockFormat, QTextCharFormat, QTextCursor,
-                           QTextFormat, QTextFrameFormat, QTextLength, QTextTableFormat)
+                           QTextDocumentFragment, QTextFormat, QTextFrameFormat, QTextLength, QTextTableFormat)
 from PySide6.QtWidgets import QApplication
 
 from lnc.motor import convert
@@ -30,6 +31,7 @@ VALIGN_FLAGS = {"a": _V.AlignTop, "m": _V.AlignMiddle, "b": _V.AlignBottom}  # l
 _SIDES = ("Top", "Bottom", "Left", "Right")
 EDGE_GRIP = 4  # píxeles a cada lado del borde entre dos columnas que lo cogen para ensanchar
 MIN_COLUMN_PX = 24  # una columna no se estrecha más que esto al arrastrar
+COVERED_SOURCES = QTextFormat.Property.UserProperty.value + 21  # filas sin párrafo propio
 
 
 def table_of(block):
@@ -106,8 +108,43 @@ def cell_vletter(cell):
 
 
 def row_cells(table, r):
-    """Las celdas de la fila r, una vez cada una: la unida a lo ancho sale en su primera columna."""
-    return [cell for c in range(table.columns()) if (cell := table.cellAt(r, c)).column() == c]
+    """Las celdas que empiezan en r, una vez cada una."""
+    return [cell for c in range(table.columns()) if (cell := table.cellAt(r, c)).row() == r and cell.column() == c]
+
+
+def row_first(table, r):
+    """Primer cursor propio de la fila, si tiene alguno."""
+    for c in range(table.columns()):
+        cell = table.cellAt(r, c)
+        if cell.row() == r:
+            return cell.firstCursorPosition()
+    return None
+
+
+def row_sources(table):
+    """Bloque del libro (SOURCE) de cada fila; el de una fila tapada entera vive en el formato de la tabla."""
+    covered = table.format().property(COVERED_SOURCES) or {}
+    return [source_of(first.block()) if (first := row_first(table, r)) is not None else covered.get(str(r))
+            for r in range(table.rows())]
+
+
+def set_row_sources(table, sources):
+    """Guarda los orígenes tapados en el formato de Qt para que sigan el deshacer."""
+    covered = {}
+    for r, source in enumerate(sources):
+        first = row_first(table, r)
+        if first is None:
+            if source is not None:
+                covered[str(r)] = source
+            continue
+        if source_of(first.block()) != source:
+            fmt = first.blockFormat()
+            fmt.clearProperty(SOURCE) if source is None else fmt.setProperty(SOURCE, source)
+            first.setBlockFormat(fmt)
+    fmt = table.format()
+    if covered != (fmt.property(COVERED_SOURCES) or {}):
+        fmt.setProperty(COVERED_SOURCES, covered)
+        table.setFormat(fmt)
 
 
 def cell_text(text):
@@ -121,25 +158,35 @@ def row_line(table, r, *, head=None):
     editor_head, borders = table_options(table)
     if head is None:
         head = editor_head
-    cells, codes, vcodes, spans = [], "", "", []
+    cells, codes, vcodes, spans, heights = [], "", "", [], []
     for cell in row_cells(table, r):
         text = "<br/>".join(t for t in (" ".join(_plain_lines(b, bare=True)) for b in cell_blocks(cell)) if t)
         cells.append(cell_text(text))
         codes += cell_letter(cell)
         vcodes += cell_vletter(cell)
         spans.append(cell.columnSpan())
+        heights.append(cell.rowSpan())
     chosen = (borders + convert.align_options(codes) + convert.valign_options(vcodes)
-              + convert.spans_options(spans))
+              + convert.spans_options(spans) + convert.rowspans_options(heights))
     return convert.align_prefix(convert.table_align(head and r == 0, chosen)) + " | ".join(cells)
 
 
-def row_lines(block):
-    """Líneas de un párrafo de una tabla: la fila entera en el primero de su primera celda; ninguna en los demás."""
+def block_rows(block):
+    """Tabla y filas volcadas por el párrafo, incluidas las tapadas que siguen a la suya."""
     table = table_of(block)
     cell = table.cellAt(block.position())
-    if cell.column() or block.position() != cell.firstPosition():
-        return []
-    return [row_line(table, cell.row())]
+    r = cell.row()
+    if block.position() != cell.firstPosition() or row_first(table, r).block() != block:
+        return table, range(0)
+    end = r + 1
+    while end < table.rows() and row_first(table, end) is None:
+        end += 1
+    return table, range(r, end)
+
+
+def row_lines(block):
+    table, rows = block_rows(block)
+    return [row_line(table, r) for r in rows]
 
 
 def row_start(block):
@@ -148,7 +195,7 @@ def row_start(block):
     table = table_of(block)
     if table is None:
         return block
-    return table.cellAt(table.cellAt(block.position()).row(), 0).firstCursorPosition().block()
+    return row_first(table, table.cellAt(block.position()).row()).block()
 
 
 def row_text(block):
@@ -212,7 +259,7 @@ def style_table(table):
             if cell.row() != r or cell.column() != c:  # celda unida (pegada de fuera): la cuenta su primera
                 continue
             gone = {"Top": ("sin-arriba" if r == 0 else "sin-horizontales") in borders,
-                    "Bottom": ("sin-abajo" if r == rows - 1 else "sin-horizontales") in borders,
+                    "Bottom": ("sin-abajo" if r + cell.rowSpan() == rows else "sin-horizontales") in borders,
                     "Left": ("sin-izquierda" if c == 0 else "sin-verticales") in borders,
                     "Right": ("sin-derecha" if c + cell.columnSpan() == cols else "sin-verticales") in borders}
             cf = cell.format().toTableCellFormat()
@@ -264,55 +311,42 @@ def set_valign(cell, vcode):
 
 
 def parse_rows(lines):
-    """[(cabecera, [bordes], letras de alineación, [celdas], letras verticales, [columnas de cada celda])] de líneas
-    de tabla."""
+    """Formato y celdas de cada línea, con sus posiciones en la tabla."""
     out = []
     for line in lines:
         prefix, body = convert.split_prefix(line)
         head, options = convert.table_options(convert.prefix_align(prefix) or "table")
-        cells = convert.table_cells(body)
-        n = len(cells)
-        out.append((head, convert.table_kept(options), convert.cell_aligns(options, n), cells,
-                    convert.cell_valigns(options, n), convert.cell_spans(options, n)))
-    return out
+        out.append((head, options, convert.table_row(body, options)))
+    cols, grid, _ = convert.table_grid([row for _, _, row in out])
+    return out, cols, grid
 
 
-def _columns(parsed):
-    """Columnas de la tabla: las de su fila más ancha (contando las unidas)."""
-    return max(sum(spans) for *_, spans in parsed)
-
-
-def _fill_row(table, r, row, cols, color):
+def _fill_row(table, r, row, placed, color):
     """Une las celdas de la fila r según row (de parse_rows) y escribe cada una; las que faltan, vacías."""
-    _, _, codes, cells, vcodes, spans = row
-    spans = spans + [1] * (cols - sum(spans))
-    c = 0
-    for n, span in enumerate(spans):
-        if span > 1:
-            table.mergeCells(r, c, 1, span)
-        _fill_cell(table.cellAt(r, c), cells[n] if n < len(cells) else "", codes[n] if n < len(codes) else "i",
-                   color, vcodes[n] if n < len(vcodes) else "a")
-        c += span
+    _, options, (cells, _, _) = row
+    codes, vcodes = convert.cell_aligns(options, len(cells)), convert.cell_valigns(options, len(cells))
+    for n, c, span, height in placed:
+        if span > 1 or height > 1:
+            table.mergeCells(r, c, height, span)
+        text, code, vcode = (cells[n], codes[n], vcodes[n]) if n is not None else ("", "i", "a")
+        _fill_cell(table.cellAt(r, c), text, code, color, vcode)
 
 
 def build_table(cursor, rows, color="#888888", remember=False):
     """Tabla de Qt en el cursor con las filas ([(bloque, línea de tabla)]); la cabecera y los bordes, los de la
     primera. remember: carga del editor, cada fila recuerda su línea en su primer párrafo (block_lines). Devuelve la
     tabla; el cursor queda en el párrafo de detrás."""
-    parsed = parse_rows([line for _, line in rows])
+    parsed, cols, grid = parse_rows([line for _, line in rows])
     head, borders = parsed[0][0], parsed[0][1]
-    cols = _columns(parsed)
-    table = cursor.insertTable(len(rows), cols, _table_format(head, borders))
-    for r, ((k, line), row) in enumerate(zip(rows, parsed)):
-        _fill_row(table, r, row, cols, color)
-        first = table.cellAt(r, 0).firstCursorPosition()
-        f = first.blockFormat()
-        if k is not None:
-            f.setProperty(SOURCE, k)
-        if remember:
+    table = cursor.insertTable(len(rows), cols, _table_format(head, convert.table_kept(borders)))
+    for r, ((_, line), row, placed) in enumerate(zip(rows, parsed, grid)):
+        _fill_row(table, r, row, placed, color)
+        if remember and (first := row_first(table, r)) is not None:
+            f = first.blockFormat()
             f.setProperty(ORIGINAL, line)
             f.setProperty(CANON, canonical_row(line))
-        first.setBlockFormat(f)
+            first.setBlockFormat(f)
+    set_row_sources(table, [source for source, _ in rows])
     style_table(table)
     cursor.setPosition(table.lastPosition() + 1)
     return table
@@ -324,6 +358,8 @@ def canonical_row(line):
     prefix, body = convert.split_prefix(line)
     cells = [_serialize(parse_inline(cell)).strip() for cell in convert.table_cells(body)]
     head, options = convert.table_options(convert.prefix_align(prefix) or "table")
+    heights = convert.cell_rowspans(options, len(cells))
+    options = [o for o in options if not convert.CELL_ROWSPANS.fullmatch(o)] + convert.rowspans_options(heights)
     return convert.align_prefix(convert.table_align(head, options)) + " | ".join(cells)
 
 
@@ -340,6 +376,68 @@ def _plain_block(cursor, block):
     return cursor
 
 
+def _insert_aligned_row(table, at, ref):
+    """Copia la alineación solo a las celdas nuevas; un alto puede atravesar la fila insertada."""
+    sources = row_sources(table)
+    sources.insert(at, sources[ref])
+    above = [table.cellAt(ref, c) for c in range(table.columns())]
+    codes = [(cell_letter(cell), cell_vletter(cell)) for cell in above]
+    table.insertRows(at, 1)
+    for cell in row_cells(table, at):
+        code, vcode = codes[cell.column()]
+        set_valign(cell, vcode)
+        f = QTextBlockFormat()
+        f.setAlignment(ALIGN_FLAGS[code])
+        cell.firstCursorPosition().setBlockFormat(f)
+    set_row_sources(table, sources)
+
+
+def _merge_row(table, r, start, width):
+    """Conserva la unión de Qt dentro de una sola fila, sin párrafos vacíos de las celdas vacías."""
+    for cell in row_cells(table, r):
+        if start < cell.column() < start + width and not any(b.text().strip() for b in cell_blocks(cell)):
+            clear = cell.firstCursorPosition()
+            clear.setPosition(cell.lastPosition(), QTextCursor.MoveMode.KeepAnchor)
+            clear.removeSelectedText()
+    table.mergeCells(r, start, 1, width)
+    merged = table.cellAt(r, start)
+    for block in reversed(cell_blocks(merged)[1:]):
+        if not block.text():
+            gone = QTextCursor(block)
+            gone.movePosition(QTextCursor.MoveOperation.PreviousCharacter, QTextCursor.MoveMode.KeepAnchor)
+            gone.removeSelectedText()
+    blocks = cell_blocks(merged)
+    if len(blocks) > 1 and not blocks[0].text():
+        QTextCursor(blocks[0]).deleteChar()
+
+
+def _merge_rows(table, top, left, height, width):
+    """Qt junta varios textos en una sola línea; guarda los fragmentos para conservar sus párrafos y formato."""
+    first_format = table.cellAt(top, left).firstCursorPosition().blockFormat()
+    paragraph = QTextBlockFormat(first_format)
+    for key in (SOURCE, ORIGINAL, CANON):
+        paragraph.clearProperty(key)
+    fragments = []
+    for r in range(top, top + height):
+        for cell in row_cells(table, r):
+            if left <= cell.column() < left + width:
+                for block in cell_blocks(cell):
+                    if block.text():
+                        part = QTextCursor(block)
+                        part.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+                        fragments.append(QTextDocumentFragment(part))
+    table.mergeCells(top, left, height, width)
+    merged = table.cellAt(top, left)
+    write = merged.firstCursorPosition()
+    write.setPosition(merged.lastPosition(), QTextCursor.MoveMode.KeepAnchor)
+    write.removeSelectedText()
+    write.setBlockFormat(first_format)
+    for i, fragment in enumerate(fragments):
+        if i:
+            write.insertBlock(paragraph)
+        write.insertFragment(fragment)
+
+
 class TableMixin:
     """Tablas de la hoja: leerlas, ponerlas, quitarlas, alinear sus celdas y moverse por ellas."""
 
@@ -351,23 +449,25 @@ class TableMixin:
         table = table_of(here)
         if table is None:
             return None
-        rows, aligns, valigns, spans = [], [], [], []
+        rows, aligns, valigns, spans, heights = [], [], [], [], []
         for r in range(table.rows()):
-            prefix, body = convert.split_prefix(row_line(table, r))
-            rows.append([cell.strip() for cell in convert.TABLE_CELL.split(body)])
+            _, body = convert.split_prefix(row_line(table, r))
             cells = row_cells(table, r)
+            rows.append([cell.strip() for cell in convert.TABLE_CELL.split(body)] if cells else [])
             aligns.append("".join(map(cell_letter, cells)))
             valigns.append("".join(map(cell_vletter, cells)))
             spans.append([cell.columnSpan() for cell in cells])
+            heights.append([cell.rowSpan() for cell in cells])
         head, borders = table_options(table)
         blocks = table_blocks(table)
-        return blocks[0], blocks[-1], rows, head, borders, aligns, valigns, spans
+        return blocks[0], blocks[-1], rows, head, borders, aligns, valigns, spans, heights
 
-    def set_table(self, rows_data, head=True, replace=None, options=(), aligns=None, valigns=None, spans=None):
+    def set_table(self, rows_data, head=True, replace=None, options=(), aligns=None, valigns=None, spans=None,
+                  heights=None):
         """Pone una tabla ([[celda, …], …]) tras el párrafo del cursor o, con replace=(primer párrafo, último) de
         una, en su lugar; rows_data vacío la quita. options: bordes quitados (convert.TABLE_BORDERS), anchos y, si
         viene, la alineación de toda la tabla; aligns, valigns: las letras de cada fila; spans: las columnas de cada
-        celda de cada fila. Un deshacer."""
+        celda de cada fila y heights sus filas. Un deshacer."""
         if not rows_data:
             if replace:
                 self.delete_table(replace)
@@ -378,7 +478,8 @@ class TableMixin:
             codes = aligns[idx] if aligns else convert.cell_aligns(options, len(row))
             chosen = (borders + convert.align_options(codes)
                       + convert.valign_options(valigns[idx] if valigns else "")
-                      + convert.spans_options(spans[idx] if spans else []))
+                      + convert.spans_options(spans[idx] if spans else [])
+                      + convert.rowspans_options(heights[idx] if heights else []))
             cells = [cell_text(str(c).replace("\n", " ").strip()) for c in row]
             lines.append(convert.align_prefix(convert.table_align(head and idx == 0, chosen)) + " | ".join(cells))
         cursor = self.textCursor()
@@ -386,11 +487,11 @@ class TableMixin:
         old = table_of(replace[0]) if replace else None
         if old is not None:
             # en su sitio: se vacía y se rellena (quitarla y ponerla movía los párrafos de alrededor)
-            parsed = parse_rows(lines)
-            cols = _columns(parsed)
+            parsed, cols, grid = parse_rows(lines)
+            sources = (row_sources(old) + [None] * len(lines))[:len(lines)]
             for r in range(old.rows()):  # las unidas, sueltas: se vuelven a unir como digan las filas
                 for cell in row_cells(old, r):
-                    if cell.columnSpan() > 1 and cell.row() == r:
+                    if cell.columnSpan() > 1 or cell.rowSpan() > 1:
                         old.splitCell(r, cell.column(), 1, 1)
             if old.rows() > len(lines):
                 old.removeRows(len(lines), old.rows() - len(lines))
@@ -401,13 +502,15 @@ class TableMixin:
             elif old.columns() < cols:
                 old.appendColumns(cols - old.columns())
             old.setFormat(self._options_format(old, head, borders))
-            for r, row in enumerate(parsed):
+            for r in range(len(lines)):
                 for c in range(cols):
                     cell = old.cellAt(r, c)
                     clear = cell.firstCursorPosition()
                     clear.setPosition(cell.lastPosition(), QTextCursor.MoveMode.KeepAnchor)
                     clear.removeSelectedText()
-                _fill_row(old, r, row, cols, self.color)
+            for r, (row, placed) in enumerate(zip(parsed, grid)):
+                _fill_row(old, r, row, placed, self.color)
+            set_row_sources(old, sources)
             style_table(old)
             cursor.setPosition(old.cellAt(0, 0).firstPosition())
         else:
@@ -549,23 +652,12 @@ class TableMixin:
         cell = table.cellAt(cursor)
         row, col = cell.row(), cell.column()
         at = row if above else row + 1
-        ref = [table.cellAt(row, c) for c in range(table.columns())]
-        codes = [cell_letter(c) for c in ref]
-        vcodes = [cell_vletter(c) for c in ref]
-        source = source_of(table.cellAt(row, 0).firstCursorPosition().block())
         cursor.beginEditBlock()
-        table.insertRows(at, 1)
-        for c, (code, vcode) in enumerate(zip(codes, vcodes)):
-            new_cell = table.cellAt(at, c)
-            set_valign(new_cell, vcode)
-            first = new_cell.firstCursorPosition()
-            f = QTextBlockFormat()
-            f.setAlignment(ALIGN_FLAGS[code])
-            if c == 0 and source is not None:
-                f.setProperty(SOURCE, source)
-            first.setBlockFormat(f)
+        _insert_aligned_row(table, at, row)
         style_table(table)
-        cursor.setPosition(table.cellAt(at, col).firstPosition())
+        target = table.cellAt(at, col)
+        first = row_first(table, at)
+        cursor.setPosition(first.position() if target.row() != at and first is not None else target.firstPosition())
         cursor.endEditBlock()
         self.setTextCursor(cursor)
         self._table_touched(table)
@@ -582,8 +674,11 @@ class TableMixin:
             return True
         cell = table.cellAt(cursor)
         row, col = cell.row(), cell.column()
+        sources = row_sources(table)
+        del sources[row]
         cursor.beginEditBlock()
         table.removeRows(row, 1)
+        set_row_sources(table, sources)
         style_table(table)
         cursor.setPosition(table.cellAt(min(row, table.rows() - 1), min(col, table.columns() - 1)).firstPosition())
         cursor.endEditBlock()
@@ -604,8 +699,7 @@ class TableMixin:
         neighbour = cell.column() if left else at - 1
         codes = [cell_letter(table.cellAt(r, neighbour)) for r in range(table.rows())]
         vcodes = [cell_vletter(table.cellAt(r, neighbour)) for r in range(table.rows())]
-        sources = ([source_of(table.cellAt(r, 0).firstCursorPosition().block()) for r in range(table.rows())]
-                   if at == 0 else None)
+        sources = row_sources(table)
         head, options = table_options(table)
         widths = convert.col_widths(options, old_cols)
         if widths:
@@ -618,15 +712,14 @@ class TableMixin:
             table.setFormat(self._options_format(table, head, options))
         for r, (code, vcode) in enumerate(zip(codes, vcodes)):
             new_cell = table.cellAt(r, at)
-            if new_cell.column() != at:  # quedó dentro de una celda unida que cruza at
+            if new_cell.column() != at or new_cell.row() != r:  # una celda unida ya ocupaba la posición
                 continue
             set_valign(new_cell, vcode)
             first = new_cell.firstCursorPosition()
             f = QTextBlockFormat()
             f.setAlignment(ALIGN_FLAGS[code])
-            if sources is not None and sources[r] is not None:
-                f.setProperty(SOURCE, sources[r])
             first.setBlockFormat(f)
+        set_row_sources(table, sources)
         style_table(table)
         cursor.setPosition(table.cellAt(row, at).firstPosition())
         cursor.endEditBlock()
@@ -646,8 +739,7 @@ class TableMixin:
             return True
         cell = table.cellAt(cursor)
         row, col, old_cols = cell.row(), cell.column(), table.columns()
-        sources = ([source_of(table.cellAt(r, 0).firstCursorPosition().block()) for r in range(table.rows())]
-                   if col == 0 else None)
+        sources = row_sources(table)
         head, options = table_options(table)
         widths = convert.col_widths(options, old_cols)
         if widths:
@@ -658,13 +750,7 @@ class TableMixin:
         table.removeColumns(col, 1)
         if widths:
             table.setFormat(self._options_format(table, head, options))
-        if sources is not None:
-            for r, source in enumerate(sources):
-                if source is not None:
-                    first = table.cellAt(r, 0).firstCursorPosition()
-                    f = first.blockFormat()
-                    f.setProperty(SOURCE, source)
-                    first.setBlockFormat(f)
+        set_row_sources(table, sources)
         style_table(table)
         cursor.setPosition(table.cellAt(row, min(col, table.columns() - 1)).firstPosition())
         cursor.endEditBlock()
@@ -725,8 +811,7 @@ class TableMixin:
         return True
 
     def merge_span(self):
-        """(tabla, fila primera, filas, columna primera, columnas) de las celdas elegidas si se pueden unir (dos o
-        más columnas en cada fila); None si no."""
+        """(tabla, fila primera, filas, columna primera, columnas) si se eligieron dos o más celdas."""
         cursor = self.textCursor()
         table = table_of(cursor.block())
         if table is None or not cursor.hasSelection():
@@ -736,41 +821,31 @@ class TableMixin:
             first, last = table.cellAt(cursor.selectionStart()), table.cellAt(cursor.selectionEnd())
             if not (first.isValid() and last.isValid()):
                 return None
-            r, rows = min(first.row(), last.row()), abs(first.row() - last.row()) + 1
+            r = min(first.row(), last.row())
+            rows = max(first.row() + first.rowSpan(), last.row() + last.rowSpan()) - r
             c = min(first.column(), last.column())
             cols = max(first.column() + first.columnSpan(), last.column() + last.columnSpan()) - c
-        return (table, r, rows, c, cols) if cols > 1 else None
+        cells = [(rr, cell.column(), cell.rowSpan(), cell.columnSpan())
+                 for rr in range(table.rows()) for cell in row_cells(table, rr)]
+        bounds = convert.table_rectangle(r, c, rows, cols, cells)
+        if bounds is not None:
+            r, c, rows, cols = bounds
+            return table, r, rows, c, cols
 
     def merge_cells(self):
-        """Une las celdas elegidas de cada fila en una (como en Word, el texto de cada una en su párrafo). Solo a lo
-        ancho: con varias filas elegidas, une las de cada fila. Un deshacer. True si unió."""
+        """Une el rectángulo elegido; si abarca varias filas, cada texto conserva sus párrafos. Un deshacer."""
         span = self.merge_span()
         if span is None:
             return False
         table, r0, rows, c0, cols = span
         cursor = self.textCursor()
+        sources = row_sources(table)
         cursor.beginEditBlock()
-        for r in range(r0, r0 + rows):
-            # una unida que asoma por un lado entra entera (Qt no une media celda)
-            start = table.cellAt(r, c0).column()
-            last = table.cellAt(r, c0 + cols - 1)
-            end = last.column() + last.columnSpan()
-            empties = [cell for cell in row_cells(table, r)
-                       if start < cell.column() < end and not "".join(b.text() for b in cell_blocks(cell)).strip()]
-            for cell in empties:  # una celda vacía no deja un párrafo vacío en la unida
-                clear = cell.firstCursorPosition()
-                clear.setPosition(cell.lastPosition(), QTextCursor.MoveMode.KeepAnchor)
-                clear.removeSelectedText()
-            table.mergeCells(r, start, 1, end - start)
-            merged = table.cellAt(r, start)
-            for b in reversed(cell_blocks(merged)[1:]):  # los párrafos vacíos que dejan las vacías
-                if not b.text():
-                    gone = QTextCursor(b)
-                    gone.movePosition(QTextCursor.MoveOperation.PreviousCharacter, QTextCursor.MoveMode.KeepAnchor)
-                    gone.removeSelectedText()
-            blocks = cell_blocks(merged)
-            if len(blocks) > 1 and not blocks[0].text():  # la primera vacía: su párrafo (con su línea) se queda
-                QTextCursor(blocks[0]).deleteChar()
+        if rows == 1:
+            _merge_row(table, r0, c0, cols)
+        else:
+            _merge_rows(table, r0, c0, rows, cols)
+        set_row_sources(table, sources)
         style_table(table)
         cursor.setPosition(table.cellAt(r0, c0).firstPosition())
         cursor.endEditBlock()
@@ -779,15 +854,16 @@ class TableMixin:
         return True
 
     def split_cell(self):
-        """Separa la celda unida del cursor en sus columnas (su texto queda en la primera). Un deshacer. True si
-        estaba unida."""
+        """Separa la celda en filas y columnas; su texto queda en la primera. Un deshacer."""
         cursor = self.textCursor()
         table = table_of(cursor.block())
         cell = table.cellAt(cursor) if table is not None else None
-        if cell is None or cell.columnSpan() < 2:
+        if cell is None or (cell.columnSpan() == 1 and cell.rowSpan() == 1):
             return False
+        sources = row_sources(table)
         cursor.beginEditBlock()
         table.splitCell(cell.row(), cell.column(), 1, 1)
+        set_row_sources(table, sources)
         style_table(table)
         cursor.endEditBlock()
         self._table_touched(table)
@@ -811,41 +887,34 @@ class TableMixin:
         edit.endEditBlock()
         return True
 
-    def new_table_row(self):
+    def new_table_row(self, after_last=False):
         """Intro en una tabla: una fila nueva debajo, con las celdas vacías y la alineación de cada una, y el cursor
         en la primera. En la última fila vacía, como en una lista de Word: la quita y deja un párrafo normal debajo
         de la tabla. Un deshacer."""
         cursor = self.textCursor()
         table = table_of(cursor.block())
         row = table.cellAt(cursor).row()
-        empty = not any(b.text().strip() for c in range(table.columns()) for b in cell_blocks(table.cellAt(row, c)))
+        empty = not any(b.text().strip() for cell in row_cells(table, row) for b in cell_blocks(cell))
         cursor.beginEditBlock()
         if empty and row == table.rows() - 1 and row > 0:
             after = QTextCursor(self.document())
             after.setPosition(table.lastPosition() + 1)
             following = after.block()
+            sources = row_sources(table)
             table.removeRows(row, 1)
+            set_row_sources(table, sources[:-1])
             style_table(table)
             if following.text() or following.next().isValid():  # un párrafo con texto (o no el último): uno nuevo
                 cursor = _plain_block(cursor, following)
             else:
                 cursor.setPosition(following.position())
         else:
-            # la fila nueva, sin unir: cada columna con la alineación de la celda que tenía encima
-            above = [table.cellAt(row, c) for c in range(table.columns())]
-            codes = [cell_letter(cell) for cell in above]
-            source = source_of(table.cellAt(row, 0).firstCursorPosition().block())
-            table.insertRows(row + 1, 1)
-            for c, code in enumerate(codes):
-                set_valign(table.cellAt(row + 1, c), cell_vletter(above[c]))
-                first = table.cellAt(row + 1, c).firstCursorPosition()
-                f = QTextBlockFormat()
-                f.setAlignment(ALIGN_FLAGS[code])
-                if c == 0 and source is not None:
-                    f.setProperty(SOURCE, source)
-                first.setBlockFormat(f)
+            at = table.rows() if after_last else row + 1
+            _insert_aligned_row(table, at, at - 1)
             style_table(table)
-            cursor.setPosition(table.cellAt(row + 1, 0).firstPosition())
+            first = row_first(table, at)
+            if first is not None:
+                cursor.setPosition(first.position())
         cursor.endEditBlock()
         self.setTextCursor(cursor)
 
@@ -901,10 +970,15 @@ class TableMixin:
         pair = widths[c] + widths[c + 1]
         widths[c] = pair * (x - left) / max(right - left, 1)
         widths[c + 1] = pair - widths[c]
-        whole = [max(1, round(w)) for w in widths]
-        whole[whole.index(max(whole))] += 100 - sum(whole)  # enteros que suman 100
+        self.set_widths(table, widths)
+
+    def set_widths(self, table, widths):
+        """La tabla con esos % de cada columna (también desde la hoja web, que arrastra el borde allí). Un deshacer.
+        False si no son tantos como columnas."""
+        if table is None or len(widths) != table.columns() or min(widths, default=0) <= 0:
+            return False
         head, options = table_options(table)
-        options = [o for o in options if not convert.COL_WIDTHS.fullmatch(o)] + [convert.widths_option(whole)]
+        options = _with_widths(options, [100 * w / sum(widths) for w in widths])
         cursor = QTextCursor(self.document())
         cursor.beginEditBlock()
         table.setFormat(self._options_format(table, head, options))
@@ -912,6 +986,7 @@ class TableMixin:
         cursor.endEditBlock()
         self.forget(self.document(), table.firstPosition(), table.lastPosition() - table.firstPosition())
         self.viewport().update()
+        return True
 
     def paint_column_drag(self, painter):
         """La raya guía del borde que se arrastra, a lo alto de la tabla."""
@@ -962,7 +1037,7 @@ class TableMixin:
             QApplication.beep()
             return
         if at >= len(cells):
-            self.new_table_row()
+            self.new_table_row(after_last=True)
             return
         target = cells[at]
         cursor.setPosition(target.firstPosition())

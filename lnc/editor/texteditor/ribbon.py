@@ -575,9 +575,9 @@ class RibbonMixin:
                     lambda: self.on_sheet(lambda: self.sheet.insert_column(False)), glyph="next", level=1),
                tool("Eliminar col.", "Eliminar la columna del cursor (si es la última, quita la tabla)",
                     lambda: self.on_sheet(self.sheet.delete_column), glyph="minus", level=1)])
-        self.table_merge_btn = tool("Unir celdas", "Unir a lo ancho las celdas elegidas de cada fila",
+        self.table_merge_btn = tool("Unir celdas", "Unir las celdas elegidas en una: a lo ancho, a lo alto o un rectángulo",
                                     lambda: self.on_sheet(self.sheet.merge_cells), glyph="join", level=1)
-        self.table_split_btn = tool("Separar celdas", "Separar la celda unida del cursor en sus columnas",
+        self.table_split_btn = tool("Separar celdas", "Separar la celda unida del cursor en sus celdas",
                                     lambda: self.on_sheet(self.sheet.split_cell), glyph="split", level=1)
         self.table_valign_btn, _ = menu_tool(
             "Alinear en la celda ▾", "Alineación vertical del texto dentro de la celda", [
@@ -825,7 +825,7 @@ class RibbonMixin:
         self.table_head_btn.setChecked(head)
         self.table_merge_btn.setEnabled(self.sheet.merge_span() is not None)
         cell = table.cellAt(self.sheet.textCursor())
-        self.table_split_btn.setEnabled(cell.isValid() and cell.columnSpan() > 1)
+        self.table_split_btn.setEnabled(cell.isValid() and (cell.columnSpan() > 1 or cell.rowSpan() > 1))
         for code, action in self.table_style_actions.items():
             action.setChecked(code == style)
 

@@ -56,6 +56,56 @@ def test_faithful_tables_group_new_rows_and_keep_source_anchors():
     assert not convert.check_epub(out), convert.check_epub(out)
 
 
+def test_faithful_table_rowspan_keeps_the_anchor_on_its_own_row():
+    src = sigil_epub(TMP / "sigil-tabla-alta.epub")
+    book = convert.analyze(src)
+    k = next(k for k, b in enumerate(book.blocks) if b.html == "Quinto párrafo.")
+    convert.edit_section(book, k, k, "<tabla alto-2>A | B", exact=True)
+    convert.edit_section(book, k + 1, k + 2, "<tabla>C", exact=True)
+    out = TMP / "sigil-tabla-alta-editada.epub"
+    convert.write_epub(book, faithful_chapters(book), out, style=convert.ORIGINAL, contents=False)
+    ns = {"h": "http://www.w3.org/1999/xhtml"}
+    root = ET.fromstring(epub_file(out, "OEBPS/Text/capitulo02.xhtml", marks=True))
+    first, second = root.findall(".//h:table/h:tbody/h:tr", ns)
+    assert [(cell.text, cell.get("rowspan")) for cell in first] == [("A", "2"), ("B", None)]
+    assert len(second) == 1
+    mark = second[0].find("h:span", ns)
+    assert mark is not None and mark.get("id") == "pg9" and mark.tail == "C"
+    assert not convert.check_epub(out), convert.check_epub(out)
+
+
+def test_faithful_table_in_a_list_item_and_marks_with_their_namespace():
+    """Una fila que era un <li> va dentro de un <li> (un <ul> solo admite <li>), y la marca de página que se lleva a
+    la celda conserva el xmlns de su elemento: sin él, el XHTML no se podía leer."""
+    src = sigil_epub(TMP / "sigil-tabla-lista.epub")
+    with zipfile.ZipFile(src) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    page = files["OEBPS/Text/capitulo02.xhtml"].decode()
+    page = page.replace('<p><span epub:type="pagebreak" id="pg9" title="9"></span>Quinto párrafo.</p>',
+                        '<ul><li>Uno</li><li>Dos</li></ul>\n'
+                        '  <p xmlns:y="urn:y"><span y:kind="page" id="pg7"></span>Sexto.</p>')
+    files["OEBPS/Text/capitulo02.xhtml"] = page.encode()
+    with zipfile.ZipFile(src, "w") as z:
+        for n, data in files.items():
+            z.writestr(n, data, compress_type=zipfile.ZIP_STORED if n == "mimetype" else zipfile.ZIP_DEFLATED)
+    book = convert.analyze(src)
+    one = next(k for k, b in enumerate(book.blocks) if b.html == "Uno")
+    sixth = next(k for k, b in enumerate(book.blocks) if b.html == "Sexto.")
+    convert.edit_section(book, one, one + 1, "<tabla>Uno | 1", exact=True)
+    convert.edit_section(book, sixth, sixth + 1, "<tabla>Sexto | 6", exact=True)
+    out = TMP / "sigil-tabla-lista-editada.epub"
+    convert.write_epub(book, faithful_chapters(book), out, style=convert.ORIGINAL, contents=False)
+    text = epub_file(out, "OEBPS/Text/capitulo02.xhtml")
+    ns = {"h": "http://www.w3.org/1999/xhtml"}
+    root = ET.fromstring(text)  # sin el xmlns:y en la celda, falla aquí
+    items = root.findall(".//h:ul/h:li", ns)
+    assert len(items) == 2 and items[0].find("h:table", ns) is not None, text
+    assert not root.findall(".//h:ul/h:table", ns)
+    mark = next(e for e in root.iter() if e.get("id") == "pg7")
+    assert mark.get("{urn:y}kind") == "page"
+    assert not convert.check_epub(out), convert.check_epub(out)
+
+
 def test_faithful_index_drops_links_to_removed_anchors():
     """Un párrafo borrado en el editor se lleva su marca de página (<span epub:type="pagebreak" id="pg9">): su
     entrada de la lista de páginas del nav se quita, y la de un subtítulo borrado también (y su lista, vacía). Antes quedaban como

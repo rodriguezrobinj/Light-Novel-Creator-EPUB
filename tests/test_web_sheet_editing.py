@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 from lnc.motor import convert
 
@@ -348,6 +349,33 @@ def test_websheet_table_rows_show_their_cells_and_come_back_as_lines():
                           "token": ""}])
     assert websheet.lines_of(dumped) == ("<tabla cabecera alinear-ic sin-verticales>Nivel máximo | <i>5</i>"
                                          "\n\n<tabla>| x"), websheet.lines_of(dumped)
+
+
+def test_websheet_table_rowspans_keep_column_widths_and_covered_rows():
+    from lnc.editor import websheet
+    from lnc.qt import qtk
+
+    lines = ["<tabla alto-2 anchos-35-65>A|B", "<tabla>C", "Entre tablas.",
+             "<tabla unir-2 alto-2>Todo", "<tabla>"]
+    with with_chromium() as webview:
+        qtk.app()
+        view = webview.WebSheet()
+        try:
+            view.resize(500, 300)
+            view.show()
+            view.load_sheet({}, "hoja.xhtml", websheet.page(lines, {}))
+            assert wait_for(lambda: view.loaded)
+            assert websheet.lines_of(view.initial_dump, lines).split("\n\n") == lines
+            geometry = js(view, "(function(){var r=document.getElementById('lnc-sheet').children;"
+                          "var b=r[0].lastElementChild,c=r[1].lastElementChild,h=r[1].firstElementChild;"
+                          "return JSON.stringify([b.getBoundingClientRect().left,c.getBoundingClientRect().left,"
+                          "h.getAttribute('contenteditable'),r[4].childElementCount]);})()")
+            x_b, x_c, editable, cells = json.loads(geometry)
+            assert abs(x_b - x_c) < 1 and editable == "false" and cells == 1
+            dumped = js(view, "document.querySelectorAll('.lnc-cell')[2].textContent='C editada';window.lnc.dump()")
+            assert websheet.lines_of(dumped, lines).split("\n\n") == [lines[0], "<tabla>C editada", *lines[2:]]
+        finally:
+            view.close()
 
 
 def test_websheet_round_trip_and_editing_reach_the_book():
@@ -1399,3 +1427,48 @@ def test_websheet_ruby_menu_and_cancel_keeps_the_page():
         finally:
             QInputDialog.getText = orig_get
             window.close()
+
+
+def test_websheet_zebra_rows_are_marked_per_table():
+    """Hoja web: en una tabla «cebra» las filas pares de cuerpo llevan su fondo (data-lnc-par), contando desde cada
+    tabla como el EPUB; la marca no vuelve a la línea."""
+    from lnc.editor import websheet
+
+    lines = ["<tabla cabecera cebra>Campo | Valor", "<tabla cebra>A | 1", "<tabla cebra>B | 2",
+             "Entre medias.", "<tabla cebra>C | 3", "<tabla cebra>D | 4"]
+    page = websheet.page(lines, {})
+    rows = [chunk for chunk in page.split("\n") if 'class="tabla' in chunk]
+    assert ["data-lnc-par" in row for row in rows] == [False, False, True, False, True], rows
+    assert "p.tabla.cebra[data-lnc-par]" in websheet.markup.SHEET_CSS
+    dumped = json.dumps([{"tag": "p", "attrs": {"class": "tabla cebra", "data-lnc-par": "true"},
+                          "html": '<span class="lnc-cell">D</span><span class="lnc-bar" contenteditable="false"> | '
+                                  '</span><span class="lnc-cell">4</span>', "token": ""}])
+    assert websheet.lines_of(dumped) == "<tabla cebra>D | 4", websheet.lines_of(dumped)
+
+
+def test_websheet_dragging_a_column_edge_sets_the_widths():
+    """Hoja web: arrastrar el borde entre dos celdas ensancha la columna como en la hoja de Qt: la tabla guarda
+    «anchos-…» (con su deshacer) y la web la vuelve a enseñar así."""
+    drag = ("(function(){var c=document.querySelectorAll('#lnc-sheet p.tabla')[1].querySelectorAll('.lnc-cell');"
+            "var r=c[1].getBoundingClientRect(),y=r.top+r.height/2,x=r.left;"
+            "function ev(t,X,o){o.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,clientX:X,clientY:y,"
+            "button:0}))}ev('mousedown',x,c[1]);ev('mousemove',x+120,c[1]);ev('mouseup',x+120,c[1]);return 'ok'})()")
+    with with_chromium():
+        root, window = visible_window()
+        try:
+            from tests.helpers import editor_book
+            editor_book(window, 1)
+            ed = web_editor(window, 0)
+            ed.on_sheet(lambda: ed.sheet.set_table([["Atributo", "Valor"], ["Nivel", "7"]], head=True))
+            wait_for(lambda: not ed.web_busy and "Nivel" in (js(ed.web, "document.body.textContent") or ""), 15)
+            ed.activate_web()
+            wait_for(lambda: ed.web_on, 10)
+            done = js(ed.web, drag)
+            found = wait_for(lambda: re.search(r"anchos(-\d+)+", ed.sheet.content()), 15)
+            widths = found and found[0]
+            ed.win.done(0)
+        finally:
+            window.close()
+    assert done == "ok" and widths, (done, widths)
+    left, right = map(int, widths.split("-")[1:])
+    assert left > right and left + right == 100, widths

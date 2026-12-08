@@ -7,6 +7,7 @@ import html
 import re
 from dataclasses import replace
 from pathlib import Path
+from typing import NamedTuple
 
 from .memo import _memo
 from .model import Block
@@ -137,14 +138,16 @@ CELL_VALIGNS = {"a": "top", "m": "middle", "b": "bottom"}
 CELL_VALIGN = re.compile(r"vertical-[amb]+")
 # Celdas unidas a lo ancho: cuántas columnas ocupa cada celda de la fila («unir-2-1»).
 CELL_SPANS = re.compile(r"unir(?:-\d{1,2})+")
+CELL_ROWSPANS = re.compile(r"alto(?:-\d{1,9})+")
 TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|alinear-[icdj]+|vertical-[amb]+|unir(?:-\d{1,2})+|"
-                          r"anchos(?:-\d{1,3})+|" + "|".join(TABLE_OPTIONS) + "))*)>")
+                          + CELL_ROWSPANS.pattern + r"|anchos(?:-\d{1,3})+|" + "|".join(TABLE_OPTIONS) + "))*)>")
 
 
 def table_align(head=False, options=()):
     """Alineación (Block.align) de una fila de tabla: "table", "table-head" y sus opciones tras «:»."""
     chosen = ([o for o in TABLE_ALIGNS if o in options] + [o for o in options if CELL_ALIGN.fullmatch(o)][:1]
               + [o for o in options if CELL_VALIGN.fullmatch(o)][:1] + [o for o in options if CELL_SPANS.fullmatch(o)][:1]
+              + [o for o in options if CELL_ROWSPANS.fullmatch(o)][:1]
               + [o for o in TABLE_BORDERS if o in options] + [o for o in options if COL_WIDTHS.fullmatch(o)][:1]
               + [o for o in options if o in TABLE_STYLES][:1])
     return ("table-head" if head else "table") + (":" + " ".join(chosen) if chosen else "")
@@ -196,18 +199,84 @@ def spans_options(spans):
     return ["unir-" + "-".join(map(str, spans))] if any(s > 1 for s in spans) else []
 
 
-def cell_widths(options, count):
+def cell_rowspans(options, count):
+    """Filas que ocupa cada celda de la fila; las que faltan ocupan una."""
+    heights = next(([max(1, int(n)) for n in o.split("-")[1:]] for o in options if CELL_ROWSPANS.fullmatch(o)), [])
+    return (heights + [1] * count)[:count]
+
+
+def rowspans_options(heights):
+    """Omite los unos finales, que ya son el alto por defecto."""
+    end = max((i for i, height in enumerate(heights, 1) if height > 1), default=0)
+    return ["alto-" + "-".join(map(str, heights[:end]))] if end else []
+
+
+def table_row(body, options):
+    cells = table_cells(body)
+    return cells, cell_spans(options, len(cells)), cell_rowspans(options, len(cells))
+
+
+class TableCell(NamedTuple):
+    index: int | None
+    column: int
+    colspan: int
+    rowspan: int
+
+
+def table_grid(rows):
+    """Columnas, celdas propias y origen de posiciones ocupadas. Cada fila trae (celdas, anchos, altos)."""
+    grid, occupied = [], {}
+    for r, (cells, spans, heights) in enumerate(rows):
+        placed, col = [], 0
+        # Un cuerpo vacío solo necesita celda si al final queda una columna libre.
+        if cells != [""] or any(s > 1 for s in (*spans, *heights)):
+            for n in range(len(cells)):
+                span = spans[n] if n < len(spans) else 1
+                height = min(heights[n] if n < len(heights) else 1, len(rows) - r)
+                while any((r, c) in occupied for c in range(col, col + span)):
+                    col += 1
+                placed.append(TableCell(n, col, span, height))
+                for rr in range(r, r + height):
+                    for c in range(col, col + span):
+                        occupied[rr, c] = r, col
+                col += span
+        grid.append(placed)
+    cols = max((c + 1 for _, c in occupied), default=1)
+    for r, placed in enumerate(grid):
+        free = [c for c in range(cols) if (r, c) not in occupied]
+        if not placed and free and rows[r][0] == [""]:
+            placed.append(TableCell(0, free.pop(0), 1, 1))
+        placed.extend(TableCell(None, c, 1, 1) for c in free)
+        placed.sort(key=lambda cell: cell.column)
+    return cols, grid, occupied
+
+
+def table_rectangle(top, left, height, width, cells):
+    """Amplía la selección hasta incluir enteras las celdas que toca; None si abarca una sola."""
+    bottom, right = top + height, left + width
+    while True:
+        touched = [(r, c, h, w) for r, c, h, w in cells if r < bottom and c < right and r + h > top and c + w > left]
+        if len(touched) < 2:
+            return None
+        bounds = (min(r for r, _, _, _ in touched), min(c for _, c, _, _ in touched),
+                  max(r + h for r, _, h, _ in touched), max(c + w for _, c, _, w in touched))
+        if bounds == (top, left, bottom, right):
+            return top, left, bottom - top, right - left
+        top, left, bottom, right = bounds
+
+
+def cell_widths(options, count, *, placed=None, columns=None):
     """Suma los anchos de las columnas de cada celda para la hoja web, que muestra las filas por separado."""
-    spans = cell_spans(options, count)
-    total = sum(spans)
-    widths = col_widths(options, total) or ([100 / total] * total if total > count else None)
-    if not widths:
-        return [None] * count
-    out, at = [], 0
-    for span in spans:
-        out.append(round(sum(widths[at:at + span]), 2))
-        at += span
-    return out
+    if placed is None:
+        columns, (placed,), _ = table_grid([([None] * count, cell_spans(options, count), [])])
+        widths = col_widths(options, columns) or ([100 / columns] * columns if columns > count else None)
+        if not widths or not count:
+            return [None] * count
+    else:
+        widths = col_widths(options, columns) or [100 / columns] * columns
+        total = sum(widths)
+        widths = [100 * width / total for width in widths]
+    return [round(sum(widths[col:col + span]), 2) for _, col, span, _ in placed]
 
 
 def align_options(codes):
@@ -268,32 +337,36 @@ def table_parts(rows, marks=None, *, epub2=False):
     """Una pieza XHTML por fila (texto, cabecera, opciones), para colocar su sello y sus marcas de página."""
     if not rows:
         return []
-    parsed = []
-    for body, _, options in rows:
-        cells = table_cells(body)
-        count = len(cells)
-        parsed.append((cells, cell_spans(options, count), cell_aligns(options, count), cell_valigns(options, count)))
+    parsed = [table_row(body, options) for body, _, options in rows]
+    cols, grid, occupied = table_grid(parsed)
     head, options = rows[0][1:]
     # XHTML 1.1 exige al menos una fila de cuerpo si hay thead.
-    thead = head and (len(rows) > 1 or not epub2)
+    # Un alto que sale de la cabecera necesita compartir el grupo de filas con el cuerpo.
+    thead = head and (len(rows) > 1 or not epub2) and all(cell.rowspan == 1 for cell in grid[0])
     style = next((o for o in options if o in TABLE_STYLES), "")
-    cols = max(sum(spans) for _, spans, _, _ in parsed)
     widths = col_widths(options, cols) or [100 / cols] * cols
     columns = "".join(f'<col style="width: {width:.6g}%"/>' for width in widths)
     opening = f'<table class="tabla{" " + style if style else ""}"><colgroup>{columns}</colgroup>'
+    anchors = {}
+    if marks is not None:
+        for r, (placed, mark) in enumerate(zip(grid, marks)):
+            if mark:
+                # Una fila tapada conserva su ancla dentro de una celda que la abarca.
+                key = (r, placed[0].column) if placed else occupied[r, 0]
+                anchors[key] = anchors.get(key, "") + mark
     parts = []
-    for r, (cells, spans, codes, vcodes) in enumerate(parsed):
+    for r, ((cells, _, _), placed, (_, _, row_options)) in enumerate(zip(parsed, grid, rows)):
         first, last = r == 0, r == len(parsed) - 1
         tag = "th" if head and first else "td"
-        missing = cols - sum(spans)
-        rendered, col = [], 0
-        for cell, span, code, vcode in zip(cells + [""] * missing, spans + [1] * missing,
-                                           codes + "i" * missing, vcodes + "a" * missing):
+        codes, vcodes = cell_aligns(row_options, len(cells)), cell_valigns(row_options, len(cells))
+        rendered = []
+        for n, col, span, height in placed:
+            cell, code, vcode = (cells[n], codes[n], vcodes[n]) if n is not None else ("", "i", "a")
             colspan = f' colspan="{span}"' if span > 1 else ""
-            css = _cell_style(options, first, last, col == 0, col + span == cols, code, vcode)
-            mark = marks[r] if marks is not None and col == 0 else ""
-            rendered.append(f"<{tag}{colspan}{css}>{mark}{cell}</{tag}>")
-            col += span
+            rowspan = f' rowspan="{height}"' if height > 1 else ""
+            css = _cell_style(options, first, r + height == len(rows), col == 0, col + span == cols, code, vcode)
+            mark = anchors.get((r, col), "")
+            rendered.append(f"<{tag}{colspan}{rowspan}{css}>{mark}{cell}</{tag}>")
         body_number = r if head else r + 1
         stripe = ' class="par"' if style == "cebra" and body_number > 0 and body_number % 2 == 0 else ""
         part = f'<tr{stripe}>{"".join(rendered)}</tr>'

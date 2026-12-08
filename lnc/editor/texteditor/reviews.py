@@ -782,14 +782,13 @@ class ReviewsMixin:
             sub.addAction("Insertar columna a la derecha", lambda: run_table(lambda: self.sheet.insert_column(False)))
             sub.addAction("Eliminar columna", lambda: run_table(self.sheet.delete_column))
             sub.addSeparator()
-            # unir solo a lo ancho: en el EPUB cada fila es su propia tabla
             merge = sub.addAction("Unir celdas", lambda: self.on_sheet(
                 lambda: (self.sheet.merge_cells(), self.update_tools())))
             merge.setEnabled(sheet.merge_span() is not None)
-            merge.setToolTip("Elige dos o más celdas de una fila (con varias filas, une las de cada una)")
+            merge.setToolTip("Elige dos o más celdas seguidas: a lo ancho, a lo alto o un rectángulo")
             cell = editor.table_of(here.block()).cellAt(here)
             split = sub.addAction("Separar celdas", lambda: run_table(self.sheet.split_cell))
-            split.setEnabled(cell.columnSpan() > 1)
+            split.setEnabled(cell.columnSpan() > 1 or cell.rowSpan() > 1)
             sub.addSeparator()
             inside = sub.addMenu("Alinear en la celda")
             for label, code in (("Arriba", "a"), ("En medio", "m"), ("Abajo", "b")):
