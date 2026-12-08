@@ -9,7 +9,7 @@ from datetime import datetime
 
 import shiboken6
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QPalette, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QActionGroup, QColor, QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -759,22 +759,60 @@ class ReviewsMixin:
             menu.addAction("Quitar furigana", lambda: self.on_sheet(lambda: self.sheet.set_ruby(at, "")))
             menu.addSeparator()
         tbl = sheet.table_at(here.block())
-        if tbl:  # tabla de la hoja: editarla visualmente o quitarla entera
+        if tbl:  # tabla de la hoja: edición visual, quitar entera y submenú estructural/estilo
+            def run_table(fn):
+                def step():
+                    cur = self.sheet.textCursor()
+                    if not self.web_on and not (cur.hasSelection()
+                                                and cur.selectionStart() <= here.position() <= cur.selectionEnd()):
+                        self.sheet.setTextCursor(here)
+                    fn()
+                    self.update_tools()
+                self.on_sheet(step)
+
             menu.addAction("Editar tabla…", lambda t=tbl: self.table_dialog(t))
-            menu.addAction("Quitar tabla", lambda r=tbl[:2]: self.on_sheet(lambda: self.sheet.delete_table(r)))
+            menu.addAction("Quitar tabla", lambda r=tbl[:2]: self.on_sheet(
+                lambda: (self.sheet.delete_table(r), self.update_tools())))
+            sub = menu.addMenu("Tabla")
+            sub.addAction("Insertar fila arriba", lambda: run_table(lambda: self.sheet.insert_row(True)))
+            sub.addAction("Insertar fila abajo", lambda: run_table(lambda: self.sheet.insert_row(False)))
+            sub.addAction("Eliminar fila", lambda: run_table(self.sheet.delete_row))
+            sub.addSeparator()
+            sub.addAction("Insertar columna a la izquierda", lambda: run_table(lambda: self.sheet.insert_column(True)))
+            sub.addAction("Insertar columna a la derecha", lambda: run_table(lambda: self.sheet.insert_column(False)))
+            sub.addAction("Eliminar columna", lambda: run_table(self.sheet.delete_column))
+            sub.addSeparator()
             # unir solo a lo ancho: en el EPUB cada fila es su propia tabla
-            merge = menu.addAction("Unir celdas", lambda: self.on_sheet(self.sheet.merge_cells))
+            merge = sub.addAction("Unir celdas", lambda: self.on_sheet(
+                lambda: (self.sheet.merge_cells(), self.update_tools())))
             merge.setEnabled(sheet.merge_span() is not None)
             merge.setToolTip("Elige dos o más celdas de una fila (con varias filas, une las de cada una)")
             cell = editor.table_of(here.block()).cellAt(here)
-            split = menu.addAction("Separar celdas", lambda: self.on_sheet(self.sheet.split_cell))
+            split = sub.addAction("Separar celdas", lambda: run_table(self.sheet.split_cell))
             split.setEnabled(cell.columnSpan() > 1)
-            inside = menu.addMenu("Alinear en la celda")
+            sub.addSeparator()
+            inside = sub.addMenu("Alinear en la celda")
             for label, code in (("Arriba", "a"), ("En medio", "m"), ("Abajo", "b")):
-                inside.addAction(label, lambda c=code: self.on_sheet(lambda: self.sheet.valign_cells(c)))
+                inside.addAction(label, lambda c=code: run_table(lambda: self.sheet.valign_cells(c)))
             inside.addSeparator()
             inside.addAction("Centrado en medio (horizontal y vertical)",
-                             lambda: self.on_sheet(self.sheet.center_cells))
+                             lambda: run_table(self.sheet.center_cells))
+            sub.addSeparator()
+            head_act = sub.addAction("Primera fila de cabecera", lambda: run_table(self.sheet.toggle_head))
+            head_act.setCheckable(True)
+            head_act.setChecked(tbl[3])
+            borders_menu = sub.addMenu("Bordes")
+            for name in convert.BORDER_PRESETS:
+                borders_menu.addAction(name, lambda n=name: run_table(lambda: self.sheet.quick_borders(n)))
+            style_menu = sub.addMenu("Estilo")
+            style_group = QActionGroup(style_menu)
+            style_group.setExclusive(True)
+            cur_style = next((o for o in tbl[4] if o in convert.TABLE_STYLES), "")
+            for code, label in (("", "Normal"), *convert.TABLE_STYLES.items()):
+                act = style_menu.addAction(label, lambda s=code: run_table(lambda: self.sheet.set_table_style(s)))
+                act.setCheckable(True)
+                act.setChecked(cur_style == code)
+                style_group.addAction(act)
             menu.addSeparator()
         block = here.block()
         for name in editor.objects_of(block):

@@ -62,6 +62,12 @@ SHEET_CSS = ("""
 #lnc-sheet p.tabla.sin-arriba:not(p.tabla + p.tabla) { border-top: 0; }
 #lnc-sheet p.tabla.sin-horizontales:has(+ p.tabla) { border-bottom: 0; }
 #lnc-sheet p.tabla.sin-abajo:not(:has(+ p.tabla)) { border-bottom: 0; }
+/* Estilos de tabla: compacta y juego (cebra se omite porque cada fila es un párrafo independiente sin paridad) */
+#lnc-sheet p.tabla.compacta > .lnc-cell { font-size: 0.85em; padding: 0.1em 0.25em; }
+#lnc-sheet p.tabla.juego { background-color: #000000; color: #ffffff; border-color: #00219b; }
+#lnc-sheet p.tabla.juego:not(p.tabla + p.tabla) { border-top-color: #00219b; }
+#lnc-sheet p.tabla.juego > .lnc-cell ~ .lnc-cell { border-left-color: #00219b; }
+#lnc-sheet p.tabla.juego.cabecera { background-color: #001248; }
 html { background: #ffffff; } body { margin: 24px 36px !important; }
 """)
 

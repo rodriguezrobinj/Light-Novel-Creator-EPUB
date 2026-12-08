@@ -8,7 +8,7 @@ import re
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import (QBrush, QColor, QPalette, QPen, QTextBlockFormat, QTextCharFormat, QTextCursor,
-                           QTextFrameFormat, QTextLength, QTextTableFormat)
+                           QTextFormat, QTextFrameFormat, QTextLength, QTextTableFormat)
 from PySide6.QtWidgets import QApplication
 
 from lnc.motor import convert
@@ -18,6 +18,11 @@ from .formats import CANON, ORIGINAL, SOURCE, SPACE, TABLE_PAD, TABLE_ROW
 
 BORDER = QColor("#888888")
 HEAD_TINT = QColor(128, 128, 128, 40)  # la cabecera, como el gris de table.tabla th, en los dos temas
+ZEBRA_TINT = QColor(128, 128, 128, 18)  # filas pares de cuerpo en «cebra», igual en claro y oscuro
+GAME_BG = QColor("#000000")
+GAME_HEAD = QColor("#001248")
+GAME_BORDER = QColor("#00219b")
+GAME_INK = QColor("#ffffff")
 ALIGN_FLAGS = {"i": Qt.AlignmentFlag.AlignLeft, "c": Qt.AlignmentFlag.AlignHCenter,
                "d": Qt.AlignmentFlag.AlignRight, "j": Qt.AlignmentFlag.AlignJustify}
 _V = QTextCharFormat.VerticalAlignment
@@ -33,9 +38,34 @@ def table_of(block):
 
 
 def table_options(table):
-    """(cabecera, [bordes quitados de convert.TABLE_BORDERS y sus «anchos-…»]) de la tabla."""
+    """(cabecera, [bordes quitados de convert.TABLE_BORDERS, «anchos-…» y estilo]) de la tabla."""
     head, options = convert.table_options(table.format().property(TABLE_ROW) or "table")
     return head, convert.table_kept(options)
+
+
+def table_style(table):
+    """Estilo de la tabla (clave de convert.TABLE_STYLES), o "" si es el normal."""
+    return next((o for o in table_options(table)[1] if o in convert.TABLE_STYLES), "")
+
+
+def _whole_widths(widths):
+    """Redondea una lista de % a enteros positivos que suman 100."""
+    whole = [max(1, round(w)) for w in widths]
+    diff = 100 - sum(whole)
+    if diff > 0:
+        whole[whole.index(max(whole))] += diff
+    elif diff < 0:
+        for _ in range(-diff):
+            idx = max(range(len(whole)), key=lambda i: whole[i])
+            if whole[idx] > 1:
+                whole[idx] -= 1
+    return whole
+
+
+def _with_widths(options, widths):
+    """Sustituye «anchos-…» en options por widths (enteros que suman 100), o la quita si es None."""
+    kept = [o for o in options if not convert.COL_WIDTHS.fullmatch(o)]
+    return kept + ([convert.widths_option(_whole_widths(widths))] if widths else [])
 
 
 def column_widths(table):
@@ -149,22 +179,27 @@ def table_blocks(table):
 
 def style_table(table):
     """Aspecto de la tabla como en el EPUB (table.tabla de BASE_CSS): a lo ancho, columnas iguales, el gris de la
-    cabecera y solo los bordes que no quitó (sus opciones). El borde va en cada celda: con el de la tabla, Qt no
-    deja quitar uno."""
+    cabecera, el estilo (compacta, cebra, juego) y solo los bordes que no quitó (sus opciones). El borde va en cada
+    celda: con el de la tabla, Qt no deja quitar uno."""
     head, borders = table_options(table)
+    style = next((o for o in borders if o in convert.TABLE_STYLES), "")
+    compact, zebra, game = style == "compacta", style == "cebra", style == "juego"
     rows, cols = table.rows(), table.columns()
     fmt = table.format()
     fmt.setBorder(0)
     fmt.setBorderCollapse(True)
     fmt.setCellSpacing(0)
-    fmt.setCellPadding(TABLE_PAD / 2)
+    fmt.setCellPadding(TABLE_PAD / 4 if compact else TABLE_PAD / 2)
     fmt.setMargin(0)
     fmt.setTopMargin(SPACE / 2)  # pegada al párrafo de arriba parecía parte de él
     fmt.setBottomMargin(SPACE)
     fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100))
     fmt.setColumnWidthConstraints([QTextLength(QTextLength.Type.PercentageLength, w) for w in column_widths(table)])
     table.setFormat(fmt)
+    border_brush = QBrush(GAME_BORDER if game else BORDER)
     for r in range(rows):
+        body_number = r if head else r + 1
+        striped = zebra and body_number > 0 and body_number % 2 == 0
         for c in range(cols):
             cell = table.cellAt(r, c)
             if cell.row() != r or cell.column() != c:  # celda unida (pegada de fuera): la cuenta su primera
@@ -178,8 +213,22 @@ def style_table(table):
                 getattr(cf, f"set{side}Border")(0 if gone[side] else 1)
                 getattr(cf, f"set{side}BorderStyle")(QTextFrameFormat.BorderStyle.BorderStyle_None if gone[side]
                                                      else QTextFrameFormat.BorderStyle.BorderStyle_Solid)
-                getattr(cf, f"set{side}BorderBrush")(QBrush(BORDER))
-            cf.setBackground(QBrush(HEAD_TINT) if head and r == 0 else QBrush())
+                getattr(cf, f"set{side}BorderBrush")(border_brush)
+            if game:
+                cf.setBackground(QBrush(GAME_HEAD if head and r == 0 else GAME_BG))
+                cf.setForeground(QBrush(GAME_INK))
+            else:
+                cf.clearForeground()
+                if head and r == 0:
+                    cf.setBackground(QBrush(HEAD_TINT))
+                elif striped:
+                    cf.setBackground(QBrush(ZEBRA_TINT))
+                else:
+                    cf.setBackground(QBrush())
+            if compact:
+                cf.setProperty(QTextFormat.Property.FontSizeAdjustment, -1)
+            else:
+                cf.clearProperty(QTextFormat.Property.FontSizeAdjustment)
             cell.setFormat(cf)
 
 
@@ -358,6 +407,8 @@ class TableMixin:
             self._insert_table(cursor, lines)
         cursor.endEditBlock()
         self.setTextCursor(cursor)
+        if old is not None:
+            self._table_touched(old)
 
     @staticmethod
     def _options_format(table, head, borders):
@@ -473,9 +524,198 @@ class TableMixin:
         return True
 
     def _table_touched(self, table):
-        """Tras cambiar el formato de sus celdas (que no avisa como un texto): sus filas se vuelven a comparar."""
+        """Tras cambiar el formato de sus celdas (que no avisa como un texto): sus filas se vuelven a comparar y
+        se repinta su aspecto visual (cabecera, compacta, juego)."""
         self.forget(self.document(), table.firstPosition(), table.lastPosition() - table.firstPosition())
+        if self.look is not None and self.look.document() is self.document():
+            for block in table_blocks(table):
+                self.look.rehighlightBlock(block)
         self.viewport().update()
+
+    def insert_row(self, above=False):
+        """Inserta una fila vacía encima (above=True) o debajo de la del cursor, copiando la alineación de la vecina.
+        Un deshacer. True si actuó."""
+        cursor = self.textCursor()
+        table = table_of(cursor.block())
+        if table is None:
+            return False
+        cell = table.cellAt(cursor)
+        row, col = cell.row(), cell.column()
+        at = row if above else row + 1
+        ref = [table.cellAt(row, c) for c in range(table.columns())]
+        codes = [cell_letter(c) for c in ref]
+        vcodes = [cell_vletter(c) for c in ref]
+        source = source_of(table.cellAt(row, 0).firstCursorPosition().block())
+        cursor.beginEditBlock()
+        table.insertRows(at, 1)
+        for c, (code, vcode) in enumerate(zip(codes, vcodes)):
+            new_cell = table.cellAt(at, c)
+            set_valign(new_cell, vcode)
+            first = new_cell.firstCursorPosition()
+            f = QTextBlockFormat()
+            f.setAlignment(ALIGN_FLAGS[code])
+            if c == 0 and source is not None:
+                f.setProperty(SOURCE, source)
+            first.setBlockFormat(f)
+        style_table(table)
+        cursor.setPosition(table.cellAt(at, col).firstPosition())
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self._table_touched(table)
+        return True
+
+    def delete_row(self):
+        """Elimina la fila del cursor; si es la última, quita la tabla entera. Un deshacer. True si actuó."""
+        cursor = self.textCursor()
+        table = table_of(cursor.block())
+        if table is None:
+            return False
+        if table.rows() <= 1:
+            self.delete_table()
+            return True
+        cell = table.cellAt(cursor)
+        row, col = cell.row(), cell.column()
+        cursor.beginEditBlock()
+        table.removeRows(row, 1)
+        style_table(table)
+        cursor.setPosition(table.cellAt(min(row, table.rows() - 1), min(col, table.columns() - 1)).firstPosition())
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self._table_touched(table)
+        return True
+
+    def insert_column(self, left=False):
+        """Inserta una columna vacía a la izquierda (left=True) o a la derecha de la del cursor, copiando la
+        alineación de su vecina y partiendo su ancho si la tabla lleva «anchos-…». Un deshacer."""
+        cursor = self.textCursor()
+        table = table_of(cursor.block())
+        if table is None:
+            return False
+        cell = table.cellAt(cursor)
+        row, old_cols = cell.row(), table.columns()
+        at = cell.column() if left else cell.column() + cell.columnSpan()
+        neighbour = cell.column() if left else at - 1
+        codes = [cell_letter(table.cellAt(r, neighbour)) for r in range(table.rows())]
+        vcodes = [cell_vletter(table.cellAt(r, neighbour)) for r in range(table.rows())]
+        sources = ([source_of(table.cellAt(r, 0).firstCursorPosition().block()) for r in range(table.rows())]
+                   if at == 0 else None)
+        head, options = table_options(table)
+        widths = convert.col_widths(options, old_cols)
+        if widths:
+            half = widths[neighbour] / 2
+            pair = [half, widths[neighbour] - half] if left else [widths[neighbour] - half, half]
+            options = _with_widths(options, widths[:neighbour] + pair + widths[neighbour + 1:])
+        cursor.beginEditBlock()
+        table.insertColumns(at, 1)
+        if widths:
+            table.setFormat(self._options_format(table, head, options))
+        for r, (code, vcode) in enumerate(zip(codes, vcodes)):
+            new_cell = table.cellAt(r, at)
+            if new_cell.column() != at:  # quedó dentro de una celda unida que cruza at
+                continue
+            set_valign(new_cell, vcode)
+            first = new_cell.firstCursorPosition()
+            f = QTextBlockFormat()
+            f.setAlignment(ALIGN_FLAGS[code])
+            if sources is not None and sources[r] is not None:
+                f.setProperty(SOURCE, sources[r])
+            first.setBlockFormat(f)
+        style_table(table)
+        cursor.setPosition(table.cellAt(row, at).firstPosition())
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self._table_touched(table)
+        return True
+
+    def delete_column(self):
+        """Elimina la columna del cursor; si es la última, quita la tabla entera. Si hay «anchos-…», reparte su %
+        proporcionalmente entre las demás. Un deshacer. True si actuó."""
+        cursor = self.textCursor()
+        table = table_of(cursor.block())
+        if table is None:
+            return False
+        if table.columns() <= 1:
+            self.delete_table()
+            return True
+        cell = table.cellAt(cursor)
+        row, col, old_cols = cell.row(), cell.column(), table.columns()
+        sources = ([source_of(table.cellAt(r, 0).firstCursorPosition().block()) for r in range(table.rows())]
+                   if col == 0 else None)
+        head, options = table_options(table)
+        widths = convert.col_widths(options, old_cols)
+        if widths:
+            rest = widths[:col] + widths[col + 1:]
+            total = sum(rest)
+            options = _with_widths(options, [w * 100 / total for w in rest] if total else [100 / len(rest)] * len(rest))
+        cursor.beginEditBlock()
+        table.removeColumns(col, 1)
+        if widths:
+            table.setFormat(self._options_format(table, head, options))
+        if sources is not None:
+            for r, source in enumerate(sources):
+                if source is not None:
+                    first = table.cellAt(r, 0).firstCursorPosition()
+                    f = first.blockFormat()
+                    f.setProperty(SOURCE, source)
+                    first.setBlockFormat(f)
+        style_table(table)
+        cursor.setPosition(table.cellAt(row, min(col, table.columns() - 1)).firstPosition())
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self._table_touched(table)
+        return True
+
+    def toggle_head(self):
+        """Activa o desactiva la primera fila como cabecera de la tabla del cursor. Un deshacer."""
+        table = table_of(self.textCursor().block())
+        if table is None:
+            return False
+        head, options = table_options(table)
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        table.setFormat(self._options_format(table, not head, options))
+        style_table(table)
+        edit.endEditBlock()
+        self._table_touched(table)
+        return True
+
+    def quick_borders(self, name):
+        """Aplica un juego rápido de bordes (convert.BORDER_PRESETS) a la tabla del cursor. Un deshacer."""
+        if name not in convert.BORDER_PRESETS:
+            return False
+        table = table_of(self.textCursor().block())
+        if table is None:
+            return False
+        head, options = table_options(table)
+        kept = [o for o in options if o not in convert.TABLE_BORDERS]
+        new_options = kept + list(convert.BORDER_PRESETS[name])
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        table.setFormat(self._options_format(table, head, new_options))
+        style_table(table)
+        edit.endEditBlock()
+        self._table_touched(table)
+        return True
+
+    def set_table_style(self, style=""):
+        """Cambia el estilo visual de la tabla del cursor (clave de convert.TABLE_STYLES, o "" para normal).
+        Un deshacer."""
+        style = style or ""
+        if style and style not in convert.TABLE_STYLES:
+            return False
+        table = table_of(self.textCursor().block())
+        if table is None:
+            return False
+        head, options = table_options(table)
+        kept = [o for o in options if o not in convert.TABLE_STYLES]
+        new_options = kept + ([style] if style else [])
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        table.setFormat(self._options_format(table, head, new_options))
+        style_table(table)
+        edit.endEditBlock()
+        self._table_touched(table)
+        return True
 
     def merge_span(self):
         """(tabla, fila primera, filas, columna primera, columnas) de las celdas elegidas si se pueden unir (dos o

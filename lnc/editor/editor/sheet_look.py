@@ -10,7 +10,7 @@ from lnc.qt.qtk import u16
 from .changes import Changes, group_changes, mark_changes, original_group, removed_pieces, settle, watch_groups
 from .document import _matches, block_lines, compared, deleted_paragraphs, format_spans, objects_of, plain_line, removed_text
 from .formats import BOOK_LOOK, FRAMED, FRAME_KIND, HEADING, LEVEL, MONO, NOTE, SIZES
-from .sheet_tables import table_of, table_options
+from .sheet_tables import GAME_INK, table_of, table_options
 
 REPAINT_BATCH = 40  # párrafos subrayados por tanda (Look._repaint)
 
@@ -234,13 +234,31 @@ class Look(QSyntaxHighlighter):
         if isinstance(block.userData(), Changes):
             block.userData().deleted = self.deleted.get(block.blockNumber()) if self.changes else None
         table = table_of(block)
-        if table is not None and table_options(table)[0] and table.cellAt(block.position()).row() == 0:
-            c, end = 0, at(len(text))  # la cabecera, en negrita sobre lo demás: solo se ve (como th en el EPUB)
-            while c < end:
-                base, stop = self.format(c), c + 1
-                while stop < end and self.format(stop) == base:
-                    stop += 1
-                f = QTextCharFormat(base)
-                f.setFontWeight(QFont.Weight.Bold)
-                self.setFormat(c, stop - c, f)
-                c = stop
+        if table is not None:
+            head, options = table_options(table)
+            style = next((o for o in options if o in convert.TABLE_STYLES), "")
+            is_head = head and table.cellAt(block.position()).row() == 0
+            if is_head or style in ("compacta", "juego"):
+                it = block.begin()
+                while not it.atEnd():
+                    frag = it.fragment()
+                    it += 1
+                    cf = frag.charFormat()
+                    if cf.isImageFormat():
+                        continue
+                    c = frag.position() - block.position()
+                    end = c + frag.length()
+                    keep_fg = cf.foreground().style() != Qt.BrushStyle.NoBrush
+                    while c < end:
+                        base, stop = self.format(c), c + 1
+                        while stop < end and self.format(stop) == base:
+                            stop += 1
+                        f = QTextCharFormat(base)
+                        if is_head:
+                            f.setFontWeight(QFont.Weight.Bold)
+                        if style == "compacta":
+                            f.setProperty(QTextFormat.Property.FontSizeAdjustment, -1)
+                        if style == "juego" and not keep_fg and base.foreground().style() == Qt.BrushStyle.NoBrush:
+                            f.setForeground(GAME_INK)
+                        self.setFormat(c, stop - c, f)
+                        c = stop

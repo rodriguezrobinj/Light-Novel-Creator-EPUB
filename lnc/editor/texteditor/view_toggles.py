@@ -103,7 +103,9 @@ class ViewTogglesMixin:
         if not on and self.painter_mode is not None:
             self.disarm_painter()
         keep = (self.undo_btn, self.redo_btn, self.edit_group)
-        for n in range(self.ribbon_pages.count() - 1):
+        for n in range(self.ribbon_pages.count()):
+            if self.ribbon_tabs.tabText(n) == "Vista":  # Vista sigue activa con el código; Tabla está al final
+                continue
             page = self.ribbon_pages.widget(n)
             page.setEnabled(True)
             for child in page.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):

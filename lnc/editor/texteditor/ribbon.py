@@ -5,7 +5,7 @@ import time
 
 import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLayout,
     QMenu, QSizePolicy, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget,
@@ -558,6 +558,64 @@ class RibbonMixin:
         self.side_btn.setChecked(True)
         group("Ventana", [tool("Concentración", "Modo concentración: solo la hoja a pantalla completa (F11)",
                                self.toggle_focus, icon="focus"), self.side_btn])
+
+        # Pestaña contextual: solo visible mientras el cursor esté dentro de una tabla (update_table_tab)
+        self.table_tab = tabs.count()
+        page("Tabla")
+        group("Filas y columnas",
+              [tool("Fila arriba", "Insertar una fila vacía encima de la del cursor",
+                    lambda: self.on_sheet(lambda: self.sheet.insert_row(True)), glyph="menu_open", level=1),
+               tool("Fila abajo", "Insertar una fila vacía debajo de la del cursor",
+                    lambda: self.on_sheet(lambda: self.sheet.insert_row(False)), glyph="menu", level=1),
+               tool("Eliminar fila", "Eliminar la fila del cursor (si es la última, quita la tabla)",
+                    lambda: self.on_sheet(self.sheet.delete_row), glyph="minus", level=1)],
+              [tool("Columna izq.", "Insertar una columna vacía a la izquierda de la del cursor",
+                    lambda: self.on_sheet(lambda: self.sheet.insert_column(True)), glyph="prev", level=1),
+               tool("Columna der.", "Insertar una columna vacía a la derecha de la del cursor",
+                    lambda: self.on_sheet(lambda: self.sheet.insert_column(False)), glyph="next", level=1),
+               tool("Eliminar col.", "Eliminar la columna del cursor (si es la última, quita la tabla)",
+                    lambda: self.on_sheet(self.sheet.delete_column), glyph="minus", level=1)])
+        self.table_merge_btn = tool("Unir celdas", "Unir a lo ancho las celdas elegidas de cada fila",
+                                    lambda: self.on_sheet(self.sheet.merge_cells), glyph="join", level=1)
+        self.table_split_btn = tool("Separar celdas", "Separar la celda unida del cursor en sus columnas",
+                                    lambda: self.on_sheet(self.sheet.split_cell), glyph="split", level=1)
+        self.table_valign_btn, _ = menu_tool(
+            "Alinear en la celda ▾", "Alineación vertical del texto dentro de la celda", [
+                ("Arriba", lambda: self.on_sheet(lambda: self.sheet.valign_cells("a"))),
+                ("En medio", lambda: self.on_sheet(lambda: self.sheet.valign_cells("m"))),
+                ("Abajo", lambda: self.on_sheet(lambda: self.sheet.valign_cells("b"))),
+                None,
+                ("Centrado en medio (horizontal y vertical)", lambda: self.on_sheet(self.sheet.center_cells)),
+            ])
+        group("Celdas", [self.table_merge_btn, self.table_split_btn], [self.table_valign_btn])
+        self.table_head_btn = tool("Cabecera", "Primera fila de cabecera (negrita y sombreada)",
+                                   lambda: self.on_sheet(self.sheet.toggle_head), True, icon="files")
+        self.table_borders_btn, _ = menu_tool(
+            "Bordes", "Bordes rápidos de la tabla",
+            [(name, lambda n=name: self.on_sheet(lambda: self.sheet.quick_borders(n)))
+             for name in convert.BORDER_PRESETS],
+            icon="frame")
+        self.table_style_btn, self.table_style_menu = menu_tool(
+            "Estilo", "Aspecto visual de la tabla en la hoja y en el EPUB", [], icon="style")
+        style_group = QActionGroup(self.table_style_menu)
+        style_group.setExclusive(True)
+        self.table_style_actions = {}
+        for code, label in (("", "Normal"), *convert.TABLE_STYLES.items()):
+            action = self.table_style_menu.addAction(
+                label, lambda s=code: (self.drop_ribbon(), self.on_sheet(lambda: self.sheet.set_table_style(s)),
+                                       self.focus_page(), self.update_tools()))
+            action.setCheckable(True)
+            action.setChecked(code == "")
+            style_group.addAction(action)
+            self.table_style_actions[code] = action
+        group("Formato", [self.table_head_btn, self.table_borders_btn, self.table_style_btn])
+        # pequeños, en dos filas: con botones grandes era la pestaña más ancha y la cinta no cabía en 1366 px
+        group("Tabla", [tool("Editar tabla…", "Editor visual de la tabla actual", self.table_dialog, glyph="table",
+                             level=1)],
+              [tool("Quitar tabla", "Quitar la tabla entera del texto",
+                    lambda: self.on_sheet(self.sheet.delete_table), glyph="close", level=1)])
+        tabs.setTabVisible(self.table_tab, False)
+
         for row in self.ribbon_rows:
             row.addStretch(1)
 
@@ -743,10 +801,37 @@ class RibbonMixin:
                                  True, "", self.toggle_focus),)
         return palette.show(self, extra=extra)
 
+    def update_table_tab(self):
+        """Muestra la pestaña contextual «Tabla» solo con el cursor dentro de una tabla y sincroniza sus controles."""
+        if not shiboken6.isValid(self.ribbon_tabs):
+            return
+        table = editor.table_of(self.sheet.textCursor().block())
+        in_table = table is not None
+        if not in_table and self.ribbon_tabs.currentIndex() == self.table_tab:
+            self.ribbon_tabs.setCurrentIndex(0)
+        if self.ribbon_tabs.isTabVisible(self.table_tab) != in_table:
+            self.ribbon_tabs.setTabVisible(self.table_tab, in_table)
+        if not in_table:
+            self.table_head_btn.setChecked(False)
+            self.table_merge_btn.setEnabled(False)
+            self.table_split_btn.setEnabled(False)
+            for code, action in self.table_style_actions.items():
+                action.setChecked(code == "")
+            return
+        head, _ = editor.table_options(table)
+        style = editor.table_style(table)
+        self.table_head_btn.setChecked(head)
+        self.table_merge_btn.setEnabled(self.sheet.merge_span() is not None)
+        cell = table.cellAt(self.sheet.textCursor())
+        self.table_split_btn.setEnabled(cell.isValid() and cell.columnSpan() > 1)
+        for code, action in self.table_style_actions.items():
+            action.setChecked(code == style)
+
     def update_tools(self):
         """La cinta sigue al cursor, como en Word: N y K marcadas si lo están, y el estilo del párrafo."""
         if not shiboken6.isValid(self.sheet) or not shiboken6.isValid(self.style):
             return
+        self.update_table_tab()
         if getattr(self, "web_on", False):
             st = self.web_state
             for button, key in ((self.bold_btn, "bold"), (self.italic_btn, "italic"), (self.underline_btn, "underline"),

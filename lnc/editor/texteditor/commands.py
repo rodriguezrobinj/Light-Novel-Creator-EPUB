@@ -243,6 +243,7 @@ class CommandsMixin:
             self.web_to_sheet(lambda: self.table_dialog(synced=True))
             return
         tables.show(self, existing or self.sheet.table_at())
+        self.update_tools()
 
     def note_dialog(self, note=None):
         """Nota al pie en un cuadro: nueva en el cursor o, con el cursor en una (o note), la de ahí. En la hoja va como

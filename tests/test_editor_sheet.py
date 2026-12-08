@@ -1170,7 +1170,9 @@ def test_editor_table_dialog_merges_cells_and_aligns_them_vertically():
         cursor = QTextCursor(ed.sheet.document().findBlockByNumber(2))
         ed.sheet.setTextCursor(cursor)
         menu = ed.mark_menu(ed.sheet.cursorRect(cursor).center())
-        actions = {a.text(): a for a in menu.actions()}
+        top = {a.text(): a for a in menu.actions()}
+        assert "Editar tabla…" in top and "Quitar tabla" in top and "Tabla" in top, list(top)
+        actions = {a.text(): a for a in top["Tabla"].menu().actions()}
         assert actions["Separar celdas"].isEnabled() and not actions["Unir celdas"].isEnabled(), list(actions)
         assert [a.text() for a in actions["Alinear en la celda"].menu().actions() if a.text()][-1].startswith("Centrado")
     finally:
@@ -2377,3 +2379,271 @@ def test_editor_ruby_keeps_neighbours_apart_and_adds_missing_reading():
     sheet.set_ruby(0, "kan")
     assert sheet.dumped() == '<ruby id="r"><i>漢</i><rt>kan</rt></ruby> fin', sheet.dumped()
     assert sheet.ruby_at(0)[2:] == ("漢", "kan"), sheet.ruby_at(0)
+
+
+def test_editor_table_direct_structural_ops_and_undo():
+    """Insertar/eliminar filas y columnas directamente en la hoja conserva alineaciones, reajusta «anchos-…»
+    sumando 100, quita la tabla al borrar la última fila/columna y se deshace cada cambio en un solo Ctrl+Z."""
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor.editor.sheet_tables import table_of
+
+    lines = ["Antes.", "<tabla cabecera alinear-ic anchos-40-60>A | B", "<tabla alinear-cd anchos-40-60>C | D", "Después."]
+    sheet = visual_sheet(list(enumerate(lines)))
+    doc = sheet.document()
+    base = sheet.content()
+
+    # insert_row(above=False) desde la fila 1 («C»): añade fila vacía con la alineación «cd» y anchos-40-60
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "C")))
+    assert sheet.insert_row(above=False)
+    assert sheet.content().split("\n\n") == [
+        "Antes.", "<tabla cabecera alinear-ic anchos-40-60>A | B", "<tabla alinear-cd anchos-40-60>C | D",
+        "<tabla alinear-cd anchos-40-60> | ", "Después."], sheet.content()
+    sheet.undo()
+    assert sheet.content() == base, sheet.content()
+
+    # insert_row(above=True) desde la fila 1 («C»)
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "C")))
+    assert sheet.insert_row(above=True)
+    assert sheet.content().split("\n\n") == [
+        "Antes.", "<tabla cabecera alinear-ic anchos-40-60>A | B", "<tabla alinear-cd anchos-40-60> | ",
+        "<tabla alinear-cd anchos-40-60>C | D", "Después."], sheet.content()
+    sheet.undo()
+    assert sheet.content() == base, sheet.content()
+
+    # insert_column(left=True) desde «A» (columna 0): parte 40 -> 20-20, copia alineación de columna 0 (i, c)
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "A")))
+    assert sheet.insert_column(left=True)
+    added_col = sheet.content().split("\n\n")
+    assert added_col == [
+        "Antes.", "<tabla cabecera alinear-iic anchos-20-20-60> | A | B",
+        "<tabla alinear-ccd anchos-20-20-60> | C | D", "Después."], added_col
+    widths = convert.col_widths(convert.table_options(convert.prefix_align(convert.split_prefix(added_col[1])[0]))[1], 3)
+    assert widths == [20, 20, 60] and sum(widths) == 100, widths
+    sheet.undo()
+    assert sheet.content() == base, sheet.content()
+
+    # delete_row desde la fila 1 («C»)
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "C")))
+    assert sheet.delete_row()
+    assert sheet.content().split("\n\n") == [
+        "Antes.", "<tabla cabecera alinear-ic anchos-40-60>A | B", "Después."], sheet.content()
+    sheet.undo()
+    assert sheet.content() == base, sheet.content()
+
+    # delete_column desde «B» (columna 1 de 40-60 -> queda 100) y en tabla de 3 columnas (20-20-60 -> 25-75)
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "A")))
+    assert sheet.insert_column(left=True)
+    before_del_col = sheet.content()
+    assert sheet.delete_column()  # el cursor está en la nueva columna 0 (20%): 20 y 60 -> 25 y 75
+    after_del_col = sheet.content().split("\n\n")
+    assert after_del_col == [
+        "Antes.", "<tabla cabecera alinear-ic anchos-25-75>A | B",
+        "<tabla alinear-cd anchos-25-75>C | D", "Después."], after_del_col
+    sheet.undo()
+    assert sheet.content() == before_del_col, sheet.content()
+    sheet.undo()
+    assert sheet.content() == base, sheet.content()
+
+    # Borrar la última fila o la última columna quita la tabla entera (un deshacer)
+    one_row = visual_sheet([(0, "Antes."), (1, "<tabla>Uno | Dos"), (2, "Después.")])
+    one_row.setTextCursor(QTextCursor(_cell_block(one_row.document(), "Uno")))
+    assert one_row.delete_row()
+    assert one_row.content() == "Antes.\n\nDespués.", one_row.content()
+    one_row.undo()
+    assert one_row.content() == "Antes.\n\n<tabla>Uno | Dos\n\nDespués.", one_row.content()
+
+    one_col = visual_sheet([(0, "Antes."), (1, "<tabla>Uno"), (2, "<tabla>Dos"), (3, "Después.")])
+    one_col.setTextCursor(QTextCursor(_cell_block(one_col.document(), "Uno")))
+    assert one_col.delete_column()
+    assert one_col.content() == "Antes.\n\nDespués.", one_col.content()
+    one_col.undo()
+    assert table_of(_cell_block(one_col.document(), "Uno")) is not None
+
+
+def test_editor_table_head_borders_and_style_round_trip():
+    """toggle_head, quick_borders y set_table_style cambian los prefijos del volcado, deshacen en un paso y
+    sobreviven a una recarga."""
+    from PySide6.QtGui import QTextCursor
+
+    lines = ["Antes.", "<tabla>A | B", "<tabla>C | D", "<tabla>E | F", "Después."]
+    sheet = visual_sheet(list(enumerate(lines)))
+    doc = sheet.document()
+    base = sheet.content()
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "A")))
+
+    assert sheet.toggle_head()
+    assert sheet.content().split("\n\n")[1:4] == ["<tabla cabecera>A | B", "<tabla>C | D", "<tabla>E | F"]
+    assert sheet.quick_borders("Solo fuera")
+    assert sheet.content().split("\n\n")[1:4] == [
+        "<tabla cabecera sin-horizontales sin-verticales>A | B",
+        "<tabla sin-horizontales sin-verticales>C | D",
+        "<tabla sin-horizontales sin-verticales>E | F",
+    ]
+    assert sheet.set_table_style("cebra")
+    styled = sheet.content().split("\n\n")
+    assert styled[1:4] == [
+        "<tabla cabecera sin-horizontales sin-verticales cebra>A | B",
+        "<tabla sin-horizontales sin-verticales cebra>C | D",
+        "<tabla sin-horizontales sin-verticales cebra>E | F",
+    ], styled
+
+    # Recarga idéntica
+    reloaded = visual_sheet(list(enumerate(styled)))
+    assert reloaded.content().split("\n\n") == styled, reloaded.content()
+
+    # Tres Ctrl+Z devuelven el estado inicial paso a paso
+    sheet.undo()
+    assert "cebra" not in sheet.content()
+    sheet.undo()
+    assert "sin-horizontales" not in sheet.content()
+    sheet.undo()
+    assert sheet.content() == base, sheet.content()
+
+
+def test_editor_table_styles_paint_in_qt_and_web_sheet():
+    """style_table pinta compacta (menor relleno y letra), cebra (filas pares tintadas) y juego (fondo negro, texto
+    blanco, bordes #00219b, cabecera #001248); SHEET_CSS tiene reglas para compacta y juego sin '<'."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCharFormat, QTextCursor, QTextFormat
+
+    from lnc.editor import editor, websheet
+    from lnc.editor.editor.formats import TABLE_PAD
+    from lnc.editor.editor.sheet_tables import ZEBRA_TINT, table_of
+
+    lines = ["Antes.", "<tabla cabecera>H1 | H2", "<tabla>R1 | 1", "<tabla>R2 | 2", "<tabla>R3 | 3"]
+    sheet = visual_sheet(list(enumerate(lines)))
+    doc = sheet.document()
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "H1")))
+    table = table_of(_cell_block(doc, "H1"))
+
+    # Normal: relleno normal, filas de cuerpo sin fondo fijo
+    assert table.format().cellPadding() == TABLE_PAD / 2
+    assert table.cellAt(2, 0).format().background().style() == Qt.BrushStyle.NoBrush
+
+    # Compacta: menor relleno y letra reducida en la celda y en el resaltado visual
+    assert sheet.set_table_style("compacta")
+    assert table.format().cellPadding() == TABLE_PAD / 4
+    assert table.cellAt(1, 0).format().property(QTextFormat.Property.FontSizeAdjustment) == -1
+    r1_fmts = [QTextCharFormat(r.format) for r in _cell_block(doc, "R1").layout().formats()]
+    assert any(f.property(QTextFormat.Property.FontSizeAdjustment) == -1 for f in r1_fmts), r1_fmts
+
+    # Cebra: fila 2 (2.ª fila de cuerpo) tintada con QColor(128, 128, 128, 18); filas 1 y 3 sin fondo
+    assert sheet.set_table_style("cebra")
+    assert table.format().cellPadding() == TABLE_PAD / 2
+    assert table.cellAt(1, 0).format().background().style() == Qt.BrushStyle.NoBrush
+    assert table.cellAt(2, 0).format().background().color() == ZEBRA_TINT
+    assert table.cellAt(3, 0).format().background().style() == Qt.BrushStyle.NoBrush
+
+    # Juego: cabecera #001248, cuerpo #000000, bordes #00219b, texto blanco sin ensuciar el volcado
+    assert sheet.set_table_style("juego")
+    head_cf = table.cellAt(0, 0).format().toTableCellFormat()
+    body_cf = table.cellAt(1, 0).format().toTableCellFormat()
+    assert head_cf.background().color().name() == "#001248"
+    assert body_cf.background().color().name() == "#000000"
+    assert body_cf.topBorderBrush().color().name() == "#00219b"
+    assert body_cf.foreground().color().name() == "#ffffff"
+    r1_fmts = [QTextCharFormat(r.format) for r in _cell_block(doc, "R1").layout().formats()]
+    assert any(f.foreground().color().name() == "#ffffff" for f in r1_fmts), r1_fmts
+    assert "<span" not in sheet.content() and "<tabla juego>R1 | 1" in sheet.content(), sheet.content()
+
+    # Volver a normal limpia color, fondo y tamaño
+    assert sheet.set_table_style("")
+    assert table.cellAt(1, 0).format().background().style() == Qt.BrushStyle.NoBrush
+    assert not table.cellAt(1, 0).format().hasProperty(QTextFormat.Property.ForegroundBrush)
+    r1_fmts = [QTextCharFormat(r.format) for r in _cell_block(doc, "R1").layout().formats()]
+    assert not any(f.foreground().color().name() == "#ffffff" for f in r1_fmts), r1_fmts
+
+    # Hoja web: reglas CSS para compacta y juego, sin '<' en SHEET_CSS y XHTML válido
+    assert "<" not in websheet.SHEET_CSS
+    assert "p.tabla.compacta" in websheet.SHEET_CSS and "p.tabla.juego" in websheet.SHEET_CSS
+    assert "#00219b" in websheet.SHEET_CSS and "#001248" in websheet.SHEET_CSS
+    xhtml = websheet.page(["<tabla cabecera juego>H1 | H2", "<tabla compacta>R1 | 1"], {})
+    ET.fromstring(xhtml)  # si hubiera '<' en SHEET_CSS o mal XHTML, fallaría al analizar
+
+
+def test_editor_table_context_menu_ribbon_tab_and_dialog_style():
+    """Clic derecho muestra «Editar tabla…», «Quitar tabla» y submenú «Tabla» (insertar fila, estilo…); la pestaña
+    contextual «Tabla» de la cinta solo se ve con el cursor en una tabla y vuelve a «Inicio» al salir; el diálogo
+    «Tabla…» trae el selector «Estilo» y lo aplica al volcado."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QTextCursor
+
+    root, window, ed = editor_on([
+        convert.Block("heading", 1, "Capítulo 1"),
+        convert.Block("p", 1, "Fuera."),
+        convert.Block("p", 1, "Atributo | Valor", align="table-head"),
+        convert.Block("p", 1, "Nivel | 1", align="table"),
+    ], [0])
+    try:
+        tabs = ed.ribbon_tabs
+        # Cursor fuera de la tabla: pestaña «Tabla» oculta
+        ed.sheet.setTextCursor(QTextCursor(_cell_block(ed.sheet.document(), "Fuera.")))
+        root.update()
+        assert tabs.tabText(ed.table_tab) == "Tabla"
+        assert not tabs.isTabVisible(ed.table_tab)
+
+        # Cursor dentro de la tabla: pestaña «Tabla» visible y controles sincronizados
+        cur = QTextCursor(_cell_block(ed.sheet.document(), "Nivel"))
+        ed.sheet.setTextCursor(cur)
+        root.update()
+        assert tabs.isTabVisible(ed.table_tab)
+        assert ed.table_head_btn.isChecked()
+        tabs.setCurrentIndex(ed.table_tab)
+        assert tabs.currentIndex() == ed.table_tab
+
+        # Al salir de la tabla estando en la pestaña «Tabla», vuelve a «Inicio» y se oculta
+        ed.sheet.setTextCursor(QTextCursor(_cell_block(ed.sheet.document(), "Fuera.")))
+        root.update()
+        assert not tabs.isTabVisible(ed.table_tab)
+        assert tabs.currentIndex() == 0
+
+        # Volver a la tabla y comprobar el menú contextual «Tabla»
+        cur = QTextCursor(_cell_block(ed.sheet.document(), "Nivel"))
+        ed.sheet.setTextCursor(cur)
+        root.update()
+        menu = ed.mark_menu(ed.sheet.cursorRect(cur).center())
+        top = {a.text(): a for a in menu.actions()}
+        assert "Editar tabla…" in top and "Quitar tabla" in top and "Tabla" in top, list(top)
+        sub = {a.text(): a for a in top["Tabla"].menu().actions() if a.text()}
+        for expected in ("Insertar fila arriba", "Insertar fila abajo", "Eliminar fila",
+                         "Insertar columna a la izquierda", "Insertar columna a la derecha", "Eliminar columna",
+                         "Unir celdas", "Separar celdas", "Alinear en la celda",
+                         "Primera fila de cabecera", "Bordes", "Estilo"):
+            assert expected in sub, (expected, list(sub))
+        assert sub["Primera fila de cabecera"].isCheckable() and sub["Primera fila de cabecera"].isChecked()
+        borders_sub = [a.text() for a in sub["Bordes"].menu().actions()]
+        assert borders_sub == list(convert.BORDER_PRESETS), borders_sub
+        style_sub = {a.text(): a for a in sub["Estilo"].menu().actions()}
+        assert list(style_sub) == ["Normal", *convert.TABLE_STYLES.values()], list(style_sub)
+        assert style_sub["Normal"].isChecked()
+
+        # Disparar «Insertar fila abajo» y «Estilo → Pantalla de juego» desde el menú contextual
+        sub["Insertar fila abajo"].trigger()
+        root.update()
+        assert len(ed.sheet.content().split("\n\n")) == 5, ed.sheet.content()
+        style_sub["Pantalla de juego"].trigger()
+        root.update()
+        lines = ed.sheet.content().split("\n\n")
+        assert lines[2] == "<tabla cabecera juego>Atributo | Valor", lines
+        assert lines[3] == "<tabla juego>Nivel | 1", lines
+        assert lines[4] == "<tabla juego> | ", lines
+        assert ed.table_style_actions["juego"].isChecked()
+
+        # Diálogo «Tabla…»: muestra «Pantalla de juego» y cambiar a «Compacta» llega al prefijo del volcado
+        def drive():
+            dlg = ed.table_window
+            style_box = dlg.parts["style"]
+            assert style_box.currentText() == "Pantalla de juego", style_box.currentText()
+            style_box.setCurrentText("Compacta")
+            dlg.parts["ok"].click()
+
+        QTimer.singleShot(0, drive)
+        ed.table_dialog()
+        lines = ed.sheet.content().split("\n\n")
+        assert lines[2] == "<tabla cabecera compacta>Atributo | Valor", lines
+        assert lines[3] == "<tabla compacta>Nivel | 1", lines
+        assert ed.table_style_actions["compacta"].isChecked()
+    finally:
+        ed.win.done(0)
+        window.close()
