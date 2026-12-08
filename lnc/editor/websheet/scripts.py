@@ -209,12 +209,18 @@ SHEET_JS = DIFF_JS + r"""
   function escaped(text) { return text.replace(/[<&>]/g, function (m) { return {'<':'&lt;','&':'&amp;','>':'&gt;'}[m]; }); }
   sheet.addEventListener('paste', function (e) {
     e.preventDefault();
-    var data = e.clipboardData, htmlText = data.getData('text/html'), paras = [[]], objects = 0;
+    var data = e.clipboardData, htmlText = data.getData('text/html'), plainText = data.getData('text/plain');
+    function pasteTable() {
+      lnc.pasted = JSON.stringify({clip: {html: htmlText, text: plainText}});
+      lnc.wanted = 'paste';
+    }
+    var paras = [[]], objects = 0;
     function cur() { return paras[paras.length - 1]; }
     function cut() { if (!Array.isArray(cur()) || cur().length) paras.push([]); }
     if (htmlText) {
       // Parser HTML aparte: la hoja es XHTML y box.innerHTML lanzaba SyntaxError con HTML5 del portapapeles
       var box = new DOMParser().parseFromString(htmlText.replace(/<!--[\s\S]*?-->/g, ''), 'text/html').body;
+      if (box.querySelector('table')) { pasteTable(); return; }
       (function walk(n) {
         Array.prototype.forEach.call(n.childNodes, function (c) {
           if (c.nodeType === 3) { cur().push(escaped(c.data.replace(/\r?\n/g, ' '))); return; }
@@ -236,7 +242,9 @@ SHEET_JS = DIFF_JS + r"""
         });
       })(box);
     } else {
-      data.getData('text/plain').split(/\r?\n/).forEach(function (line) { cut(); cur().push(escaped(line)); });
+      var rows = plainText.split(/\r\n?|\n/).filter(function (line) { return line.trim() || line.includes('\t'); });
+      if (rows.length && rows.every(function (line) { return line.includes('\t'); })) { pasteTable(); return; }
+      plainText.split(/\r?\n/).forEach(function (line) { cut(); cur().push(escaped(line)); });
     }
     var items = paras.filter(function (p) { return !Array.isArray(p) || p.join('').replace(/<[^>]*>/g, '').trim(); });
     if (items.length > 1 || objects) {
@@ -247,7 +255,7 @@ SHEET_JS = DIFF_JS + r"""
     } else if (items.length && htmlText) {
       document.execCommand('insertHTML', false, items[0].join(''));
     } else if (items.length) {
-      document.execCommand('insertText', false, data.getData('text/plain').split(/\r?\n/).filter(function (l) {
+      document.execCommand('insertText', false, plainText.split(/\r?\n/).filter(function (l) {
         return l.trim(); })[0]);
     }
   });
@@ -285,7 +293,7 @@ SHEET_JS = DIFF_JS + r"""
     // deshace allí; el sondeo lo recoge
     wanted: '',
     take: function () { var w = lnc.wanted; lnc.wanted = ''; return w; },
-    pasted: '',  // lo pegado que va a la hoja de Qt (paste): [{html} o {token}] en JSON
+    pasted: '',  // lo pegado que va a Qt: {clip} o [{html} o {token}] en JSON
     takePasted: function () { var p = lnc.pasted; lnc.pasted = ''; return p; },
     undo: function (redo) {
       var name = redo ? 'redo' : 'undo';

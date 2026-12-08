@@ -722,6 +722,42 @@ def test_websheet_clean_hr_newlines_spans_sources_and_zip_cache():
     assert head1 == head2 and body1 == body2
 
 
+def test_websheet_paste_creates_qt_tables():
+    from PySide6.QtGui import QTextTable
+
+    def paste(html_text, plain_text):
+        return ("(function(){var sheet=document.getElementById('lnc-sheet'); sheet.focus();"
+                "var p=Array.from(sheet.querySelectorAll('p')).find(e=>e.textContent.startsWith('Tercero'));"
+                "var r=document.createRange();r.selectNodeContents(p);r.collapse(false);"
+                "var s=getSelection();s.removeAllRanges();s.addRange(r);var dt=new DataTransfer();"
+                f"dt.setData('text/html', {json.dumps(html_text)});"
+                f"dt.setData('text/plain', {json.dumps(plain_text)});"
+                "sheet.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, cancelable: true}));"
+                "return 1})()")
+
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil pegar tablas.epub")
+        root, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k = next(c for c in window.book.candidates if window.book.blocks[c].title.startswith("Capítulo 1"))
+            ed = web_editor(window, k)
+            html_text = "<table><tr><th>Nombre</th><th>Nivel</th></tr><tr><td><b>Aria</b></td><td>5</td></tr></table>"
+            js(ed.web, paste(html_text, "Texto\ttabulado"))
+            assert wait_for(lambda: "<tabla><b>Aria</b> | 5" in ed.sheet.dumped() and not ed.web_busy, 10)
+            assert "<tabla cabecera>Nombre | Nivel" in ed.sheet.dumped()
+
+            js(ed.web, paste("", "Clase\tNivel\nMaga\t7"))
+            assert wait_for(lambda: "<tabla>Maga | 7" in ed.sheet.dumped() and not ed.web_busy, 10)
+            assert "<tabla>Clase | Nivel" in ed.sheet.dumped()
+            tables = [frame for frame in ed.sheet.document().rootFrame().childFrames() if isinstance(frame, QTextTable)]
+            assert [(table.rows(), table.columns()) for table in tables] == [(2, 2), (2, 2)]
+            ed.win.done(0)
+        finally:
+            window.close()
+
+
 def test_websheet_paste_html5_sanitizes_token_and_escapes_href():
     """Hoja web (XHTML): pegar HTML5 de navegador/Word (<meta>, <br>, &nbsp;, href con &) no falla con SyntaxError;
     un data-token externo sin .lnc-obj ni formato válido no inyecta marcas en la hoja."""

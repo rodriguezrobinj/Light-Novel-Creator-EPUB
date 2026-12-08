@@ -290,7 +290,7 @@ class WebMixin:
         self.sync_undo()  # también Rehacer: antes solo Deshacer seguía a la web
         if self.web_state.get("wants") in ("undo", "redo"):  # Ctrl+Z o Ctrl+Y sin nada que hacer en Chromium
             self.web_undo(self.web_state["wants"] == "redo")
-        if self.web_state.get("wants") == "paste":  # varios párrafos o una ilustración: los pega la hoja de Qt
+        if self.web_state.get("wants") == "paste":  # la hoja de Qt coloca tablas, varios párrafos e ilustraciones
             self.web.call("takePasted", done=self.web_paste)
         elif self.web_state.get("wants") == "paste_plain":
             self.do("paste_plain")
@@ -308,12 +308,19 @@ class WebMixin:
                 self.sheet.setTextCursor(QTextCursor(block))
 
     def web_paste(self, data):
-        """Lo pegado en la hoja web con varios párrafos o ilustraciones ([{html} o {token}]): Chromium lo dejaba
-        suelto fuera de los párrafos, o lo quitaba, y se perdía al volcar. Se pega en la hoja de Qt como allí (una
-        ilustración que ya está no se repite) y la web vuelve con el resultado."""
+        """Pega en Qt los párrafos, ilustraciones y tablas que la hoja web no inserta por sí sola."""
         try:
             items = json.loads(data or "[]")
         except ValueError:
+            return
+        clip = items.get("clip") if isinstance(items, dict) else None
+        if isinstance(clip, dict):
+            mime = QMimeData()
+            if clip.get("html"):
+                mime.setHtml(clip["html"])
+            if clip.get("text"):
+                mime.setText(clip["text"])
+            self.on_sheet(lambda: self.sheet.insertFromMimeData(mime))
             return
         lines = []
         for item in items if isinstance(items, list) else []:

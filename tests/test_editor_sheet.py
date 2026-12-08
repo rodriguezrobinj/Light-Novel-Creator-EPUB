@@ -401,6 +401,83 @@ def test_editor_pastes_html_with_italics():
     assert not sheet.objects(), sheet.objects()
 
 
+_TABLE_CLIP_HTML = (
+    "<p>Antes <i>del cuadro</i></p>"
+    "<table><tbody><tr><th>Nombre</th><th>Nivel</th></tr>"
+    "<tr><td><p><b>Aria | maga</b></p><p><i>Secundaria</i><br>nivel</p></td><td>5</td></tr>"
+    "<tr><td></td><td>7</td></tr>"
+    '<tr><td colspan="2">Total</td></tr></tbody></table>'
+    "<p>Después</p>"
+)
+_TABLE_CLIP_LINES = [
+    "Antes <i>del cuadro</i>",
+    "<tabla cabecera>Nombre | Nivel",
+    "<tabla><b>Aria / maga</b><br/><i>Secundaria</i><br/>nivel | 5",
+    "<tabla> | 7",
+    "<tabla unir-2>Total",
+    "Después",
+]
+
+
+def test_editor_converts_clipboard_tables_to_lines():
+    from lnc.editor import editor
+
+    assert editor.html_paste_lines(_TABLE_CLIP_HTML) == _TABLE_CLIP_LINES
+    assert editor.html_paste_lines(
+        '<table><thead><tr><td>Nombre</td><td align="right">Nivel</td></tr>'
+        '<tr><td>Aria</td><td>5</td></tr></thead></table><table><tr><td>Otra tabla</td></tr></table>'
+    ) == ["<tabla cabecera alinear-id>Nombre | Nivel", "<tabla>Aria | 5", "", "<tabla>Otra tabla"]
+    assert editor.tsv_paste_lines("Nombre\tNivel\nAria\t5") == ["<tabla>Nombre | Nivel", "<tabla>Aria | 5"]
+    assert editor.tsv_paste_lines("<b>\tAria | maga\t") == ["<tabla>&lt;b&gt; | Aria / maga | "]
+    for plain in ("Nombre\nNivel", "Nombre", "Nombre\tNivel\nAria"):
+        assert not editor.tsv_paste_lines(plain), plain
+
+
+def test_editor_pastes_html_table_with_one_undo():
+    from PySide6.QtCore import QMimeData
+    from PySide6.QtGui import QTextTable
+    from lnc.editor import editor
+
+    sheet = visual_sheet([(1, "Texto original")])
+    sheet.selectAll()
+    mime = QMimeData()
+    mime.setHtml(_TABLE_CLIP_HTML)
+    mime.setText("Texto\ttabulado")
+    sheet.insertFromMimeData(mime)
+
+    tables = [frame for frame in sheet.document().rootFrame().childFrames() if isinstance(frame, QTextTable)]
+    assert len(tables) == 1
+    table = tables[0]
+    assert (table.rows(), table.columns(), table.cellAt(3, 0).columnSpan()) == (4, 2, 2)
+    assert editor.dump(sheet.document()).split("\n\n") == _TABLE_CLIP_LINES
+
+    sheet.undo()
+    assert editor.dump(sheet.document()) == "Texto original"
+    assert not sheet.document().rootFrame().childFrames()
+
+
+def test_editor_pastes_tsv_and_keeps_text_inside_a_cell():
+    from PySide6.QtCore import QMimeData
+    from lnc.editor import editor
+
+    sheet = visual_sheet([])
+    mime = QMimeData()
+    mime.setText("Nombre\tNivel\nAria\t5")
+    sheet.insertFromMimeData(mime)
+    first = sheet.document().findBlockByNumber(1)
+    table = editor.table_of(first)
+    assert (table.rows(), table.columns()) == (2, 2)
+    assert sheet.dumped() == "<tabla>Nombre | Nivel\n\n<tabla>Aria | 5"
+
+    sheet.setTextCursor(table.cellAt(1, 0).lastCursorPosition())
+    mime.setHtml("<table><tr><td> nova</td><td>9</td></tr></table>")
+    sheet.insertFromMimeData(mime)
+    assert not table.childFrames()
+    assert sheet.dumped() == "<tabla>Nombre | Nivel\n\n<tabla>Arianova / 9 | 5"
+    sheet.undo()
+    assert sheet.dumped() == "<tabla>Nombre | Nivel\n\n<tabla>Aria | 5"
+
+
 def test_editor_sheet_actions_paste_and_undo():
     """Cursiva, negrita y título como en Word; Enter parte y el párrafo nuevo sigue apuntando a su bloque;
     unir deja un espacio; pegar de fuera trae solo texto; una ilustración no se duplica al pegarla."""
