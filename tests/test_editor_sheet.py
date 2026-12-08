@@ -2644,6 +2644,7 @@ def test_editor_table_context_menu_ribbon_tab_and_dialog_style():
     contextual «Tabla» de la cinta solo se ve con el cursor en una tabla y vuelve a «Inicio» al salir; el diálogo
     «Tabla…» trae el selector «Estilo» y lo aplica al volcado."""
     from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
     from PySide6.QtGui import QTextCursor
 
     root, window, ed = editor_on([
@@ -2665,6 +2666,8 @@ def test_editor_table_context_menu_ribbon_tab_and_dialog_style():
         ed.sheet.setTextCursor(cur)
         root.update()
         assert tabs.isTabVisible(ed.table_tab)
+        QApplication.processEvents()  # la fila de pestañas crece: se quedaba estrecha y desplazaba «Inicio»
+        assert tabs.width() >= tabs.sizeHint().width(), (tabs.width(), tabs.sizeHint().width())
         assert ed.table_head_btn.isChecked()
         tabs.setCurrentIndex(ed.table_tab)
         assert tabs.currentIndex() == ed.table_tab
