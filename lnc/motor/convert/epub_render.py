@@ -65,7 +65,12 @@ div.marco.cita p { text-align: center; }
 table.tabla { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }
 table.tabla td, table.tabla th { border: 1px solid #888888; padding: 0.2em 0.4em; text-align: left;
   vertical-align: top; text-indent: 0; font-size: 0.95em; overflow-wrap: break-word; word-wrap: break-word; }
-table.tabla th { background-color: #eeeeee; font-weight: bold; }
+table.tabla th { background-color: rgba(128, 128, 128, 0.16); font-weight: bold; }
+table.tabla.compacta td, table.tabla.compacta th { font-size: 0.85em; padding: 0.1em 0.25em; }
+table.tabla.cebra tr.par td { background-color: rgba(128, 128, 128, 0.07); }
+table.tabla.juego { background-color: #000000; color: #ffffff; }
+table.tabla.juego td, table.tabla.juego th { border-color: #00219b; color: #ffffff; }
+table.tabla.juego th { background-color: #001248; }
 p.status { text-indent: 0; text-align: center; font-family: sans-serif; font-size: 0.9em; margin: 0.8em 8%;
   padding: 0.4em; border: 1px solid #888888; }
 p.status + p.status { margin-top: -0.85em; border-top: 0; }

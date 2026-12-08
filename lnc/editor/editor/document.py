@@ -252,7 +252,10 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
             from . import sheet_tables
             if sheet_tables.table_of(cursor.block()) is None:  # dentro de una celda va su texto, sin otra tabla
                 done = i
-                while done + 1 < len(lines) and convert.split_prefix(lines[done + 1][1])[0].startswith("<tabla"):
+                while done + 1 < len(lines):
+                    next_align = align_of(lines[done + 1][1])
+                    if not next_align.startswith("table") or convert.table_options(next_align)[0]:
+                        break
                     done += 1
                 sheet_tables.build_table(cursor, lines[i:done + 1], color, remember)
                 before, fresh = None, True  # el párrafo de detrás de la tabla, para la línea siguiente

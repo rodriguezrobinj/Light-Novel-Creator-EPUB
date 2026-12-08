@@ -819,6 +819,21 @@ def test_editor_tables_are_real_qt_tables_with_equal_columns_and_wrapping():
     assert editor.table_of(_cell_block(doc, "Antes.")) is None
 
 
+def test_editor_table_header_starts_a_new_table():
+    """Una cabecera separa dos tablas contiguas y las opciones de cada una siguen con ella."""
+    from lnc.editor.editor.sheet_tables import table_of, table_options
+
+    lines = ["<tabla compacta>A | B", "<tabla cabecera cebra>C | D", "<tabla cebra>E | F"]
+    sheet = visual_sheet(list(enumerate(lines)))
+    doc = sheet.document()
+    first = table_of(_cell_block(doc, "A"))
+    second = table_of(_cell_block(doc, "C"))
+    assert first is not None and first.rows() == 1 and table_options(first) == (False, ["compacta"])
+    assert second is table_of(_cell_block(doc, "E")) and second.rows() == 2
+    assert table_options(second) == (True, ["cebra"])
+    assert sheet.content().split("\n\n") == lines
+
+
 def test_editor_ribbon_aligns_table_cells_not_the_row():
     """La cinta (Ctrl+E, Ctrl+D, justificar) en una tabla alinea la celda del cursor o las de la selección, no la
     fila ni la tabla: las demás celdas, los bordes y el resto de filas no cambian. Un deshacer."""
@@ -974,8 +989,9 @@ def test_editor_table_columns_widen_by_dragging_their_edge():
     assert with_row == "<tabla anchos-70-30> | ", with_row
     assert edited == lines[1:3], edited
     assert undone == before, undone
-    epub = convert.table_row("Nivel | 1", options=["anchos-70-30"])
-    assert '<td style="width: 70%">Nivel</td><td style="width: 30%">1</td>' in epub, epub
+    epub = convert.table_parts([("Nivel | 1", False, ["anchos-70-30"])])[0]
+    assert '<colgroup><col style="width: 70%"/><col style="width: 30%"/></colgroup>' in epub, epub
+    assert "<td>Nivel</td><td>1</td>" in epub, epub
     assert convert.prefix_align("<tabla sin-verticales anchos-25-75>") == "table:sin-verticales anchos-25-75"
     assert convert.col_widths(["anchos-25-75"], 3) is None  # otro número de columnas: iguales
 
@@ -1025,15 +1041,15 @@ def test_editor_table_borders_and_alignment_in_the_sheet():
 
 
 def test_table_merged_cells_and_vertical_alignment_reach_the_epub_and_the_web():
-    """Celdas unidas («unir-2-1»: columnas de cada celda) y alineación vertical («vertical-m»): cada fila del EPUB es
-    su propia tabla, así que la unida lleva el ancho de sus columnas; la hoja web, su flex-grow y su align-content."""
+    """La unión y la alineación vertical llegan al XHTML como colspan y a la hoja web como flex-grow."""
     from lnc.editor.websheet import markup
 
-    row = convert.table_row("A | B", options=["unir-2-1", "vertical-m"])
-    assert row == ('<table class="tabla"><tr><td style="width: 66.67%; vertical-align: middle">A</td>'
-                   '<td style="width: 33.33%">B</td></tr></table>'), row
-    whole = convert.table_row("Todo", options=["unir-3", "anchos-20-30-50"])
-    assert whole == '<table class="tabla"><tr><td style="width: 100%">Todo</td></tr></table>', whole
+    row = convert.table_parts([("A | B", False, ["unir-2-1", "vertical-m"])])[0]
+    assert '<tr><td colspan="2" style="vertical-align: middle">A</td><td>B</td></tr>' in row, row
+    whole = convert.table_parts([("Todo", False, ["unir-3", "anchos-20-30-50"])])[0]
+    assert [c.get("style") for c in ET.fromstring(whole).findall("colgroup/col")] == [
+        "width: 20%", "width: 30%", "width: 50%"]
+    assert '<tr><td colspan="3">Todo</td></tr>' in whole, whole
     assert convert.cell_widths(["unir-1-2", "anchos-20-30-50"], 2) == [20, 80]
     assert convert.cell_widths([], 3) == [None] * 3  # sin unir: como dice el CSS (la salida de siempre)
     prefix = "<tabla cabecera alinear-c vertical-mb unir-2-1 sin-arriba anchos-50-50>"
@@ -1109,12 +1125,13 @@ def test_editor_table_dialog_merges_cells_and_aligns_them_vertically():
     """«Tabla…»: «Unir» junta las celdas elegidas de cada fila con sus textos, «Separar» las suelta, «En vertical»
     alinea a lo alto; la vista previa las une con colspan y al aplicar llegan a la hoja. El clic derecho en la tabla
     ofrece «Unir celdas», «Separar celdas» y «Alinear en la celda»."""
-    from PySide6.QtCore import QTimer
-    from PySide6.QtGui import QTextCursor
+    from PySide6.QtCore import QTimer, Qt
+    from PySide6.QtGui import QTextCharFormat, QTextCursor, QTextFrameFormat
     from PySide6.QtWidgets import QTableWidgetSelectionRange
 
     root, window, ed = editor_on([convert.Block("heading", 1, "Capítulo 1"), convert.Block("p", 1, "Antes."),
-                                  convert.Block("p", 1, "Nombre | Nivel | Clase", align="table-head"),
+                                  convert.Block("p", 1, "Nombre | Nivel | Clase",
+                                                align="table-head:sin-abajo anchos-30-20-50 cebra"),
                                   convert.Block("p", 1, "Ana | 5 | Maga", align="table")], [0])
     try:
         ed.sheet.setTextCursor(QTextCursor(ed.sheet.document().findBlockByNumber(2)))
@@ -1129,17 +1146,26 @@ def test_editor_table_dialog_merges_cells_and_aligns_them_vertically():
             grid.clearSelection()
             grid.setCurrentCell(1, 0)
             dlg.parts["valign"](1)  # «En medio»
+            dlg.parts["align"](2)  # «Derecha»
             assert dlg.parts["vletters"](1) == "ma", dlg.parts["vletters"](1)
             dlg.parts["unjoin"]()
             assert dlg.parts["spans"](1) == [1, 1, 1] and dlg.parts["read"]()[1] == ["Ana 5", "", "Maga"]
             dlg.parts["render"]()
-            assert "Nombre Nivel" in dlg.parts["preview"].toPlainText()
+            preview = dlg.parts["preview"].document()
+            table = preview.find("Nombre Nivel").currentTable()
+            assert table is not None and table.cellAt(0, 0).columnSpan() == 2
+            assert [w.rawValue() for w in table.format().columnWidthConstraints()] == [30, 20, 50]
+            assert preview.find("Ana 5").blockFormat().alignment() & Qt.AlignmentFlag.AlignRight
+            body_cell = table.cellAt(1, 0).format().toTableCellFormat()
+            assert body_cell.verticalAlignment() == QTextCharFormat.VerticalAlignment.AlignMiddle
+            assert body_cell.bottomBorderStyle() == QTextFrameFormat.BorderStyle.BorderStyle_None
             dlg.parts["ok"].click()
 
         QTimer.singleShot(0, drive)
         ed.table_dialog()
         lines = ed.sheet.content().split("\n\n")
-        assert lines[2:] == ["<tabla cabecera unir-2-1>Nombre Nivel | Clase", "<tabla vertical-m>Ana 5 |  | Maga"], lines
+        assert lines[2:] == ["<tabla cabecera unir-2-1 sin-abajo anchos-30-20-50 cebra>Nombre Nivel | Clase",
+                             "<tabla alinear-d vertical-m sin-abajo anchos-30-20-50 cebra>Ana 5 |  | Maga"], lines
 
         cursor = QTextCursor(ed.sheet.document().findBlockByNumber(2))
         ed.sheet.setTextCursor(cursor)
@@ -1186,9 +1212,9 @@ def test_editor_table_and_chapter_link_reach_the_epub():
                        contents=False, separator="Imagen del original")
     chapter1 = epub_file(faithful_out, "OEBPS/Text/capitulo01.xhtml")
     assert lines[:2] == ["Estado:", "<tabla cabecera>Columna 1 | Columna 2"], lines
-    assert "<table class=\"tabla\"><tr><th>Columna 1</th><th>Columna 2</th></tr></table>" in first, first
-    # la fila de debajo no repite la raya de arriba: dos tablas seguidas no juntan sus bordes y salía doble
-    assert '<td style="border-top: 0">Nivel</td>' in first and 'href="sec002.xhtml"' in first, first
+    assert first.count('<table class="tabla">') == 1, first
+    assert "<thead><tr><th>Columna 1</th><th>Columna 2</th></tr></thead>" in first, first
+    assert "<tr><td>Nivel</td><td>5</td></tr></tbody></table>" in first and 'href="sec002.xhtml"' in first, first
     assert not convert.check_epub(out), convert.check_epub(out)
     assert '<a href="capitulo02.xhtml">Tercero</a>' in chapter1, chapter1
 
@@ -1634,6 +1660,32 @@ def test_editor_set_text_redoes_only_what_changed():
     assert [editor.source_of(doc.findBlockByNumber(n)) for n in range(4)] == [1, 2, 3, 3]
 
 
+def test_editor_set_text_with_a_table_redoes_only_that_table():
+    """Un cambio en una celda (hoja web, código) rehace la tabla con sus párrafos vecinos, no el capítulo entero
+    (lento en capítulos largos); la tabla sigue siendo una sola."""
+    from lnc.editor import editor
+    sheet = visual_sheet([(1, "Uno."), (2, "Dos."), (3, "<tabla cabecera>A | B"), (4, "<tabla>1 | 2"), (5, "Tres."),
+                          (6, "Cuatro.")])
+    doc = sheet.document()
+    first, last = doc.firstBlock().revision(), doc.lastBlock().revision()
+    text = editor.dump(doc)
+    assert sheet.set_text(text.replace("1 | 2", "1 | 22"))
+    tables = {t.firstPosition() for b in range(doc.blockCount()) if (t := editor.table_of(doc.findBlockByNumber(b)))}
+    assert doc.firstBlock().revision() == first and doc.lastBlock().revision() == last
+    assert editor.dump(doc) == text.replace("1 | 2", "1 | 22") and len(tables) == 1, editor.dump(doc)
+    sheet.set_text(editor.dump(doc).replace("Tres.", "Tres bis."))  # el párrafo de detrás de la tabla
+    assert "1 | 22\n\nTres bis.\n\nCuatro." in editor.dump(doc), editor.dump(doc)
+    # una lista pegada a la tabla sigue siendo una sola al cambiar una celda (crecía por la tabla y la partía)
+    listed = visual_sheet([(1, "<tabla>A | B"), (2, "<lista decimal>Uno"), (3, "<lista decimal>Dos"), (4, "Fin.")])
+    ldoc = listed.document()
+    listed.set_text(editor.dump(ldoc).replace("A | B", "A | C"))
+    items = [b for n in range(ldoc.blockCount()) if (b := ldoc.findBlockByNumber(n)).textList() is not None]
+    assert len(items) == 2 and items[0].textList() == items[1].textList(), editor.dump(ldoc)
+    # en el EPUB, un hueco entre filas (una ilustración quitada) separa las tablas
+    rows = [(1, convert.Block("p", 1, "A | B", align="table")), (3, convert.Block("p", 1, "C | D", align="table"))]
+    assert [len(group) for table, group in convert.group_table_blocks(rows) if table] == [1, 1]
+
+
 def test_editor_inserts_new_pictures():
     """«Imagen» de la cinta (Insertar) y Ctrl+V de una imagen copiada o de archivos de imagen del Explorador ponen
     una imagen tras el párrafo; un Ctrl+Z la quita. Al aceptar es una ilustración nueva del libro, con su fila en la
@@ -2030,9 +2082,8 @@ def test_editor_visual_table_create_edit_templates_and_delete():
     from lnc.ventana import app
     from lnc.editor import editor
 
-    # celdas vacías conservadas en table_row
-    row_html = convert.table_row("Atributo |  | 10")
-    assert row_html == '<table class="tabla"><tr><td>Atributo</td><td></td><td>10</td></tr></table>', row_html
+    row_html = convert.table_parts([("Atributo |  | 10", False, [])])[0]
+    assert "<tr><td>Atributo</td><td></td><td>10</td></tr>" in row_html, row_html
 
     root, window, ed = editor_on([convert.Block("heading", 1, "Capítulo 1"),
                                   convert.Block("p", 1, "Antes."),
@@ -2173,14 +2224,14 @@ def test_editor_heading_looks_like_title_not_link():
         window.close()
 
 
-def test_table_row_closes_tags_in_each_cell():
+def test_table_cells_close_tags_in_each_cell():
     """Ctrl+B en una fila de tabla entera («<b>A | B</b>»): partida tal cual daba <td><b>A</td><td>B</b></td>, un
     XHTML roto que algunos lectores no abren. Cada celda cierra y reabre lo que cruza."""
-    row = convert.table_row("<b>A | <i>B | C</i></b> | D")
+    row = convert.table_parts([("<b>A | <i>B | C</i></b> | D", False, [])])[0]
     ET.fromstring(row)
-    assert row == ('<table class="tabla"><tr><td><b>A</b></td><td><b><i>B</i></b></td><td><b><i>C</i></b></td>'
-                   "<td>D</td></tr></table>"), row
-    assert convert.table_row("Nivel | 5", head=True) == '<table class="tabla"><tr><th>Nivel</th><th>5</th></tr></table>'
+    assert "<tr><td><b>A</b></td><td><b><i>B</i></b></td><td><b><i>C</i></b></td><td>D</td></tr>" in row, row
+    header = convert.table_parts([("Nivel | 5", True, [])])[0]
+    assert "<thead><tr><th>Nivel</th><th>5</th></tr></thead></table>" in header, header
 
 
 def test_table_options_reach_the_line_the_code_view_and_the_epub():
@@ -2198,12 +2249,15 @@ def test_table_options_reach_the_line_the_code_view_and_the_epub():
     assert convert.prefix_align("<tabla>") == "table" and convert.align_prefix("table") == "<tabla>"
     assert convert.split_prefix("<tabla derecha sin-abajo>A | B") == ("<tabla derecha sin-abajo>", "A | B")
     # fila del medio sin rayas entre filas ni columnas: solo los lados de fuera
-    middle = convert.table_row("A | B", False, ["sin-horizontales", "sin-verticales"], first=False, last=False)
-    assert middle == ('<table class="tabla"><tr><td style="border-top: 0; border-bottom: 0; border-right: 0">A</td>'
-                      '<td style="border-top: 0; border-bottom: 0; border-left: 0">B</td></tr></table>'), middle
-    ET.fromstring(middle)
-    last = convert.table_row("A", False, ["justificado", "sin-abajo"], first=False, last=True)
-    assert last == '<table class="tabla"><tr><td style="text-align: justify; border-top: 0; border-bottom: 0">A</td></tr></table>'
+    first, middle, last = convert.table_parts([
+        ("Inicio | B", False, ["sin-horizontales", "sin-verticales", "sin-abajo"]),
+        ("A | B", False, ["sin-arriba"]), ("Fin", False, ["justificado"]),
+    ])
+    assert middle == ('<tr><td style="border-top: 0; border-bottom: 0; border-right: 0">A</td>'
+                      '<td style="border-top: 0; border-bottom: 0; border-left: 0">B</td></tr>'), middle
+    assert '<td style="text-align: justify; border-top: 0; border-bottom: 0; border-right: 0">Fin</td>' in last, last
+    assert "border-top: 0" not in first
+    assert len(ET.fromstring(first + middle + last).findall("tbody/tr")) == 3
     # «Código HTML»: la clase con las opciones, y de vuelta la misma línea
     line = "<tabla cabecera centro sin-arriba>Nivel | 5"
     assert editor.to_code(line) == '<p class="tabla cabecera centro sin-arriba">Nivel | 5</p>'
@@ -2215,21 +2269,20 @@ def test_table_options_reach_the_line_the_code_view_and_the_epub():
     sheet.set_table([["Nivel", "5"], ["HP", "10"]], head=True, options=["derecha", "sin-izquierda"])
     lines = sheet.content().split("\n\n")
     assert lines[1:] == ["<tabla cabecera derecha sin-izquierda>Nivel | 5", "<tabla derecha sin-izquierda>HP | 10"], lines
-    assert sheet.table_at(sheet.document().findBlockByNumber(2))[3:] == (True, ["sin-izquierda"], ["dd", "dd"])
+    assert sheet.table_at(sheet.document().findBlockByNumber(2))[3:6] == (True, ["sin-izquierda"], ["dd", "dd"])
     # cada celda con la suya: «alinear-icd», una letra por celda
-    assert convert.table_row("A | B | C", False, ["alinear-icd"]) == (
-        '<table class="tabla"><tr><td>A</td><td style="text-align: center">B</td>'
-        '<td style="text-align: right">C</td></tr></table>')
+    row = convert.table_parts([("A | B | C", False, ["alinear-icd"])])[0]
+    assert ('<tr><td>A</td><td style="text-align: center">B</td><td style="text-align: right">C</td></tr>') in row, row
     assert convert.with_cell_aligns(["centro", "sin-abajo"], "cc") == ["sin-abajo", "centro"]
     assert convert.with_cell_aligns([], "ic") == ["alinear-ic"] and convert.with_cell_aligns([], "ii") == []
-    # el EPUB: cada celda con su estilo; la primera fila guarda su raya de arriba, la segunda no la repite
+    # Las dos filas conservan su alineación y comparten los bordes de la tabla.
     blocks = [convert.Block("heading", 1, "Capítulo 1")] + [
         convert.Block("p", 1, convert._inline(convert.split_prefix(x)[1]), align=editor.align_of(x)) for x in lines]
     out = TMP / "Tabla con formato.epub"
     convert.write_epub(convert.Book("Tablas", "", b"", blocks, [0]), [(0, "Capítulo 1")], out, contents=False)
     page = next(epub_file(out, n) for n in zipfile.ZipFile(out).namelist() if n.endswith("sec001.xhtml"))
     assert '<th style="text-align: right; border-left: 0">Nivel</th>' in page, page
-    assert '<td style="text-align: right; border-top: 0">10</td>' in page, page
+    assert '<td style="text-align: right">10</td>' in page, page
     assert not convert.check_epub(out), convert.check_epub(out)
 
 
