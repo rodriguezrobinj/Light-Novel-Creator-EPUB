@@ -1,4 +1,4 @@
-"""«Tabla…» del editor: la cuadrícula para escribir las celdas, unirlas a lo ancho, el formato (alineación del texto,
+"""«Tabla…» del editor: la cuadrícula para escribir y unir celdas, el formato (alineación del texto,
 también en vertical, y bordes) y la vista previa de cómo sale en el EPUB."""
 
 import html
@@ -6,7 +6,7 @@ import re
 
 import shiboken6
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QTextLength, QTextTable
+from PySide6.QtGui import QAbstractTextDocumentLayout, QColor, QFont, QPalette, QTextDocument, QTextLength, QTextOption, QTextTable
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -16,6 +16,9 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QPushButton,
     QSpinBox,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -49,6 +52,42 @@ QT_VALIGN = {"a": Qt.AlignmentFlag.AlignTop, "m": Qt.AlignmentFlag.AlignVCenter,
 BORDER_PRESETS = convert.BORDER_PRESETS
 
 
+class RichCell(QStyledItemDelegate):
+    """Pinta cada casilla con su cursiva y su negrita: antes se veían «<i>» y «<b>» en crudo. Al escribir en ella se
+    sigue editando el código, como en «Código HTML»."""
+
+    def paint(self, painter, option, index):
+        text = index.data() or ""
+        if "<" not in text and "&" not in text:
+            return super().paint(painter, option, index)
+        option = QStyleOptionViewItem(option)
+        self.initStyleOption(option, index)
+        option.text = ""
+        style = option.widget.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, option, painter, option.widget)
+        box = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, option.widget)
+        margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, option.widget) + 1  # el de Qt
+        box.adjust(margin, 0, -margin, 0)
+        doc = QTextDocument()
+        doc.setDefaultFont(option.font)
+        doc.setDocumentMargin(0)
+        doc.setDefaultTextOption(QTextOption(option.displayAlignment & Qt.AlignmentFlag.AlignHorizontal_Mask))
+        doc.setHtml(text)
+        doc.setTextWidth(box.width())
+        v = option.displayAlignment & Qt.AlignmentFlag.AlignVertical_Mask
+        top = box.top() + {Qt.AlignmentFlag.AlignVCenter: (box.height() - doc.size().height()) / 2,
+                           Qt.AlignmentFlag.AlignBottom: box.height() - doc.size().height()}.get(v, 0)
+        context = QAbstractTextDocumentLayout.PaintContext()
+        selected = option.state & QStyle.StateFlag.State_Selected
+        role = QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
+        context.palette.setColor(QPalette.ColorRole.Text, option.palette.color(role))
+        painter.save()
+        painter.translate(box.left(), max(top, box.top()))
+        painter.setClipRect(0, 0, box.width(), box.height())
+        doc.documentLayout().draw(painter, context)
+        painter.restore()
+
+
 def show(ed, found=None):
     """Crea una tabla tras el párrafo del cursor o, con found (Sheet.table_at), cambia o quita esa. Un deshacer."""
     win = Dialog(ed.win)
@@ -61,6 +100,7 @@ def show(ed, found=None):
     init_aligns = found[5] if found else []
     init_valigns = found[6] if found else []
     init_spans = found[7] if found else None
+    init_heights = found[8] if found else None
     columns, rows = QSpinBox(), QSpinBox()
     columns.setRange(1, 8)
     rows.setRange(1, 40)
@@ -76,6 +116,7 @@ def show(ed, found=None):
     grid = QTableWidget(len(init_rows), 1)
     grid.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     grid.setAlternatingRowColors(True)
+    grid.setItemDelegate(RichCell(grid))
     grid.setStyleSheet(f"QTableWidget {{ gridline-color: {colors['line']}; }}")  # el tema las esconde
 
     # Formato: alineación de las celdas elegidas (botones, uno a la vez) y cada borde que se ve (casillas)
@@ -107,17 +148,28 @@ def show(ed, found=None):
         flags = item.textAlignment() if item is not None else 0
         return next((code for code, qt in QT_VALIGN.items() if code != "a" and flags & qt == qt), "a")
 
+    def rectangles():
+        """Qt da el mismo tamaño en las posiciones tapadas; solo interesa el origen de cada rectángulo."""
+        cells, covered = [], set()
+        for r in range(grid.rowCount()):
+            for c in range(grid.columnCount()):
+                if (r, c) in covered:
+                    continue
+                height, width = grid.rowSpan(r, c), grid.columnSpan(r, c)
+                cells.append((r, c, height, width))
+                if height > 1 or width > 1:
+                    covered.update((rr, cc) for rr in range(r, r + height) for cc in range(c, c + width))
+        return cells
+
     def starts(r):
-        """Columnas donde empieza cada celda de la fila r: una unida tapa las de su derecha."""
-        out, c = [], 0
-        while c < grid.columnCount():
-            out.append(c)
-            c += max(1, grid.columnSpan(r, c))
-        return out
+        return [c for rr, c, _, _ in rectangles() if rr == r]
 
     def row_spans(r):
         """Columnas que ocupa cada celda de la fila r."""
         return [max(1, grid.columnSpan(r, c)) for c in starts(r)]
+
+    def row_heights(r):
+        return [grid.rowSpan(r, c) for c in starts(r)]
 
     def letters(r):
         """Letras de alineación (convert.CELL_ALIGNS) de la fila r, una por celda."""
@@ -148,30 +200,32 @@ def show(ed, found=None):
         valigns.button(list(VALIGNS.values()).index(vletter(grid.currentItem()))).setChecked(True)
 
     def merge_chosen():
-        """Une las celdas elegidas de cada fila en una, con sus textos uno tras otro. Solo a lo ancho: en el EPUB
-        cada fila es su propia tabla."""
+        """Une el rectángulo elegido y separa los textos con saltos si abarca varias filas."""
         for box in grid.selectedRanges():
-            for r in range(box.topRow(), box.bottomRow() + 1):
-                begun = starts(r)
-                first = max(c for c in begun if c <= box.leftColumn())  # una unida que asoma entra entera
-                last = max(c for c in begun if c <= box.rightColumn())
-                end = last + max(1, grid.columnSpan(r, last))
-                if end - first < 2:
-                    continue
-                cells = [c for c in begun if first <= c < end]
-                text = " ".join(t for c in cells if (t := grid.item(r, c).text().strip()))
-                for c in cells[1:]:
-                    grid.item(r, c).setText("")
-                    grid.setSpan(r, c, 1, 1)
-                grid.item(r, first).setText(text)
-                grid.setSpan(r, first, 1, end - first)
+            cells = rectangles()
+            bounds = convert.table_rectangle(box.topRow(), box.leftColumn(), box.rowCount(), box.columnCount(), cells)
+            if bounds is None:
+                continue
+            top, left, height, width = bounds
+            texts = []
+            for r, c, h, w in cells:
+                if top <= r < top + height and left <= c < left + width:
+                    item = grid.item(r, c)
+                    if text := item.text().strip():
+                        texts.append(text)
+                    item.setText("")
+                    if h > 1 or w > 1:
+                        grid.setSpan(r, c, 1, 1)
+            grid.item(top, left).setText(("<br/>" if height > 1 else " ").join(texts))
+            grid.setSpan(top, left, height, width)
         redraw.start()
 
     def split_chosen():
-        """Separa las celdas unidas elegidas en sus columnas (el texto queda en la primera)."""
-        for item in chosen_items():
-            if item is not None and grid.columnSpan(item.row(), item.column()) > 1:
-                grid.setSpan(item.row(), item.column(), 1, 1)
+        """Separa las celdas unidas; el texto queda en la primera de cada unión."""
+        picked = [(item.row(), item.column()) for item in chosen_items() if item is not None]
+        for r, c, h, w in rectangles():
+            if (h > 1 or w > 1) and any(r <= rr < r + h and c <= cc < c + w for rr, cc in picked):
+                grid.setSpan(r, c, 1, 1)
         redraw.start()
 
     def set_row_spans(r, spans):
@@ -219,19 +273,20 @@ def show(ed, found=None):
             box.setValue(value)
             box.blockSignals(False)
 
-    def load_grid(data, has_head, spans=None):
-        """Las filas (una casilla por celda) y, con spans, cuántas columnas ocupa cada celda."""
-        spans = [(list(s) + [1] * len(row))[:len(row)] for row, s in zip(data, spans or [[]] * len(data))]
-        cols = max(1, max((sum(s) for s in spans), default=2))
+    def load_grid(data, has_head, spans=None, heights=None):
+        """Coloca las celdas propias de cada fila y aplica sus uniones."""
+        empty = [[] for _ in data]
+        cols, placed, _ = convert.table_grid(list(zip(data, spans or empty, heights or empty)))
         grid.clearSpans()
         grid.setRowCount(len(data))
         grid.setColumnCount(cols)
-        for r, row_vals in enumerate(data):
-            at = [sum(spans[r][:n]) for n in range(len(spans[r]))]
+        for r, cells in enumerate(placed):
+            values = {c: data[r][n] for n, c, _, _ in cells if n is not None}
             for c in range(cols):
-                n = at.index(c) if c in at else None
-                grid.setItem(r, c, QTableWidgetItem(row_vals[n] if n is not None else ""))
-            set_row_spans(r, spans[r])
+                grid.setItem(r, c, QTableWidgetItem(values.get(c, "")))
+            for _, c, w, h in cells:
+                if w > 1 or h > 1:
+                    grid.setSpan(r, c, h, w)
         sync_counts()
         head.setChecked(has_head)
         style_cells()
@@ -245,8 +300,6 @@ def show(ed, found=None):
         old_c = grid.columnCount()
         grid.setRowCount(rows.value())
         grid.setColumnCount(columns.value())
-        for r in range(grid.rowCount()):  # una unida no pasa de la última columna
-            set_row_spans(r, row_spans(r))
         for r in range(grid.rowCount()):
             for c in range(grid.columnCount()):
                 if grid.item(r, c) is None:
@@ -294,10 +347,13 @@ def show(ed, found=None):
         target = r + delta
         if r < 0 or not 0 <= target < grid.rowCount():
             return
+        if any(h > 1 and start <= max(r, target) and start + h > min(r, target) for start, _, h, _ in rectangles()):
+            return  # intercambiar una fila partiría las celdas altas que la atraviesan
         moved = row_spans(r), row_spans(target)
         for row in (r, target):
             for c in starts(row):
-                grid.setSpan(row, c, 1, 1)
+                if grid.columnSpan(row, c) > 1:
+                    grid.setSpan(row, c, 1, 1)
         for c in range(grid.columnCount()):  # las casillas enteras: con su alineación y sus uniones
             a, b = grid.takeItem(r, c), grid.takeItem(target, c)
             grid.setItem(r, c, b or QTableWidgetItem(""))
@@ -343,7 +399,7 @@ def show(ed, found=None):
     template.currentTextChanged.connect(apply_template)
     redraw = QTimer(win, singleShot=True, interval=0)  # muchos cambios seguidos, un solo repintado
     style_box.currentIndexChanged.connect(style_changed)
-    load_grid(init_rows, init_head, init_spans)
+    load_grid(init_rows, init_head, init_spans, init_heights)
     set_options(init_options)
     for r, (codes, vcodes) in enumerate(zip(init_aligns, init_valigns or [""] * len(init_aligns))):
         for c, code, vcode in zip(starts(r), codes, vcodes.ljust(len(codes), "a")):
@@ -364,8 +420,8 @@ def show(ed, found=None):
                           (del_c_btn, "Quitar la columna elegida"),
                           (bold_btn, "Negrita en las celdas elegidas (otra vez la quita)"),
                           (italic_btn, "Cursiva en las celdas elegidas (otra vez la quita)"),
-                          (merge_btn, "Unir a lo ancho las celdas elegidas de cada fila"),
-                          (split_btn, "Separar la celda unida elegida en sus columnas")):
+                          (merge_btn, "Unir las celdas elegidas en un rectángulo"),
+                          (split_btn, "Separar las celdas unidas elegidas")):
         btn.setToolTip(tip_text)
     presets = [_button(name, lambda n=name: preset(n)) for name in BORDER_PRESETS]
     ok = _button("Aplicar" if found else "Insertar", win.accept, "primary")
@@ -405,7 +461,8 @@ def show(ed, found=None):
         data, has_head, chosen = read_grid(), head.isChecked(), options()
         rows = [(" | ".join(re.sub(r"\s*\|\s*", " / ", c.replace("\n", " ").strip()) for c in row),
                  has_head and r == 0, chosen + convert.align_options(letters(r)) + convert.valign_options(vletters(r))
-                 + convert.spans_options(row_spans(r))) for r, row in enumerate(data)]
+                 + convert.spans_options(row_spans(r)) + convert.rowspans_options(row_heights(r)))
+                for r, row in enumerate(data)]
         cols = grid.columnCount()
         column_widths = convert.col_widths(chosen, cols) or [100 / cols] * cols
         game = table_style == "juego"
@@ -426,7 +483,7 @@ def show(ed, found=None):
                 shade = f' bgcolor="{shade}"' if shade else ""
                 return f'<{m[1]}{m[2] or ""}{shade} style="border: 1px solid {border}; {font}{style}">'
 
-            return re.sub(r'<(t[dh])( colspan="\d+")?(?: style="([^"]*)")?>', cell, row)
+            return re.sub(r'<(t[dh])((?: (?:colspan|rowspan)="\d+")*)(?: style="([^"]*)")?>', cell, row)
 
         cells = "".join(qt_row(part) for part in convert.table_parts(rows))
         padding = 2 if table_style == "compacta" else 4
@@ -519,5 +576,7 @@ def show(ed, found=None):
             data, has_head, chosen = read_grid(), head.isChecked(), options()
             codes = [letters(r) for r in range(grid.rowCount())]
             vcodes, spans = [vletters(r) for r in range(grid.rowCount())], [row_spans(r) for r in range(grid.rowCount())]
+            heights = [row_heights(r) for r in range(grid.rowCount())]
             ed.on_sheet(lambda: ed.sheet.set_table(data, head=has_head, replace=found[:2] if found else None,
-                                                   options=chosen, aligns=codes, valigns=vcodes, spans=spans))
+                                                   options=chosen, aligns=codes, valigns=vcodes, spans=spans,
+                                                   heights=heights))

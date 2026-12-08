@@ -424,6 +424,16 @@ def test_editor_converts_clipboard_tables_to_lines():
 
     assert editor.html_paste_lines(_TABLE_CLIP_HTML) == _TABLE_CLIP_LINES
     assert editor.html_paste_lines(
+        '<table><tr><td rowspan="2">A</td><td>B</td></tr><tr><td>C</td></tr></table>'
+    ) == ["<tabla alto-2>A | B", "<tabla>C"]
+    assert editor.html_paste_lines(
+        '<table><tr><td rowspan="2" colspan="2">A</td></tr><tr></tr></table>'
+    ) == ["<tabla unir-2 alto-2>A", "<tabla>"]
+    assert editor.html_paste_lines(
+        '<table><tbody><tr><td rowspan="0">A</td><td>B</td></tr><tr><td>C</td></tr></tbody>'
+        '<tbody><tr><td>D</td><td>E</td></tr></tbody></table>'
+    ) == ["<tabla alto-2>A | B", "<tabla>C", "<tabla>D | E"]
+    assert editor.html_paste_lines(
         '<table><thead><tr><td>Nombre</td><td align="right">Nivel</td></tr>'
         '<tr><td>Aria</td><td>5</td></tr></thead></table><table><tr><td>Otra tabla</td></tr></table>'
     ) == ["<tabla cabecera alinear-id>Nombre | Nivel", "<tabla>Aria | 5", "", "<tabla>Otra tabla"]
@@ -1199,9 +1209,7 @@ def test_editor_table_cells_merge_split_and_align_vertically():
 
 
 def test_editor_table_dialog_merges_cells_and_aligns_them_vertically():
-    """«Tabla…»: «Unir» junta las celdas elegidas de cada fila con sus textos, «Separar» las suelta, «En vertical»
-    alinea a lo alto; la vista previa las une con colspan y al aplicar llegan a la hoja. El clic derecho en la tabla
-    ofrece «Unir celdas», «Separar celdas» y «Alinear en la celda»."""
+    """«Tabla…» une el rectángulo, lo muestra en la vista previa y lo conserva al aplicar y volver a abrir."""
     from PySide6.QtCore import QTimer, Qt
     from PySide6.QtGui import QTextCharFormat, QTextCursor, QTextFrameFormat
     from PySide6.QtWidgets import QTableWidgetSelectionRange
@@ -1218,22 +1226,21 @@ def test_editor_table_dialog_merges_cells_and_aligns_them_vertically():
             grid = dlg.parts["table"]
             grid.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 1), True)  # dos filas, dos columnas
             dlg.parts["join"]()
-            assert dlg.parts["spans"](0) == [2, 1] and dlg.parts["spans"](1) == [2, 1]
-            assert dlg.parts["read"]() == [["Nombre Nivel", "Clase"], ["Ana 5", "Maga"]], dlg.parts["read"]()
+            merged = "Nombre<br/>Nivel<br/>Ana<br/>5"
+            assert dlg.parts["spans"](0) == [2, 1] and dlg.parts["spans"](1) == [1]
+            assert grid.rowSpan(0, 0) == 2 and dlg.parts["read"]() == [[merged, "Clase"], ["Maga"]]
             grid.clearSelection()
-            grid.setCurrentCell(1, 0)
+            grid.setCurrentCell(1, 2)
             dlg.parts["valign"](1)  # «En medio»
             dlg.parts["align"](2)  # «Derecha»
-            assert dlg.parts["vletters"](1) == "ma", dlg.parts["vletters"](1)
-            dlg.parts["unjoin"]()
-            assert dlg.parts["spans"](1) == [1, 1, 1] and dlg.parts["read"]()[1] == ["Ana 5", "", "Maga"]
+            assert dlg.parts["vletters"](1) == "m", dlg.parts["vletters"](1)
             dlg.parts["render"]()
             preview = dlg.parts["preview"].document()
-            table = preview.find("Nombre Nivel").currentTable()
-            assert table is not None and table.cellAt(0, 0).columnSpan() == 2
+            table = preview.find("Nombre").currentTable()
+            assert table is not None and table.cellAt(0, 0).columnSpan() == table.cellAt(0, 0).rowSpan() == 2
             assert [w.rawValue() for w in table.format().columnWidthConstraints()] == [30, 20, 50]
-            assert preview.find("Ana 5").blockFormat().alignment() & Qt.AlignmentFlag.AlignRight
-            body_cell = table.cellAt(1, 0).format().toTableCellFormat()
+            assert preview.find("Maga").blockFormat().alignment() & Qt.AlignmentFlag.AlignRight
+            body_cell = table.cellAt(1, 2).format().toTableCellFormat()
             assert body_cell.verticalAlignment() == QTextCharFormat.VerticalAlignment.AlignMiddle
             assert body_cell.bottomBorderStyle() == QTextFrameFormat.BorderStyle.BorderStyle_None
             dlg.parts["ok"].click()
@@ -1241,8 +1248,9 @@ def test_editor_table_dialog_merges_cells_and_aligns_them_vertically():
         QTimer.singleShot(0, drive)
         ed.table_dialog()
         lines = ed.sheet.content().split("\n\n")
-        assert lines[2:] == ["<tabla cabecera unir-2-1 sin-abajo anchos-30-20-50 cebra>Nombre Nivel | Clase",
-                             "<tabla alinear-d vertical-m sin-abajo anchos-30-20-50 cebra>Ana 5 |  | Maga"], lines
+        assert lines[2:] == ["<tabla cabecera unir-2-1 alto-2 sin-abajo anchos-30-20-50 cebra>"
+                             "Nombre<br/>Nivel<br/>Ana<br/>5 | Clase",
+                             "<tabla derecha vertical-m sin-abajo anchos-30-20-50 cebra>Maga"], lines
 
         cursor = QTextCursor(ed.sheet.document().findBlockByNumber(2))
         ed.sheet.setTextCursor(cursor)
@@ -1252,9 +1260,80 @@ def test_editor_table_dialog_merges_cells_and_aligns_them_vertically():
         actions = {a.text(): a for a in top["Tabla"].menu().actions()}
         assert actions["Separar celdas"].isEnabled() and not actions["Unir celdas"].isEnabled(), list(actions)
         assert [a.text() for a in actions["Alinear en la celda"].menu().actions() if a.text()][-1].startswith("Centrado")
+
+        def reopen():
+            dlg = ed.table_window
+            grid = dlg.parts["table"]
+            assert grid.rowSpan(0, 0) == grid.columnSpan(0, 0) == 2
+            dlg.parts["unjoin"]()
+            assert dlg.parts["spans"](0) == dlg.parts["spans"](1) == [1, 1, 1]
+            assert dlg.parts["read"]()[1] == ["", "", "Maga"]
+            dlg.parts["cancel"].click()
+
+        QTimer.singleShot(0, reopen)
+        ed.table_dialog()
     finally:
         ed.win.done(0)
         window.close()
+
+
+def test_editor_table_rowspans_round_trip_merge_split_and_resize():
+    from PySide6.QtGui import QTextCursor
+
+    from lnc.editor import editor
+    from lnc.editor.editor.sheet_tables import cell_blocks, row_line, row_sources, table_of
+
+    lines = ["Antes.", "<tabla alto-2>A | B", "<tabla>C", "Después."]
+    sheet = visual_sheet(list(enumerate(lines)))
+    doc = sheet.document()
+    table = table_of(_cell_block(doc, "A"))
+    assert editor.dump(doc).split("\n\n") == lines
+    assert [row_line(table, r) for r in range(2)] == lines[1:3]
+    assert table.cellAt(1, 0).rowSpan() == 2 and table.cellAt(1, 1).firstCursorPosition().block().text() == "C"
+    assert row_sources(table) == [1, 2]
+
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "C")))
+    assert sheet.insert_row(above=True)
+    assert [row_line(table, r) for r in range(3)] == ["<tabla alto-3>A | B", "<tabla>", "<tabla>C"]
+    assert sheet.delete_row()
+    assert editor.dump(doc).split("\n\n") == lines
+    sheet.setTextCursor(QTextCursor(_cell_block(doc, "A")))
+    assert sheet.insert_column(left=True)
+    assert [row_line(table, r) for r in range(2)] == ["<tabla alto-1-2> | A | B", "<tabla> | C"]
+    assert sheet.delete_column()
+    assert editor.dump(doc).split("\n\n") == lines
+
+    base = ["Antes.", "<tabla>A | <b>B</b>", "<tabla>C | D", "Después."]
+    assert sheet.set_text("\n\n".join(base), sources=list(enumerate(base)))
+    table = table_of(_cell_block(doc, "A"))
+
+    def select_rectangle():
+        cursor = table.cellAt(0, 0).firstCursorPosition()
+        cursor.setPosition(table.cellAt(1, 1).lastPosition(), QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(cursor)
+
+    select_rectangle()
+    assert sheet.merge_span()[1:] == (0, 2, 0, 2)
+    assert sheet.merge_cells()
+    united = table.cellAt(0, 0)
+    assert united.rowSpan() == united.columnSpan() == 2
+    assert [block.text() for block in cell_blocks(united)] == ["A", "B", "C", "D"]
+    merged = ["Antes.", "<tabla unir-2 alto-2>A<br/><b>B</b><br/>C<br/>D", "<tabla>", "Después."]
+    assert editor.dump(doc).split("\n\n") == merged
+    assert row_sources(table) == [1, 2]
+    sheet.undo()
+    assert editor.dump(doc).split("\n\n") == base
+
+    select_rectangle()
+    assert sheet.merge_cells() and sheet.split_cell()
+    assert len({table.cellAt(r, c).firstPosition() for r in range(2) for c in range(2)}) == 4
+    assert row_sources(table) == [1, 2]
+    reloaded = visual_sheet(list(enumerate([*merged, "Cierre."])))
+    assert editor.dump(reloaded.document()).split("\n\n") == [*merged, "Cierre."]
+    changed = [*merged, "Último."]
+    assert reloaded.set_text("\n\n".join(changed), sources=list(enumerate(changed, 10)))
+    assert reloaded.content().split("\n\n") == changed
+    assert row_sources(table_of(_cell_block(reloaded.document(), "A\u2028B\u2028C\u2028D"))) == [11, 12]
 
 
 def test_editor_table_and_chapter_link_reach_the_epub():
@@ -2727,3 +2806,32 @@ def test_editor_table_context_menu_ribbon_tab_and_dialog_style():
     finally:
         ed.win.done(0)
         window.close()
+
+
+def test_table_dialog_cells_show_italic_and_bold_not_tags():
+    """«Tabla…»: una casilla con «<b>Espada</b> <i>rara</i>» se pinta con su negrita y su cursiva, donde iría el
+    texto sin etiquetas; antes se veían las etiquetas en crudo."""
+    from lnc.qt import qtk
+    from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
+
+    from lnc.editor.texteditor import tables
+
+    qtk.app()
+
+    def ink(text, rich):
+        grid = QTableWidget(1, 1)
+        grid.resize(400, 80)
+        grid.setColumnWidth(0, 380)
+        if rich:
+            grid.setItemDelegate(tables.RichCell(grid))
+        grid.setItem(0, 0, QTableWidgetItem(text))
+        grid.show()
+        qtk.pump()
+        img = grid.viewport().grab().toImage()
+        dark = [(x, y) for x in range(img.width()) for y in range(img.height()) if img.pixelColor(x, y).lightness() < 100]
+        grid.close()
+        return min(x for x, _ in dark), max(x for x, _ in dark), min(y for _, y in dark)
+
+    rich, raw, plain = ink("<b>Espada</b> <i>rara</i>", True), ink("<b>Espada</b> <i>rara</i>", False), ink("Espada rara", False)
+    assert rich[1] - rich[0] < (raw[1] - raw[0]) * 0.7, (rich, raw)
+    assert rich[0] == plain[0] and abs(rich[2] - plain[2]) <= 1, (rich, plain)

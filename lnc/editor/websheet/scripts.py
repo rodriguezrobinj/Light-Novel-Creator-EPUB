@@ -53,20 +53,23 @@ SHEET_CSS = ("""
    baja de línea dentro de su celda. Los bordes, los que deja la tabla (sus clases sin-…) */
 #lnc-sheet p.tabla { display: flex; text-indent: 0; margin: 0; padding: 0; border: 1px solid #888888; border-top: 0; }
 #lnc-sheet p.tabla:not(p.tabla + p.tabla) { border-top: 1px solid #888888; }
-#lnc-sheet p.tabla > .lnc-cell { flex: 1 1 0; min-width: 0; padding: 0.2em 0.4em; overflow-wrap: anywhere; }
-#lnc-sheet p.tabla > .lnc-cell ~ .lnc-cell { border-left: 1px solid #888888; }
+#lnc-sheet p.tabla > :is(.lnc-cell, .lnc-covered) { flex: 1 1 0; min-width: 0; padding: 0.2em 0.4em; overflow-wrap: anywhere; }
+#lnc-sheet p.tabla[data-lnc-grid] > :is(.lnc-cell, .lnc-covered) { flex: 0 0 auto; box-sizing: border-box; }
+#lnc-sheet p.tabla > .lnc-covered { min-height: 1em; }
+#lnc-sheet p.tabla > :is(.lnc-cell, .lnc-covered) ~ :is(.lnc-cell, .lnc-covered) { border-left: 1px solid #888888; }
 #lnc-sheet p.tabla > .lnc-bar { display: none; }
 #lnc-sheet p.tabla.cabecera { font-weight: bold; background: rgba(128, 128, 128, 0.15); }
 #lnc-sheet p.tabla.sin-izquierda { border-left: 0; } #lnc-sheet p.tabla.sin-derecha { border-right: 0; }
-#lnc-sheet p.tabla.sin-verticales > .lnc-cell ~ .lnc-cell { border-left: 0; }
+#lnc-sheet p.tabla.sin-verticales > :is(.lnc-cell, .lnc-covered) ~ :is(.lnc-cell, .lnc-covered) { border-left: 0; }
 #lnc-sheet p.tabla.sin-arriba:not(p.tabla + p.tabla) { border-top: 0; }
 #lnc-sheet p.tabla.sin-horizontales:has(+ p.tabla) { border-bottom: 0; }
 #lnc-sheet p.tabla.sin-abajo:not(:has(+ p.tabla)) { border-bottom: 0; }
-/* Estilos de tabla: compacta y juego (cebra se omite porque cada fila es un párrafo independiente sin paridad) */
-#lnc-sheet p.tabla.compacta > .lnc-cell { font-size: 0.85em; padding: 0.1em 0.25em; }
+/* Estilos de tabla. Cebra: la fila par la marca websheet.page (data-lnc-par), que sabe dónde empieza cada tabla */
+#lnc-sheet p.tabla.cebra[data-lnc-par] { background: rgba(128, 128, 128, 0.07); }
+#lnc-sheet p.tabla.compacta > :is(.lnc-cell, .lnc-covered) { font-size: 0.85em; padding: 0.1em 0.25em; }
 #lnc-sheet p.tabla.juego { background-color: #000000; color: #ffffff; border-color: #00219b; }
 #lnc-sheet p.tabla.juego:not(p.tabla + p.tabla) { border-top-color: #00219b; }
-#lnc-sheet p.tabla.juego > .lnc-cell ~ .lnc-cell { border-left-color: #00219b; }
+#lnc-sheet p.tabla.juego > :is(.lnc-cell, .lnc-covered) ~ :is(.lnc-cell, .lnc-covered) { border-left-color: #00219b; }
 #lnc-sheet p.tabla.juego.cabecera { background-color: #001248; }
 html { background: #ffffff; } body { margin: 24px 36px !important; }
 """)
@@ -119,11 +122,44 @@ SHEET_JS = DIFF_JS + r"""
     lnc.wanted = 'objeto ' + (back ? 'atrás ' : 'delante ') + keptIndex(obj);
   }
   sheet.addEventListener('keydown', function (e) { var was = picked; picked = null; objectKey(e, was); }, true);
+  // Borde entre dos celdas de una fila arrastrado: los anchos los pone la hoja de Qt, con su deshacer (el sondeo recoge
+  // wants: «anchos N a-b-…»). Solo filas de celdas sueltas: con unidas, las cajas no son las columnas
+  var drag = null;
+  function edgeAt(e) {
+    var t = e.target.nodeType === 1 ? e.target : e.target.parentElement, row = t && t.closest('p.tabla');
+    if (!row || row.parentNode !== sheet || row.hasAttribute('data-lnc-grid') || /(^|\s)unir-/.test(row.className)) return null;
+    var cells = row.querySelectorAll(':scope > .lnc-cell');
+    for (var i = 1; i < cells.length; i++)
+      if (Math.abs(e.clientX - cells[i].getBoundingClientRect().left) <= 4) return {row: row, cells: cells, i: i};
+    return null;
+  }
+  sheet.addEventListener('mousedown', function (e) {
+    var edge = e.button === 0 && edgeAt(e);
+    if (!edge) return;
+    e.preventDefault(); e.stopPropagation();  // ni cursor ni selección en el texto
+    drag = edge;
+    Array.prototype.forEach.call(drag.cells, function (c) { c.style.flexGrow = c.getBoundingClientRect().width; });
+  }, true);
+  addEventListener('mousemove', function (e) {
+    if (!drag) { sheet.style.cursor = edgeAt(e) ? 'col-resize' : ''; return; }
+    var a = drag.cells[drag.i - 1], b = drag.cells[drag.i], ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+    var x = Math.min(Math.max(e.clientX, ra.left + 24), rb.right - 24);
+    a.style.flexGrow = x - ra.left; b.style.flexGrow = rb.right - x;
+    e.preventDefault();
+  }, true);
+  addEventListener('mouseup', function () {
+    if (!drag) return;
+    var widths = Array.prototype.map.call(drag.cells, function (c) { return c.getBoundingClientRect().width; });
+    var total = widths.reduce(function (s, w) { return s + w; }, 0);
+    lnc.wanted = 'anchos ' + keptIndex(drag.row) + ' ' + widths.map(function (w) { return (100 * w / total).toFixed(1); }).join('-');
+    drag = null;
+  }, true);
   function index(b) { return Array.prototype.indexOf.call(sheet.children, b); }
   // Hijos que realmente se vuelcan a la hoja de Qt (salta párrafos vacíos <p><br/></p> para no desfasar índices)
   function kept(b) {
     if (!b || b.nodeType !== 1) return false;
     if (b.getAttribute('data-token') || b.tagName.toLowerCase() === 'hr') return true;
+    if (b.tagName.toLowerCase() === 'p' && b.classList.contains('tabla')) return true;
     // Como clean(): un salto de relleno se omite, pero un salto o span con atributos ocupa una línea.
     var h = lnc.inner(b).replace(/\sxmlns(?::\w+)?="[^"]*"/g, '').replace(/\sstyle=""/g, '')
       .replace(/<\/?font\b[^>]*>|<\/?(?:p|div|h[1-6]|li|blockquote)\b[^>]*>/gi, '');

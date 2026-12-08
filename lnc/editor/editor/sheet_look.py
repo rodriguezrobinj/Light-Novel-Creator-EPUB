@@ -10,9 +10,37 @@ from lnc.qt.qtk import u16
 from .changes import Changes, group_changes, mark_changes, original_group, removed_pieces, settle, watch_groups
 from .document import _matches, block_lines, compared, deleted_paragraphs, format_spans, objects_of, plain_line, removed_text
 from .formats import BOOK_LOOK, FRAMED, FRAME_KIND, HEADING, LEVEL, MONO, NOTE, SIZES
-from .sheet_tables import GAME_INK, table_of, table_options
+from .sheet_tables import GAME_INK, cell_blocks, row_cells, row_start, table_of, table_options
 
 REPAINT_BATCH = 40  # párrafos subrayados por tanda (Look._repaint)
+
+
+def cell_changes(block, text, firsts=None):
+    """(puestos, quitados) del párrafo block de una celda frente a esa celda en la línea con que se cargó su fila
+    (la recuerda el primer párrafo de la fila): se marca lo cambiado de cada celda, no la fila entera. None si
+    nada."""
+    table = table_of(block)
+    cell = table.cellAt(block.position())
+    n = next((i for i, c in enumerate(row_cells(table, cell.row())) if c.column() == cell.column()), 0)
+    original = compared(row_start(block), firsts)
+    olds = convert.table_cells(convert.split_prefix(original)[1]) if original is not None else []
+    base = plain_line(olds[n]) if n < len(olds) else None  # celda nueva (o fila nueva): todo puesto
+    blocks = cell_blocks(cell)
+    index = next((i for i, b in enumerate(blocks) if b == block), 0)
+    adds, gone = group_changes(base, [b.text() if b != block else text for b in blocks], index)
+    return (adds, gone) if adds or gone else None
+
+
+def _with_rows(blocks):
+    """blocks y, por cada párrafo de una tabla, los de toda su fila: solo el primero sabe si la fila cambió."""
+    out = []
+    for block in blocks:
+        table = table_of(block)
+        if table is None:
+            out.append(block)
+        else:
+            out += [b for cell in row_cells(table, table.cellAt(block.position()).row()) for b in cell_blocks(cell)]
+    return out
 
 
 class Look(QSyntaxHighlighter):
@@ -63,7 +91,7 @@ class Look(QSyntaxHighlighter):
         doc = self.document()  # y los párrafos con quitados delante, los de antes y los de ahora
         anchors = [doc.findBlockByNumber(n) for n in old.keys() | self.deleted.keys()]
         self.jobs["changes"] += 1
-        self._repaint("changes", self.jobs["changes"], list(blocks) + [b for b in anchors if b.isValid()])
+        self._repaint("changes", self.jobs["changes"], _with_rows(blocks) + [b for b in anchors if b.isValid()])
 
     def deleted_now(self):
         return deleted_paragraphs(self.document(), self.baseline, self.firsts) if self.changes else {}
@@ -200,7 +228,7 @@ class Look(QSyntaxHighlighter):
                 self.setFormat(c, stop - c, f)
                 c = stop
         original = compared(block, self.firsts)
-        # en una tabla la línea es de la fila (su primera celda): sus cambios no se marcan párrafo a párrafo
+        # en una tabla la línea es de la fila (su primera celda): se marca celda a celda (cell_changes)
         in_table = table_of(block) is not None
         changed = (self.changes and text.strip() and not objects_of(block) and not in_table
                    and block_lines(block) != [original])
@@ -211,7 +239,11 @@ class Look(QSyntaxHighlighter):
         def lost(lines):
             return " ¶ ".join(removed_text(line) for line in lines)
         pieces = (removed_pieces(before), removed_pieces(after))
-        if (before or after) and (objects_of(block) or not text.strip()):  # una ilustración (o nada): a su lado
+        cell = (cell_changes(block, text, self.firsts) if self.changes and in_table and text.strip()
+                and not objects_of(block) else None)
+        if cell:
+            mark_changes(self, text, cell, at, QColor(self.changes))
+        elif (before or after) and (objects_of(block) or not text.strip()):  # una ilustración (o nada): a su lado
             data = block.userData() if isinstance(block.userData(), Changes) else Changes()
             data.gone, data.below, data.pieces = [], lost(after), pieces
             data.above = [(None, "", False, lost(before), self.document().defaultFont(), None)] if before else []

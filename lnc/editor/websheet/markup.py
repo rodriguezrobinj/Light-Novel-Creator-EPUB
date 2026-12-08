@@ -13,7 +13,7 @@ from lnc.editor import editor
 from .scripts import SHEET_CSS
 
 
-def _element(line, objects, base):
+def _element(line, objects, base, layout=None):
     """Línea del editor -> su elemento en la hoja. objects: {marca: (ruta en el zip, bytes)} de las ilustraciones;
     base: archivo de la página (para la ruta de sus imágenes)."""
     bare = line.strip()
@@ -27,36 +27,98 @@ def _element(line, objects, base):
         text = objects.get(bare, (None, b""))[1].decode("utf-8", "replace") if bare in objects else "* * *"
         return f'<p class="lnc-obj lnc-break" contenteditable="false" data-token="{mark}">{html.escape(text)}</p>'
     code = editor.to_code(line)
-    return _cells(line, code) if convert.split_prefix(line)[0].startswith("<tabla") else code
+    return _cells(line, code, layout) if convert.TABLE_PREFIX.match(line) else code
 
 
 _CELL_OPEN = re.compile(r'<span\b[^>]*\bclass="lnc-cell"[^>]*>', re.I)
-_CELL_BAR = re.compile(r'<span\b[^>]*\bclass="lnc-bar"[^>]*>.*?</span>', re.I | re.S)
+_CELL_BAR = re.compile(r'<span\b[^>]*\bclass="lnc-bar"[^>]*>(.*?)</span>', re.I | re.S)
+_CELL_COVERED = re.compile(r'<span\b[^>]*\bclass="lnc-covered"[^>]*>\s*</span>', re.I)
 
 
-def _cells(line, code):
+def _cells(line, code, layout=None):
     """Fila de tabla en la hoja web: cada celda en su caja (con su alineación) y la « | » escondida entre ellas, que
     clean devuelve a « | »."""
     opening, inner = re.fullmatch(r"(<p[^>]*>)(.*)</p>", code, re.S).groups()
     parts = convert.TABLE_CELL.split(inner)
     options = convert.table_options(convert.prefix_align(convert.split_prefix(line)[0]))[1]
     n = len(parts)
+    letters, vletters = convert.cell_aligns(options, n), convert.cell_valigns(options, n)
+    if layout is None:
+        indices, widths = range(n), convert.cell_widths(options, n)
+        separators = [" | "] * (n - 1)
+    else:
+        placed, columns, table_options = layout
+        opening = opening[:-1] + ' data-lnc-grid="true">'
+        indices = [cell.index for cell in placed]
+        widths = convert.cell_widths(table_options, n, placed=placed, columns=columns)
+        separators = [m[0] for m in convert.TABLE_CELL.finditer(inner)]
+        parts = convert.table_cells(inner)
     cells = []
-    for part, letter, vletter, width in zip(parts, convert.cell_aligns(options, n), convert.cell_valigns(options, n),
-                                            convert.cell_widths(options, n)):
-        # flex-grow con su % (la unida, el de sus columnas): las columnas se reparten el ancho como en el EPUB; en
-        # vertical, align-content (la caja se estira a lo alto de la fila para que sus bordes lleguen abajo)
-        rules = ([f"flex-grow: {width:g}"] if width else []) + (
+    for i, width in zip(indices, widths):
+        sizing = f"width: {width:g}%" if layout is not None else f"flex-grow: {width:g}" if width else ""
+        if i is None:
+            cells.append(f'<span class="lnc-covered" contenteditable="false" style="{sizing}"></span>')
+            continue
+        if i:
+            cells.append(f'<span class="lnc-bar" contenteditable="false">{separators[i - 1]}</span>')
+        letter, vletter = letters[i], vletters[i]
+        rules = ([sizing] if sizing else []) + (
             [f"text-align: {convert.CELL_ALIGNS[letter]}"] if letter != "i" else []) + (
             [f"align-content: {'center' if vletter == 'm' else 'end'}"] if vletter != "a" else [])
         style = f' style="{"; ".join(rules)}"' if rules else ""
-        cells.append(f'<span class="lnc-cell"{style}>{part}</span>')
-    return opening + '<span class="lnc-bar" contenteditable="false"> | </span>'.join(cells) + "</p>"
+        cells.append(f'<span class="lnc-cell"{style}>{parts[i]}</span>')
+    return opening + "".join(cells) + "</p>"
+
+
+def _striped(element, r, head, options):
+    """La fila r de una tabla «cebra» con su marca de fila par de cuerpo (como table_parts); lines_of la quita."""
+    number = r if head else r + 1
+    if "cebra" in options and number > 0 and number % 2 == 0:
+        return element.replace("<p", '<p data-lnc-par="true"', 1)
+    return element
+
+
+def _elements(lines, objects, path):
+    """Elementos de la hoja de las líneas; las filas de cada tabla juntas, para colocar sus celdas altas."""
+    lines = list(lines)
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not convert.TABLE_PREFIX.match(line):
+            if line.strip():
+                yield _element(line, objects, path)
+            i += 1
+            continue
+        end, rows, table_options, head0 = i, [], [], False
+        while end < len(lines) and (prefix := convert.TABLE_PREFIX.match(lines[end])):
+            head, options = convert.table_options(convert.prefix_align(prefix[0]))
+            if head and end > i:
+                break
+            if end == i:
+                table_options, head0 = options, head
+            rows.append(convert.table_row(lines[end][prefix.end():], options))
+            end += 1
+        if any(any(h > 1 for h in heights) for _, _, heights in rows):
+            cols, grid, occupied = convert.table_grid(rows)
+            starts = {(r, cell.column): cell for r, placed in enumerate(grid) for cell in placed}
+            for r, placed in enumerate(grid):
+                covered = []
+                for c in range(cols):
+                    rr, start = occupied.get((r, c), (r, c))
+                    if rr < r and start == c:
+                        covered.append(starts[rr, c]._replace(index=None))
+                slots = sorted(placed + covered, key=lambda cell: cell.column)
+                yield _striped(_element(lines[i + r], objects, path, (slots, cols, table_options)), r, head0,
+                               table_options)
+        else:
+            yield from (_striped(_element(line, objects, path), r, head0, table_options)
+                        for r, line in enumerate(lines[i:end]))
+        i = end
 
 
 def page(lines, objects, head="", body_attrs="", path="hoja.xhtml", css=""):
     """XHTML de la hoja con las líneas; head: el <head> del archivo original (su CSS y sus fuentes) o el de la app."""
-    body = "\n".join(_element(line, objects, path) for line in lines if line.strip())
+    body = "\n".join(_elements(lines, objects, path))
     head = head or '<head><meta charset="utf-8"/><title>Hoja</title></head>'
     head = _head_css(head, SHEET_CSS + css)
     return ('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" '
@@ -206,8 +268,8 @@ def style_attr(value):
 
 def clean(inner):
     """HTML de un párrafo tal como lo deja Chromium -> como lo escribiría la app."""
-    if "lnc-cell" in inner or "lnc-bar" in inner:  # fila de tabla (_cells): sus cajas fuera, « | » entre las celdas
-        inner = _CELL_OPEN.sub("<span>", _CELL_BAR.sub(" | ", inner))
+    if "lnc-cell" in inner or "lnc-bar" in inner or "lnc-covered" in inner:
+        inner = _CELL_OPEN.sub("<span>", _CELL_BAR.sub(r"\1", _CELL_COVERED.sub("", inner)))
     inner = re.sub(r"\s*\r?\n\s*", " ", inner)  # un salto literal dentro de un párrafo rompía editor.from_code
     inner = re.sub(r'\sstyle="([^"]*)"', lambda m: f' style="{style_attr(html.unescape(m[1]))}"', inner)
     for pattern, new in INLINE_JUNK:
@@ -317,7 +379,7 @@ def lines_of(dumped, known=()):
             code.append(f"<hr{attrs}/>")
             continue
         inner = clean(item["html"]).strip()
-        if inner:
+        if inner or (item["tag"] == "p" and "tabla" in values.get("class", "").split()):
             code.append(f"<{item['tag']}{attrs}>{inner}</{item['tag']}>")
     return editor.from_code("\n".join(code), known)
 

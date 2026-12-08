@@ -520,6 +520,35 @@ def test_editor_sheet_changes_in_a_loaded_empty_paragraph():
     assert sheet.content() == "Uno.\n\nTres.", sheet.content()
 
 
+def test_editor_sheet_changes_inside_table_cells():
+    """«Mostrar cambios» en una tabla: lo escrito en una celda se marca en esa celda, frente a su texto al cargar;
+    las demás celdas quedan sin marcar. Antes nada de una tabla se marcaba (la línea es de la fila entera)."""
+    from lnc.qt import qtk
+    from PySide6.QtCore import Qt
+
+    from lnc.editor import editor
+
+    qtk.app()
+    sheet = editor.Sheet()
+    sheet.set_content([(1, "Antes."), (2, "<tabla>Nivel | 5"), (3, "<tabla>Fuerza | 8")], {})
+    sheet.look.show_changes("#2e9d4a")
+    table = editor.table_of(sheet.document().findBlockByNumber(1))
+    cell = table.cellAt(1, 1)
+    cursor = cell.lastCursorPosition()
+    cursor.insertText(" alta")  # «8» -> «8 alta»
+    qtk.pump()
+    sheet.look.show_changes("#2e9d4a", blocks=sheet.changed_blocks())
+    qtk.pump()
+
+    def marked(c):
+        block = c.firstCursorPosition().block()
+        return sorted((r.start, r.start + r.length) for r in block.layout().formats()
+                      if r.format.background().style() != Qt.BrushStyle.NoBrush)
+    assert marked(table.cellAt(1, 1)) == [(1, 6)], marked(table.cellAt(1, 1))
+    assert not marked(table.cellAt(1, 0)) and not marked(table.cellAt(0, 1))
+    assert sheet.content().splitlines()[-1] == "<tabla>Fuerza | 8 alta", sheet.content()
+
+
 def test_synonyms():
     """Sinónimos del tesauro: de la palabra, de su singular y de su masculino, devueltos a su forma («casas» →
     «hogares», «bonita» → «linda»); nada de una inventada. Se respetan

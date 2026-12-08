@@ -29,7 +29,7 @@ from .document import (
     unframe_format,
     validate_line,
 )
-from .sheet_tables import table_of
+from .sheet_tables import block_rows, row_sources, set_row_sources, table_of
 from .formats import (
     BOOK_LOOK,
     CANON,
@@ -228,10 +228,17 @@ class EditingMixin:
             if last is not None:
                 break
         first = block.position()
+        table_sources = {}
         for _ in range(b - a):
-            for line in block_lines(block):
-                if line.strip():
-                    before.append((source_of(block), line))
+            current = [line for line in block_lines(block) if line.strip()]
+            table = table_of(block)
+            if table is not None and current:
+                _, rows = block_rows(block)
+                if table not in table_sources:
+                    table_sources[table] = row_sources(table)
+                before.extend((table_sources[table][r], line) for r, line in zip(rows, current))
+            else:
+                before.extend((source_of(block), line) for line in current)
             if block.blockFormat().property(LEVEL):
                 kept[source_of(block)] = block.blockFormat().property(LEVEL)
             end, block = block.position() + block.length() - 1, block.next()
@@ -265,8 +272,9 @@ class EditingMixin:
                     cursor.block().textList().remove(cursor.block())  # una tabla delante la dejaba como punto
                     cursor.setBlockFormat(QTextBlockFormat())
             insert_lines(cursor, pairs, self.pictures, remember=True, color=self.color, levels=levels)
+            last_inserted = cursor.block().blockNumber()
             block = doc.findBlockByNumber(a)
-            for _ in pairs:  # solo los párrafos como al cargar recuerdan su línea (Volver al original, cambios)
+            while pairs and block.isValid() and block.blockNumber() <= last_inserted:
                 f = block.blockFormat()
                 if f.property(ORIGINAL) is not None and f.property(ORIGINAL) not in loaded:
                     f.clearProperty(ORIGINAL)
@@ -277,21 +285,34 @@ class EditingMixin:
             if src is not None:  # los de fuera del tramo, del bloque de sources
                 outside, at = [], 0
                 for g in range(a):
-                    outside.append((doc.findBlockByNumber(g), src[at][0]))
-                    at += len(old[g])
+                    end = at + len(old[g])
+                    outside.append((doc.findBlockByNumber(g), src[at:end]))
+                    at = end
                 block, at = doc.lastBlock(), total
                 for g in range(n - 1, b - 1, -1):
-                    at -= len(old[g])
-                    outside.append((block, src[at][0]))
+                    start = at - len(old[g])
+                    outside.append((block, src[start:at]))
+                    at = start
                     block = block.previous()
-                for block, k in outside:
-                    if table_of(block) is not None and not block_lines(block):
-                        continue  # celda sin línea propia: el bloque es de la fila, en su primera celda
+                outside_tables = {}
+                for block, group in outside:
+                    if not group:
+                        continue
+                    if table_of(block) is not None:
+                        table, rows = block_rows(block)
+                        if table not in outside_tables:
+                            outside_tables[table] = row_sources(table)
+                        for r, (k, _) in zip(rows, group):
+                            outside_tables[table][r] = k
+                        continue
+                    k = group[0][0]
                     f = block.blockFormat()
                     if f.property(SOURCE) != k:
                         f.clearProperty(SOURCE) if k is None else f.setProperty(SOURCE, k)
                         cursor.setPosition(block.position())
                         cursor.setBlockFormat(f)
+                for table, row_keys in outside_tables.items():
+                    set_row_sources(table, row_keys)
         finally:
             cursor.endEditBlock()
         return True

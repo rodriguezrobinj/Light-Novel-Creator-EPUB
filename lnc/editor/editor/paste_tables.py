@@ -11,9 +11,11 @@ from lnc.motor import convert
 from .document import block_lines
 from .sheet_tables import cell_text, row_line, table_of
 
+_ATTR = re.compile(r"""([^\s=/>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""")
+
 
 class _TableHeaders(HTMLParser):
-    """Marca la primera fila para que Qt reconozca también las cabeceras hechas con th."""
+    """Marca las cabeceras y traduce los altos hasta el fin del grupo para que Qt los importe."""
 
     def __init__(self, html):
         super().__init__(convert_charrefs=False)
@@ -28,23 +30,34 @@ class _TableHeaders(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag == "table":
-            self.tables.append(dict(in_head=False, first=True, row=None, cells=[], th_tags=[]))
+            self.tables.append(dict(in_head=False, first=True, row=None, cells=[], th_tags=[], group_rows=0,
+                                    to_group_end=[]))
         elif self.tables:
             table = self.tables[-1]
             if tag in ("thead", "tbody", "tfoot", "tr"):
                 self.finish_row(table)
-                if tag == "tr" and table["first"]:
-                    table["row"] = self.source_position()
-                elif tag != "tr":
+                if tag == "tr":
+                    table["group_rows"] += 1
+                    if table["first"]:
+                        table["row"] = self.source_position()
+                else:
+                    self.finish_group(table)
                     table["in_head"] = tag == "thead"
                 if tag == "thead":
                     start = self.source_position() + 1
                     self.edits.append((start, start + len(tag), "tbody"))
-            elif table["row"] is not None and tag in ("th", "td"):
-                table["cells"].append(tag)
-                if tag == "th":
-                    start = self.source_position() + 1
-                    table["th_tags"].append((start, start + 2, "td"))
+            elif tag in ("th", "td"):
+                if table["row"] is not None:
+                    table["cells"].append(tag)
+                    if tag == "th":
+                        start = self.source_position() + 1
+                        table["th_tags"].append((start, start + 2, "td"))
+                height = dict(attrs).get("rowspan")
+                if height and re.fullmatch(r"\s*0+\s*", height):
+                    at = self.source_position()
+                    attr = next((m for m in _ATTR.finditer(self.get_starttag_text()) if m[1].lower() == "rowspan"), None)
+                    if attr is not None:
+                        table["to_group_end"].append((at + attr.start(), at + attr.end(), table["group_rows"]))
 
     def handle_endtag(self, tag):
         if not self.tables:
@@ -56,6 +69,8 @@ class _TableHeaders(HTMLParser):
             table["th_tags"].append((start, end, "</td>"))
         if tag in ("tr", "thead", "tbody", "tfoot", "table"):
             self.finish_row(table)
+        if tag in ("thead", "tbody", "tfoot", "table"):
+            self.finish_group(table)
         if tag == "thead":
             table["in_head"] = False
             start = self.source_position()
@@ -78,11 +93,19 @@ class _TableHeaders(HTMLParser):
             self.edits.extend(table["th_tags"])
         table["row"], table["first"] = None, False
 
+    def finish_group(self, table):
+        for start, end, row in table["to_group_end"]:
+            height = max(1, table["group_rows"] - row + 1)
+            self.edits.append((start, end, f'rowspan="{height}"'))
+        table["group_rows"] = 0
+        table["to_group_end"].clear()
+
     def marked_html(self):
         self.feed(self.html)
         self.close()
         for table in self.tables:
             self.finish_row(table)
+            self.finish_group(table)
         parts, previous = [], 0
         for start, end, replacement in sorted(self.edits):
             parts.extend((self.html[previous:start], replacement))
