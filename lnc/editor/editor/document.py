@@ -658,6 +658,13 @@ def format_spans(before, after):
     return spans
 
 
+def trail_key(block):
+    """Clave del párrafo en Sheet.trail: su bloque del libro, que sigue aunque set_text (hoja web, código) rehaga el
+    párrafo; uno nuevo (Intro, pegado) no tiene: su QTextBlock."""
+    k, before = source_of(block), block.previous()
+    return k if k is not None and not (before.isValid() and source_of(before) == k) else ("nuevo", block.fragmentIndex())
+
+
 def plain_line(line):
     """Texto de una línea de section_text como se ve en la hoja: sin su prefijo ni sus marcas de formato."""
     # el icono es un objeto: un carácter; una etiqueta vacía, el invisible que la lleva
@@ -718,15 +725,27 @@ class DocumentMixin:
 
     def trail(self, document, pos):
         """Volver a un párrafo tras cambiar otro es otro cambio: al pasar a otro párrafo se guarda cómo quedó el de
-        antes, y «Todos los cambios» enseña cada vuelta aparte (A, B y otra vez A salía como un solo cambio de A)."""
-        if getattr(self.look, "painting", False) and self.look.document() is document:
+        antes, y «Todos los cambios» enseña cada vuelta aparte (A, B y otra vez A salía como un solo cambio de A).
+        Con trail_hold (lo de la hoja web, que llega de golpe), lo apunta quien lo pone (TextEditor.web_trail)."""
+        if self.trail_hold or (getattr(self.look, "painting", False) and self.look.document() is document):
             return
         block, last = document.findBlock(pos), self.last_edit.get(document)
-        self.last_edit[document] = block
-        if last is None or last == block or not last.isValid():
-            return
-        lines = "\n".join(line for line in block_lines(last) if line.strip())
-        trail = self.trails.setdefault(document, {}).setdefault(last.fragmentIndex(), [])
+        key = trail_key(block)
+        self.last_edit[document] = (key, block)
+        if last is not None and last[0] != key:
+            self.trail_note(document, last[0], self.trail_lines(document, *last))
+
+    def trail_lines(self, document, key, block):
+        """Líneas de ahora del párrafo key (block: donde estaba), unidas por saltos; "" si ya no está."""
+        if not block.isValid() or trail_key(block) != key:  # rehecho (hoja web, código): se busca por su clave
+            block = document.firstBlock()
+            while block.isValid() and trail_key(block) != key:
+                block = block.next()
+        return "\n".join(line for line in block_lines(block) if line.strip()) if block.isValid() else ""
+
+    def trail_note(self, document, key, lines):
+        """Apunta cómo quedó el párrafo key al acabar una vuelta (si cambió desde la anterior)."""
+        trail = self.trails.setdefault(document, {}).setdefault(key, [])
         if lines and trail[-1:] != [lines]:
             trail.append(lines)
 
