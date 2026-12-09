@@ -1798,3 +1798,48 @@ def test_reopened_editor_backspace_and_delete_still_work():
         if not ed.closed:
             ed.win.done(0)
         window.close()
+
+
+def test_window_all_changes_shows_format_returns_and_frames():
+    """«Ver todos los cambios»: poner negrita o color no salía (el texto era igual); volver a un párrafo tras cambiar
+    otro contaba un solo cambio; y un recuadro salía como texto suelto. Ahora el formato se ve y se nombra, cada
+    vuelta a un párrafo es otro cambio y el recuadro sale en su caja con sus colores."""
+    from lnc.ventana import app
+    from lnc.qt import theme
+    from PySide6.QtGui import QTextCursor
+    B = convert.Block
+    root, window, editor = editor_on([B("heading", 1, "Capítulo 1"), B("p", 1, "Uno dos tres."),
+                                      B("p", 1, "Cuatro cinco."), B("p", 1, "Seis.")], [0])
+    sheet = editor.sheet
+
+    def pick(n, start, end):
+        block = sheet.document().findBlockByNumber(n)
+        cursor = QTextCursor(block)
+        cursor.setPosition(block.position() + start)
+        cursor.setPosition(block.position() + end, QTextCursor.MoveMode.KeepAnchor)
+        sheet.setTextCursor(cursor)
+
+    pick(1, 4, 7)
+    sheet.toggle_bold()
+    pick(2, 0, 0)
+    sheet.textCursor().insertText("Hola ")
+    pick(1, 0, 3)
+    sheet.set_color("#c00000")
+    pick(3, 0, 2)
+    sheet.set_frame("carta")
+    found = editor.all_changes()
+    editor.show_all_changes()
+    view = editor.changes_window.findChild(app.QTextBrowser)
+    shown, page = view.toPlainText(), view.toHtml()
+    editor.changes_window.close()
+    editor.win.done(0)
+    window.close()
+    diffs = found[0][3]
+    assert [(before, after) for before, after, _ in diffs] == [
+        ("Uno dos tres.", "Uno <b>dos</b> tres."),
+        ("Uno <b>dos</b> tres.", '<span style="color: #c00000">Uno</span> <b>dos</b> tres.'),
+        ("Cuatro cinco.", "Hola Cuatro cinco."), ("Seis.", "<marco carta>Seis.")], diffs
+    assert "4 cambios" in shown and "negrita" in shown and "color de letra" in shown, shown
+    assert "<marco" not in shown and "<b>" not in shown, shown
+    assert "font-weight:700" in page.replace(" ", "") and "#c00000" in page, page
+    assert theme.frame_colors(False)["carta"]["bg"] in page, page  # la caja de la carta, con su fondo

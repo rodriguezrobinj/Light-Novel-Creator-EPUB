@@ -716,6 +716,20 @@ class DocumentMixin:
             block = block.next()
         return out
 
+    def trail(self, document, pos):
+        """Volver a un párrafo tras cambiar otro es otro cambio: al pasar a otro párrafo se guarda cómo quedó el de
+        antes, y «Todos los cambios» enseña cada vuelta aparte (A, B y otra vez A salía como un solo cambio de A)."""
+        if getattr(self.look, "painting", False) and self.look.document() is document:
+            return
+        block, last = document.findBlock(pos), self.last_edit.get(document)
+        self.last_edit[document] = block
+        if last is None or last == block or not last.isValid():
+            return
+        lines = "\n".join(line for line in block_lines(last) if line.strip())
+        trail = self.trails.setdefault(document, {}).setdefault(last.fragmentIndex(), [])
+        if lines and trail[-1:] != [lines]:
+            trail.append(lines)
+
     def relink(self, document, loaded, pos, added):
         """Al partir un párrafo, el nuevo copia el formato del de arriba y con él su origen. Si el trozo nuevo
         vuelve a ser un párrafo cargado cuyo bloque ya no tiene párrafo (se unió y se vuelve a separar),

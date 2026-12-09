@@ -91,6 +91,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, FrameMixin, ListMixin,
         self.origins = {}  # documento -> [(bloque, línea)] tal como se cargó
         self.known = {}  # documento -> {párrafo: (revisión, ¿cambiado?)} de changed_blocks, hasta que cambie
         self.lines_known = {}  # documento -> {párrafo: (revisión, [líneas])} de all_lines, hasta que cambie
+        self.trails, self.last_edit = {}, {}  # documento -> {párrafo: [cómo quedó en cada vuelta]} y el último tocado
         self.paints = collections.deque(maxlen=60)  # últimos repintados (zona, desplazamiento), para diagnose
         self.marks = False  # Vista → «Marcas de formato» (¶): espacios, saltos y anclas a la vista
         self.box_style = "Sencillo"  # aspecto del recuadro por defecto (convert.BOX_STYLES)
@@ -118,6 +119,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, FrameMixin, ListMixin,
         document.contentsChange.connect(lambda pos, removed, added: self.relink(document, loaded, pos, added))
         self.known[document], self.lines_known[document] = {}, {}
         document.contentsChange.connect(lambda pos, removed, added: self.forget(document, pos, added))
+        document.contentsChange.connect(lambda pos, removed, added: self.trail(document, pos))
         # Letra y hoja antes del aspecto: con él puesto, cambiarlas volvía a colorear todo (3 veces al abrir)
         self.setDocument(document)
         document.setDefaultFont(self.font())
