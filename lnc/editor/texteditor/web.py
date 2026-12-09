@@ -666,12 +666,43 @@ class WebMixin:
             return
         text = self.web_text(dumped)
         changed = self.web_base is None or text != self.web_base
-        if text is not None and changed and self.sheet.set_text(text):
+        doc = self.sheet.document()
+        prev = self.sheet.last_edit.get(doc) if text is not None and changed else None
+        prev_lines = self.sheet.trail_lines(doc, *prev) if prev else ""  # el de la hoja de Qt, antes de lo de la web
+        self.sheet.trail_hold = True  # llega de golpe: las vueltas, de la web (web_trail)
+        try:
+            put = text is not None and changed and self.sheet.set_text(text)
+        finally:
+            self.sheet.trail_hold = False
+        if put:
+            # antes de rehome: los n.º de lnc.takeEdits son los de la hoja de Qt de ahora
+            self.web.call("takeEdits", done=lambda data: self.web_trail(doc, prev, prev_lines, data))
             self.web.call("rehome")  # la hoja de Qt ya tiene los párrafos de ahora
             self.web_home = None
         if text is not None:
             self.web_base, self.web_rev = text, self.doc_rev()  # las dos hojas, iguales
             self.web_lines = [line for lines in self.sheet.all_lines() for line in lines]
+
+    def web_trail(self, doc, prev, prev_lines, data):
+        """Las vueltas de párrafo escritas en la hoja web (lnc.takeEdits) al rastro de la hoja (Sheet.trail): lo de la
+        web llega de golpe, varios párrafos a la vez, y el orden solo lo sabe Chromium. prev: (clave, bloque) del
+        último tocado en la hoja de Qt y prev_lines cómo estaba antes de lo de la web."""
+        if not shiboken6.isValid(self.sheet) or doc is not self.sheet.document():
+            return
+        try:
+            edits = json.loads(data or "{}")
+        except ValueError:
+            return
+
+        def key(n):
+            return editor.trail_key(self.web_block(n))
+        if prev and edits.get("first", -1) >= 0 and key(edits["first"]) != prev[0]:
+            self.sheet.trail_note(doc, prev[0], prev_lines)
+        for end in edits.get("ends", []):
+            self.sheet.trail_note(doc, key(end["line"]), self.web_text(json.dumps([end["item"]])) or "")
+        if edits.get("last", -1) >= 0:
+            block = self.web_block(edits["last"])
+            self.sheet.last_edit[doc] = (editor.trail_key(block), block)
 
     def web_done(self):
         """La hoja web deja de ser donde se escribe; sigue a la vista si su pestaña lo está."""

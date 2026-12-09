@@ -92,6 +92,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, FrameMixin, ListMixin,
         self.known = {}  # documento -> {párrafo: (revisión, ¿cambiado?)} de changed_blocks, hasta que cambie
         self.lines_known = {}  # documento -> {párrafo: (revisión, [líneas])} de all_lines, hasta que cambie
         self.trails, self.last_edit = {}, {}  # documento -> {párrafo: [cómo quedó en cada vuelta]} y el último tocado
+        self.trail_hold = False  # lo de la hoja web: sus vueltas las apunta TextEditor.web_trail
         self.paints = collections.deque(maxlen=60)  # últimos repintados (zona, desplazamiento), para diagnose
         self.marks = False  # Vista → «Marcas de formato» (¶): espacios, saltos y anclas a la vista
         self.box_style = "Sencillo"  # aspecto del recuadro por defecto (convert.BOX_STYLES)

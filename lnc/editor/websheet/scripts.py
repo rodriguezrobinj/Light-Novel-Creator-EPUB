@@ -231,6 +231,14 @@ SHEET_JS = DIFF_JS + r"""
       if (seen[el.id]) el.removeAttribute('id'); else seen[el.id] = true;
     });
     wrapLoose();
+    // Cada vuelta a un párrafo tras escribir en otro es otro cambio («Todos los cambios»): cómo quedó el de antes,
+    // ahora, que la hoja de Qt lo recibe de golpe con lo demás y ya no sabe el orden (lnc.takeEdits)
+    var b = here();
+    if (!b) return;
+    if (lnc.typing && lnc.typing !== b && lnc.typing.isConnected)
+      lnc.ends.push({el: lnc.typing, item: lncItem(lnc.typing)});
+    lnc.typing = b;
+    if (!lnc.firstEl) lnc.firstEl = b;
   });
   // Texto o letra suelta entre los párrafos (Chromium la deja al borrar o pegar): a su propio párrafo al momento, para
   // que cada hijo de la hoja sea un párrafo (los índices casan con la hoja de Qt) y nada quede fuera del volcado
@@ -252,6 +260,11 @@ SHEET_JS = DIFF_JS + r"""
     });
     flush();
     if (node && node.isConnected && (sel.anchorNode !== node || sel.anchorOffset !== at)) sel.collapse(node, at);
+  }
+  function lncItem(b) {  // un párrafo como lo vuelca lnc.dump: {tag, attrs, html, token}
+    var attrs = {};
+    Array.prototype.forEach.call(b.attributes, function (a) { attrs[a.name] = a.value; });
+    return {tag: b.tagName.toLowerCase(), attrs: attrs, html: lnc.inner(b), token: b.getAttribute('data-token') || ''};
   }
   var INLINE = /^(a|abbr|b|br|cite|code|em|font|i|img|kbd|mark|q|rp|rt|ruby|s|samp|small|span|strike|strong|sub|sup|u|var)$/i;
   var TOKEN_RE = /^(?:<(?:izquierda|derecha|justificado|center)>)?\[(Ilustración \d+|Separador (?:\d+|[0-9a-f]{16}\.\w+)|Imagen [0-9a-f]{16}\.\w+)\]$/;
@@ -342,6 +355,17 @@ SHEET_JS = DIFF_JS + r"""
     // deshace allí; el sondeo lo recoge
     wanted: '',
     take: function () { var w = lnc.wanted; lnc.wanted = ''; return w; },
+    // vueltas de párrafo desde la última vez, con su n.º en la hoja de Qt: el primero escrito, cómo quedó cada uno al
+    // pasar a otro y el de ahora; -1, ninguno
+    typing: null, firstEl: null, ends: [],
+    takeEdits: function () {
+      function at(b) { return b && b.isConnected ? keptIndex(b) : -1; }
+      var out = {first: at(lnc.firstEl), last: at(lnc.typing),
+                 ends: lnc.ends.filter(function (e) { return e.el.isConnected; })
+                               .map(function (e) { return {line: keptIndex(e.el), item: e.item}; })};
+      lnc.firstEl = null; lnc.ends = [];
+      return JSON.stringify(out);
+    },
     pasted: '',  // lo pegado que va a Qt: {clip} o [{html} o {token}] en JSON
     takePasted: function () { var p = lnc.pasted; lnc.pasted = ''; return p; },
     undo: function (redo) {
@@ -728,9 +752,7 @@ SHEET_JS = DIFF_JS + r"""
         if (b.nodeType !== 1) return;
         if (INLINE.test(b.tagName)) { loose += b.outerHTML; return; }
         flush();
-        var attrs = {};
-        Array.prototype.forEach.call(b.attributes, function (a) { attrs[a.name] = a.value; });
-        out.push({tag: b.tagName.toLowerCase(), attrs: attrs, html: lnc.inner(b), token: b.getAttribute('data-token') || ''});
+        out.push(lncItem(b));
       });
       flush();
       return JSON.stringify(out);

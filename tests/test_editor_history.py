@@ -1843,3 +1843,8 @@ def test_window_all_changes_shows_format_returns_and_frames():
     assert "<marco" not in shown and "<b>" not in shown, shown
     assert "font-weight:700" in page.replace(" ", "") and "#c00000" in page, page
     assert theme.frame_colors(False)["carta"]["bg"] in page, page  # la caja de la carta, con su fondo
+    from lnc.editor.texteditor import reviews
+    nota, cita, bare = (reviews._frame_table(p) for p in ("<marco nota>", "<marco cita>", "<marco carta sin-borde>"))
+    assert "border-left: 4px" in nota and "border-top" not in nota, nota  # la raya de la izquierda, como en la hoja
+    assert "border-top" in cita and "border-bottom" in cita and "border-left" not in cita, cita
+    assert "border" not in bare.split("<td")[1], bare

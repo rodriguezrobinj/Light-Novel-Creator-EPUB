@@ -291,25 +291,33 @@ def _format_marks(pieces, before, after):
 
 
 def _frame_table(prefix):
-    """Apertura de la caja de un recuadro («<marco carta>…») como en la hoja: fondo, borde y letra de su tipo o los
-    elegidos. Antes salía como texto suelto."""
+    """Apertura de la caja de un recuadro («<marco carta>…») como la pinta la hoja (Sheet.paint_frames y Look): fondo,
+    borde y letra de su tipo o los elegidos; la raya a la izquierda de la nota y las de arriba y abajo de la cita."""
     align = convert.prefix_align(prefix)
     kind, look = convert.box_kind(align), convert.box_border(align)
     palette = theme.frame_colors(QApplication.palette().color(QPalette.ColorRole.Base).lightness() < 128)
     style = dict(palette.get(kind, palette[""]))
-    chosen = convert.style_colors(look)
+    border, chosen = convert.style_border(look), convert.style_colors(look)
+    if border in ("simple", "redondeado") and "borde" not in chosen:
+        style["border"] = palette[""]["border"]
     style.update({key: chosen[name] for name, key in (("fondo", "bg"), ("borde", "border"), ("texto", "ink"))
                   if chosen.get(name, "none") != "none"})
+    line = style.get("border", palette[""]["border"])
+    if border:  # el elegido pisa el del tipo; «sin borde», nada
+        css = [] if border == "sin-borde" else [f"border: 1px solid {line}"]
+    else:
+        css = {"carta": [f"border: 1px solid {line}"], "nota": [f"border-left: 4px solid {line}"],
+               "cita": [f"border-top: 1px solid {line}", f"border-bottom: 1px solid {line}"],
+               "": [f"border: 3px double {line}"]}.get(kind, [])
     ink = style.get("ink") or _contrast_ink(style.get("bg"))
-    css = [f"border-color: {style.get('border', palette['']['border'])}", "border-collapse: collapse"]
-    css += [f"color: {ink}"] * bool(ink) + ["font-style: italic"] * (kind in ("carta", "cita"))
-    side = editor.side_of(align)
+    css += [f"color: {ink}"] * bool(ink) + [f"background-color: {style.get('bg')}"] * bool(style.get("bg"))
+    css += {"carta": ["font-family: Georgia, serif", "font-style: italic"], "nota": ["font-size: small"],
+            "cita": ["font-family: Georgia, serif", "font-style: italic", "font-size: large"]}.get(kind, [])
+    side = editor.side_of(align) or ("center" if kind == "cita" else "")
     css += [f"text-align: {side}"] * bool(side)
-    bg = f' bgcolor="{style["bg"]}"' if style.get("bg") else ""
-    border = 0 if convert.style_border(look) == "sin-borde" else 1
-    # el fondo también en la celda: dentro de otra tabla, Qt no pinta el de la tabla
-    return (f'<table width="100%"{bg} border="{border}" cellspacing="0" cellpadding="8" '
-            f'style="{"; ".join(css)}"><tr><td{bg}>')
+    # todo en la celda: dentro de otra tabla, Qt no pinta el fondo de la tabla, y los bordes por lado solo en celdas
+    return ('<table width="100%" cellspacing="0" cellpadding="8" style="border-collapse: collapse">'
+            f'<tr><td style="{"; ".join(css)}">')
 
 
 def _change_html(pieces, text, skip, tint, stacks=None, marked=frozenset()):
@@ -953,7 +961,7 @@ class ReviewsMixin:
             trail = self.sheet.trails.get(page["doc"], {}) if page else {}
             keys, block = [], page["doc"].firstBlock() if trail else None
             for lines in self.sheet.all_lines(page["doc"]) if trail else ():
-                keys += [block.fragmentIndex()] * len(lines)
+                keys += [editor.trail_key(block)] * len(lines)
                 block = block.next()
 
             def returns(before, after, line):

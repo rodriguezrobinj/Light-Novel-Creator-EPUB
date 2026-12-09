@@ -1472,3 +1472,33 @@ def test_websheet_dragging_a_column_edge_sets_the_widths():
     assert done == "ok" and widths, (done, widths)
     left, right = map(int, widths.split("-")[1:])
     assert left > right and left + right == 100, widths
+
+
+def test_websheet_returns_to_a_paragraph_count_apart():
+    """«Ver todos los cambios» tras escribir en la hoja web en un párrafo, luego en otro y otra vez en el primero:
+    el primero sale dos veces (cada vuelta es otro cambio), como al escribir en la hoja de Qt."""
+    def type_at_end(start, text):
+        return js(ed.web, "(function(){var p=Array.prototype.find.call(document.getElementById('lnc-sheet').children,"
+                          f"function(b){{return b.textContent.indexOf({json.dumps(start)})===0}});"
+                          "var r=document.createRange();r.selectNodeContents(p);r.collapse(false);"
+                          "var s=getSelection();s.removeAllRanges();s.addRange(r);"
+                          f"document.execCommand('insertText',false,{json.dumps(text)});return true;}})()")
+    with with_chromium():
+        src = sigil_epub(TMP / "Sigil - Volumen 14 vueltas.epub")
+        root, window = visible_window()
+        try:
+            window.pdf = src
+            window.show_book(convert.analyze(src))
+            k = next(c for c in window.book.candidates if window.book.blocks[c].title.startswith("Capítulo 1"))
+            ed = web_editor(window, k)
+            for start, text in (("Segundo", " uno"), ("Tercero", " dos"), ("Segundo", " tres")):
+                type_at_end(start, text)
+                wait_for(lambda: text in ed.sheet.dumped() and not ed.web_busy, 5)
+            found = ed.all_changes()
+            ed.win.done(0)
+        finally:
+            window.close()
+    diffs = [(before, after) for _, _, _, d in found for before, after, _ in d]
+    firsts = [after for before, after in diffs if after.startswith("Segundo")]
+    assert len(firsts) == 2 and firsts[0].endswith(" uno") and firsts[1].endswith(" uno tres"), diffs
+    assert len([a for _, a in diffs if a.startswith("Tercero")]) == 1, diffs

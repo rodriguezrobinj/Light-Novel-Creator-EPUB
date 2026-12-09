@@ -107,6 +107,7 @@ from .document import (
     shape_format,
     side_of,
     source_of,
+    trail_key,
     unframe_format,
 )
 from .formats import (
