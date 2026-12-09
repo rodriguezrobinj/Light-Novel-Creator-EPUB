@@ -95,7 +95,7 @@ def removed_pieces(lines, text=None):
     text = text or removed_text
     out = []
     for line in lines:
-        m = convert.TOKEN.fullmatch(line.strip()) or convert.PICTURE.fullmatch(line.strip())
+        m = convert.object_match(line)
         if m:
             out.append((m[2], text(line)))
         elif out and isinstance(out[-1], str):

@@ -19,6 +19,7 @@ from .document import (
     shape_format,
     unframe_format,
 )
+from .objects import _object_size, object_image
 from .table_doc import table_of
 from .formats import (
     BOOK_LOOK,
@@ -30,10 +31,12 @@ from .formats import (
     FRAME_PAD,
     HEADING,
     HIGHLIGHT_INK,
+    IMG_ALIGN,
     LEVEL,
     LINE_BREAK,
     MARKED,
     MONO,
+    OBJECT,
     OPENING,
     RIGHTED,
     SIZES,
@@ -580,10 +583,24 @@ class FormattingMixin:
         if self.cell_align():  # en una tabla, la celda: el párrafo de la fila no cambia (perdía su tabla)
             self.align_cells("i" if self.cell_align() == "j" else "j")
             return
-        self.set_paragraph_css("text-align", None if self.paragraph_css("text-align") == "justify" else "justify")
+        images = self._selected_image_blocks()
+        blocks = [b for b in self._selected_text_blocks() if table_of(b) is None]
+        if images and not blocks:
+            cur = self.textCursor().block().blockFormat().property(IMG_ALIGN) or ""
+            self._set_image_align(images, "" if cur == "justify" else "justify")
+            return
+        want = None if self.paragraph_css("text-align") == "justify" else "justify"
+        if images:
+            self._set_image_align(images, "justify" if want else "")
+        self.set_paragraph_css("text-align", want)
 
     def is_justified(self):
-        return self.cell_align() == "j" if self.cell_align() else self.paragraph_css("text-align") == "justify"
+        if self.cell_align():
+            return self.cell_align() == "j"
+        block = self.textCursor().block()
+        if self._is_image_block(block):
+            return (block.blockFormat().property(IMG_ALIGN) or "") == "justify"
+        return self.paragraph_css("text-align") == "justify"
 
     def toggle_indent(self):
         """Con sangría de primera línea o sin ella (text-indent). Sin nada dicho, el párrafo la lleva (el estilo de la
@@ -667,16 +684,76 @@ class FormattingMixin:
             block = block.next()
         return blocks
 
+    @staticmethod
+    def _is_image_block(block):
+        return any(name.startswith(("Ilustración ", "Imagen ")) for name in objects_of(block))
+
+    def _selected_image_blocks(self):
+        """Párrafos con ilustración o imagen (no separador) de la selección o el cursor."""
+        cursor, doc = self.textCursor(), self.document()
+        block, last = doc.findBlock(cursor.selectionStart()), doc.findBlock(cursor.selectionEnd())
+        blocks = []
+        while block.isValid():
+            if self._is_image_block(block):
+                blocks.append(block)
+            if block == last:
+                break
+            block = block.next()
+        return blocks
+
+    def _apply_image_align(self, edit, blocks, align):
+        """Aplica align ('left'|''|'right'|'justify') a bloques de imagen dentro de edit (ya en beginEditBlock)."""
+        doc = self.document()
+        qt_align = {"left": Qt.AlignmentFlag.AlignLeft,
+                    "right": Qt.AlignmentFlag.AlignRight}.get(align, Qt.AlignmentFlag.AlignHCenter)
+        for block in blocks:
+            f = QTextBlockFormat(block.blockFormat())
+            if align:
+                f.setProperty(IMG_ALIGN, align)
+            else:
+                f.clearProperty(IMG_ALIGN)
+            f.setAlignment(qt_align)
+            edit.setPosition(block.position())
+            edit.setBlockFormat(f)
+            it = block.begin()
+            while not it.atEnd():
+                frag = it.fragment()
+                it += 1
+                cf = frag.charFormat()
+                name = cf.property(OBJECT) if cf.isImageFormat() else None
+                if name and name.startswith(("Ilustración ", "Imagen ")):
+                    pic = object_image(doc, name.split(" ", 1)[1])
+                    if pic is not None:
+                        img_f = cf.toImageFormat()
+                        w, h = _object_size(pic, align == "justify")
+                        img_f.setWidth(w)
+                        img_f.setHeight(h)
+                        edit.setPosition(frag.position())
+                        edit.setPosition(frag.position() + frag.length(), QTextCursor.MoveMode.KeepAnchor)
+                        edit.setCharFormat(img_f)
+
+    def _set_image_align(self, blocks, align):
+        changed = [b for b in blocks if (b.blockFormat().property(IMG_ALIGN) or "") != align]
+        if not changed:
+            return
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        self._apply_image_align(edit, changed, align)
+        edit.endEditBlock()
+
     def set_align(self, how):
-        """Alinea los párrafos elegidos: "center", "right" o None (izquierda); también dentro de un recuadro. Un
-        elemento de lista que se centra o va a la derecha sale de ella (la lista va a la izquierda). Un deshacer."""
+        """Alinea los párrafos o imágenes elegidos: "center", "right" o None (izquierda); también dentro de un recuadro.
+        Un elemento de lista que se centra o va a la derecha sale de ella (la lista va a la izquierda). Un deshacer."""
         # las filas de tabla alinean sus celdas: centrar el párrafo descolocaba sus columnas y sus bordes
         tables = self.align_cells({"center": "c", "right": "d"}.get(how, "i"))
+        images = self._selected_image_blocks()
         blocks = [b for b in self._selected_text_blocks() if table_of(b) is None]
-        if not blocks:
+        if not blocks and not images:
             if not tables:
                 QApplication.beep()
             return
+        img_align = {"center": "", "right": "right"}.get(how, "left")
+        img_changes = [b for b in images if (b.blockFormat().property(IMG_ALIGN) or "") != img_align]
         changes = []
         for block in blocks:
             old = block.blockFormat().property(OPENING)
@@ -696,10 +773,12 @@ class FormattingMixin:
                 f.setObjectIndex(-1)
             if f != cur:
                 changes.append((block, None, None, f))
-        if not changes:
+        if not changes and not img_changes:
             return
         edit = QTextCursor(self.document())
         edit.beginEditBlock()
+        if img_changes:
+            self._apply_image_align(edit, img_changes, img_align)
         for block, old, new, f in changes:
             if old is not None:
                 self._restyle(block, old, new)
@@ -709,23 +788,29 @@ class FormattingMixin:
         edit.endEditBlock()
 
     def toggle_center(self):
-        """Ctrl+E: centra el párrafo (carta, cartel) o lo devuelve a su sitio. Solo párrafos de texto."""
+        """Ctrl+E: centra el párrafo o imagen (carta, cartel) o lo devuelve a la izquierda."""
         self.set_align(None if self.is_centered() else "center")
 
     def toggle_right(self):
-        """Ctrl+D, como Word en español: el párrafo a la derecha (firma, fecha de una carta) o a su sitio."""
+        """Ctrl+D, como Word en español: el párrafo o imagen a la derecha (firma, fecha) o a la izquierda."""
         self.set_align(None if self.is_right() else "right")
 
     def is_centered(self):
         if self.cell_align():
             return self.cell_align() == "c"
-        f = self.textCursor().blockFormat()
+        block = self.textCursor().block()
+        if self._is_image_block(block):
+            return (block.blockFormat().property(IMG_ALIGN) or "") == ""
+        f = block.blockFormat()
         return self.paragraph_css("text-align") == "center" if f.property(OPENING) else bool(f.property(CENTERED))
 
     def is_right(self):
         if self.cell_align():
             return self.cell_align() == "d"
-        f = self.textCursor().blockFormat()
+        block = self.textCursor().block()
+        if self._is_image_block(block):
+            return (block.blockFormat().property(IMG_ALIGN) or "") == "right"
+        f = block.blockFormat()
         return self.paragraph_css("text-align") == "right" if f.property(OPENING) else bool(f.property(RIGHTED))
 
     def toggle_frame(self):

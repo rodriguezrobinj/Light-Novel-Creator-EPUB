@@ -291,18 +291,19 @@ class SidePanelMixin:
         if not self.web_shown():
             return
         block = self.sheet.textCursor().block()
+        anchor = editor.row_start(block)  # en una tabla (nativa o Word), la línea sellada la lleva la primera celda
         starts = self.line_starts()
-        start, count = starts[block.blockNumber()] if block.blockNumber() < len(starts) else (0, 0)
-        line = start if count else -1  # con un PDF, la vista va sellada por líneas (convert._stamp): sin adivinar
-        before = [b for b in self.blocks() if b.blockNumber() < block.blockNumber()]
+        start, count = starts[anchor.blockNumber()] if anchor.blockNumber() < len(starts) else (0, 0)
+        line = start if count else -1  # con un PDF/Word, la vista va sellada por líneas (convert._stamp): sin adivinar
+        before = [b for b in self.blocks() if b.blockNumber() < anchor.blockNumber()]
         if self.drawn_object(block):  # ilustración o separador dibujado: el n.º tal de las imágenes
             self.side_web.mark("", MARK_COLORS["current"], image=sum(1 for b in before if self.drawn_object(b)),
                                line=line)
             return
-        if not block.text().strip():  # una línea vacía: nada que recuadrar
+        if not block.text().strip() and editor.table_of(block) is None:  # una línea vacía: nada que recuadrar
             self.side_web.mark(None, MARK_COLORS["current"], line=line)
             return
-        words, nth = self.epub_key(block, before)
+        words, nth = self.epub_key(anchor, before)
         self.side_web.mark(words, MARK_COLORS["current"], nth, line=line)
 
     def line_starts(self):
@@ -395,10 +396,11 @@ class SidePanelMixin:
             if old is new or old == new:
                 continue
             patched = True
-            # una fila de tabla es una <table> con sus celdas: su texto en una celda ponía la fila entera dentro
-            # (se veía rota hasta cambiar de pestaña); se rehace con el capítulo al parar de escribir
-            if (len(new) != 1 or convert.TOKEN.fullmatch(new[0].strip()) or convert.PICTURE.fullmatch(new[0].strip())
-                    or new[0].startswith("<tabla") or (old or [""])[0].startswith("<tabla")):
+            # una fila de tabla (nativa o Word HTML) es una <table> con sus celdas: parchear su innerHTML rompía la
+            # estructura hasta cambiar de pestaña; se rehace con el capítulo al parar de escribir
+            if (len(new) != 1 or convert.object_match(new[0]) or convert.object_match((old or [""])[0])
+                    or new[0].startswith("<tabla") or (old or [""])[0].startswith("<tabla")
+                    or convert.is_raw_table(new[0]) or convert.is_raw_table((old or [""])[0])):
                 whole = False
                 continue
             whole = (whole and "[Nota:" not in new[0]
@@ -408,6 +410,8 @@ class SidePanelMixin:
                        lambda: view is self.side_web and self.later("web", 300, self.draw_web))
         self.epub_lines = lines
         self.epub_stale = self.epub_stale or not whole  # hasta que draw_web lo rehaga
+        if patched and not whole:  # cambio en tabla u objeto: rehacer la vista EPUB pronto sin esperar al cambio de pestaña
+            self.later("web", 350, self.draw_web)
         if patched:
             self.later("overflow", 250, self.check_epub_overflows)
         if patched and not self.epub_stale and "web" in self.pending:  # el capítulo rehecho saldría igual: se ahorra (bloqueaba la ventana)

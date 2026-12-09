@@ -37,6 +37,7 @@ from .formats import (
     FRAME_PAD,
     HEADING,
     ICON,
+    IMG_ALIGN,
     LEVEL,
     LINE_BREAK,
     LISTS,
@@ -140,6 +141,8 @@ def _icon_image(tag):
 
 def validate_line(line):
     """Comprueba lo que la hoja interpreta antes de reemplazar texto."""
+    if convert.is_raw_table(line):
+        return
     prefix, body = convert.split_prefix(line)
     items = parse_inline(body)
     stack_tags = {tag for _, _, stack in items for tag in stack}
@@ -261,6 +264,12 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
     for i, (k, line) in enumerate(lines):
         if i <= done:  # fila de una tabla ya puesta
             continue
+        if not raw and convert.is_raw_table(line):
+            from . import raw_table, table_doc
+            if table_doc.table_of(cursor.block()) is None:
+                raw_table.build_raw_table(cursor, k, line, color, remember)
+                before, fresh = None, True
+                continue
         if not raw and convert.split_prefix(line)[0].startswith("<tabla"):
             from . import table_doc
             if table_doc.table_of(cursor.block()) is None:  # dentro de una celda va su texto, sin otra tabla
@@ -274,11 +283,13 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
                 before, fresh = None, True  # el párrafo de detrás de la tabla, para la línea siguiente
                 continue
         bare = line.strip()
-        token = None if raw or not objects else convert.TOKEN.fullmatch(bare) or convert.PICTURE.fullmatch(bare)
-        opened = None if raw else convert.OPENING.match(line)  # <p class="no-indent">, <h3>: su etiqueta
-        heading = not raw and (line.startswith("# ") or bool(opened and opened[1].lower() in convert.HEADING_TAGS))
+        img_align, img_tok, img_pic = ("", None, None) if raw or not objects else convert.split_image_token(bare)
+        token = None if raw or not objects else (img_tok or img_pic or convert.TOKEN.fullmatch(bare)
+                                                 or convert.PICTURE.fullmatch(bare))
+        opened = None if raw or token else convert.OPENING.match(line)  # <p class="no-indent">, <h3>: su etiqueta
+        heading = not raw and not token and (line.startswith("# ") or bool(opened and opened[1].lower() in convert.HEADING_TAGS))
         para, shape = paragraph_look(opened[0]) if opened else ({}, {})
-        align = "" if raw else align_of(line)
+        align = "" if raw or token else align_of(line)
         centered, right = side_of(align) == "center", side_of(align) == "right"
         listed = align[5:] if align.startswith("list-") else None
         framed = i in frames
@@ -294,7 +305,12 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
             f.setBottomMargin(SPACE)
             if k is not None:
                 f.setProperty(SOURCE, k)
-            if token or scene or centered:
+            if token:
+                f.setAlignment({"left": Qt.AlignmentFlag.AlignLeft,
+                                "right": Qt.AlignmentFlag.AlignRight}.get(img_align, Qt.AlignmentFlag.AlignHCenter))
+                if img_align:
+                    f.setProperty(IMG_ALIGN, img_align)
+            elif scene or centered:
                 f.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             if centered or right:
                 align_format(f, "center" if centered else "right")
@@ -324,9 +340,14 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
         before = listed
         if token:
             n = token.group(2)
-            _insert_object(cursor, token.group(1), int(n) if n.isdigit() else n, pictures, color)
+            _insert_object(cursor, token.group(1), int(n) if n.isdigit() else n, pictures, color,
+                           justify=(img_align == "justify"))
         elif drawn is not None:  # título dibujado (Witch 1): se ve el dibujo y vuelve a section_text como su texto
             _insert_title(cursor, drawn, _strip(line), k)
+        elif ruler:  # raya <hr/>: solo se ve la línea de Qt, sin enseñar la etiqueta HTML en la hoja
+            vf = _plain_format()
+            vf.setProperty(VOID, bare)
+            cursor.insertText(VOID_CHAR, vf)
         elif raw:
             cursor.insertText(line, _plain_format())
         else:
@@ -376,8 +397,11 @@ def _css_px(value):
 def _canonical(line):
     """Lo que _lines daría de la línea recién cargada, sin recorrer el documento (cargar el libro entero)."""
     bare = line.strip()
-    if convert.TOKEN.fullmatch(bare):
+    _, img_tok, img_pic = convert.split_image_token(bare)
+    if img_tok or img_pic or convert.TOKEN.fullmatch(bare) or convert.RULE_LINE.fullmatch(bare):
         return bare
+    if convert.is_raw_table(line):
+        return line.replace("\r", " ").replace("\n", " ")
     head, body = convert.split_prefix(line)
     if head.startswith("<tabla"):
         from .table_doc import canonical_row
@@ -403,6 +427,7 @@ def _plain_lines(block, bare=False):
     (el de una celda)."""
     f = block.blockFormat()
     heading = bool(f.property(HEADING))
+    img_align = "" if bare else (f.property(IMG_ALIGN) or "")
     side = "center" if f.property(CENTERED) else "right" if f.property(RIGHTED) else ""
     kind, border = f.property(FRAME_KIND) or "", f.property(FRAME_BORDER) or ""
     align = (convert.frame_align(side, kind, border) if f.property(FRAMED)
@@ -429,7 +454,8 @@ def _plain_lines(block, bare=False):
         name = f.property(OBJECT) if f.isImageFormat() else None
         if name:
             flush()
-            out.append(f"[{name}]")
+            prefix_img = convert.IMAGE_ALIGNS.get(img_align, "") if name.startswith(("Ilustración ", "Imagen ")) else ""
+            out.append(f"{prefix_img}[{name}]")
             continue
         tags = _wanted(f, _stack_of(f), para)
         icon = f.property(ICON) if f.isImageFormat() else None
@@ -512,8 +538,7 @@ def compared(block, firsts=None):
     """Línea con que «Mostrar cambios» compara el párrafo: la del principio si se aceptaron cambios otras veces
     (firsts: {línea: la del principio, None si el párrafo es nuevo desde entonces}), si no la cargada."""
     original = original_of(block)
-    if original is not None and (convert.TOKEN.fullmatch(original.strip()) or convert.PICTURE.fullmatch(original.strip())) \
-            and not objects_of(block):
+    if original is not None and convert.object_match(original) and not objects_of(block):
         return None  # era una ilustración o un separador y ya no la tiene: lo escrito en su sitio es nuevo
     return firsts.get(original, original) if firsts and original is not None else original
 
@@ -525,9 +550,9 @@ def _same(line):
 
 def removed_text(line):
     """Cómo se enseña tachado lo quitado entero: el texto, o «[Ilustración]» y «[Separador]» sin su número."""
-    if m := convert.PICTURE.fullmatch(line.strip()):
+    if m := convert.object_match(line):
         return "[Separador]" if m[1] == "Separador" else "[Ilustración]"
-    return _same(line) if convert.TOKEN.fullmatch(line.strip()) else plain_line(line)
+    return plain_line(line)
 
 
 def deleted_paragraphs(doc, baseline, firsts=None):

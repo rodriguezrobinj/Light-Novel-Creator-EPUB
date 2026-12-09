@@ -459,10 +459,12 @@ class ChapterSessionMixin:
                     # con el texto «[Ilustración N]»
                     moved = []
                     for line in new[j1:j2]:
-                        m = convert.TOKEN.fullmatch(line.strip())
-                        if m and (not start + i1 <= int(m[2]) < start + i2 or line.strip() in seen):
+                        _, img_tok, _ = convert.split_image_token(line)
+                        m = img_tok or convert.TOKEN.fullmatch(line.strip())
+                        key = m[0] if m else line.strip()
+                        if m and (not start + i1 <= int(m[2]) < start + i2 or key in seen):
                             line = self.object_line(line)
-                        seen.add(line.strip())
+                        seen.add(key)
                         moved.append(line)
                     edits.append([start + i1, start + i2, "\n\n".join(moved)])
                     kinds[start + i1] = [level for line, level in pairs[j1:j2] if editor.is_heading_line(line)]
@@ -593,12 +595,14 @@ class ChapterSessionMixin:
     def object_line(self, line):
         """[Ilustración N] o [Separador N] como línea que no depende del número de su bloque: su imagen guardada
         ([Imagen nombre], [Separador nombre]) o el texto del separador. Las demás líneas, igual."""
-        m, blocks = convert.TOKEN.fullmatch(line.strip()), self.app.book.blocks
+        img_align, img_tok, _ = convert.split_image_token(line)
+        m, blocks = img_tok or convert.TOKEN.fullmatch(line.strip()), self.app.book.blocks
         if not m or not 0 <= int(m[2]) < len(blocks):
             return line
         block = blocks[int(m[2])]
         if block.image:
-            return f"[{'Separador' if block.kind == 'break' else 'Imagen'} {self.sheet.store_picture(block.image)}]"
+            prefix = convert.IMAGE_ALIGNS.get(img_align, "") if block.kind != "break" else ""
+            return f"{prefix}[{'Separador' if block.kind == 'break' else 'Imagen'} {self.sheet.store_picture(block.image)}]"
         text = html.unescape(convert.TAGS.sub("", block.html)).strip()
         return text if text and convert.SCENE_BREAK.fullmatch(text) else "* * *"
 

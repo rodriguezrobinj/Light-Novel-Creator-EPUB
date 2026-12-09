@@ -17,14 +17,17 @@ def _element(line, objects, base, layout=None):
     """Línea del editor -> su elemento en la hoja. objects: {marca: (ruta en el zip, bytes)} de las ilustraciones;
     base: archivo de la página (para la ruta de sus imágenes)."""
     bare = line.strip()
-    token = convert.TOKEN.fullmatch(bare) or convert.PICTURE.fullmatch(bare)
+    img_align, img_tok, img_pic = convert.split_image_token(bare)
+    token = img_tok or img_pic or convert.TOKEN.fullmatch(bare) or convert.PICTURE.fullmatch(bare)
     if token:
         mark = html.escape(bare)
-        if objects.get(bare, (None,))[0]:  # ilustración: su imagen
-            src = quote(posixpath.relpath(objects[bare][0], posixpath.dirname(base) or "."), safe="/")
-            return (f'<figure class="lnc-obj" contenteditable="false" data-token="{mark}">'
+        obj = objects.get(bare) or objects.get(token[0])
+        if obj and obj[0]:  # ilustración: su imagen
+            src = quote(posixpath.relpath(obj[0], posixpath.dirname(base) or "."), safe="/")
+            cls = f"lnc-obj img-{img_align}" if img_align else "lnc-obj"
+            return (f'<figure class="{cls}" contenteditable="false" data-token="{mark}">'
                     f'<img src="{html.escape(src)}" alt=""/></figure>')
-        text = objects.get(bare, (None, b""))[1].decode("utf-8", "replace") if bare in objects else "* * *"
+        text = obj[1].decode("utf-8", "replace") if obj else "* * *"
         return f'<p class="lnc-obj lnc-break" contenteditable="false" data-token="{mark}">{html.escape(text)}</p>'
     code = editor.to_code(line)
     return _cells(line, code, layout) if convert.TABLE_PREFIX.match(line) else code
@@ -43,6 +46,21 @@ def _cells(line, code, layout=None):
     options = convert.table_options(convert.prefix_align(convert.split_prefix(line)[0]))[1]
     n = len(parts)
     letters, vletters = convert.cell_aligns(options, n), convert.cell_valigns(options, n)
+    bgs = convert.cell_bgs(options, n)
+    t_opts = layout[2] if layout is not None else options
+    t_style = next((o for o in t_opts if o in convert.TABLE_STYLES), "")
+    t_css_parts = []
+    if base_css := convert.table_css(t_opts, t_style):
+        t_css_parts.append(base_css)
+    t_colors = convert.table_colors(t_opts)
+    b_style = {"borde-doble": "double", "borde-punteado": "dotted",
+               "borde-discontinuo": "dashed"}.get(convert.table_border_style(t_opts), "")
+    if "borde" in t_colors:
+        t_css_parts.append(f"border-color: {t_colors['borde']}")
+    if b_style:
+        t_css_parts.append(f"border-style: {b_style}")
+    if t_css_parts:
+        opening = opening[:-1] + f' style="{"; ".join(t_css_parts)}">'
     if layout is None:
         indices, widths = range(n), convert.cell_widths(options, n)
         separators = [" | "] * (n - 1)
@@ -61,10 +79,13 @@ def _cells(line, code, layout=None):
             continue
         if i:
             cells.append(f'<span class="lnc-bar" contenteditable="false">{separators[i - 1]}</span>')
-        letter, vletter = letters[i], vletters[i]
+        letter, vletter, bg = letters[i], vletters[i], bgs[i]
         rules = ([sizing] if sizing else []) + (
             [f"text-align: {convert.CELL_ALIGNS[letter]}"] if letter != "i" else []) + (
-            [f"align-content: {'center' if vletter == 'm' else 'end'}"] if vletter != "a" else [])
+            [f"align-content: {'center' if vletter == 'm' else 'end'}"] if vletter != "a" else []) + (
+            [f"background-color: {bg}"] if bg else []) + (
+            [f"border-left-color: {t_colors['borde']}"] if i and "borde" in t_colors else []) + (
+            [f"border-left-style: {b_style}"] if i and b_style else [])
         style = f' style="{"; ".join(rules)}"' if rules else ""
         cells.append(f'<span class="lnc-cell"{style}>{parts[i]}</span>')
     return opening + "".join(cells) + "</p>"
@@ -266,6 +287,20 @@ def style_attr(value):
     return "; ".join(f"{k}: {v}" for k, v in _style_decls(value).items())
 
 
+def clean_table(inner):
+    """HTML interior de una <table> preservada desde Chromium -> XHTML limpio en una sola línea."""
+    inner = re.sub(r"\s*\r?\n\s*", " ", inner)
+    inner = re.sub(r'\sxmlns(?::\w+)?="[^"]*"', "", inner)
+    inner = re.sub(r'\sstyle="([^"]*)"', lambda m: f' style="{style_attr(html.unescape(m[1]))}"', inner)
+    inner = re.sub(r'\sstyle=""', "", inner)
+    inner = re.sub(r"<(/?)strike\b", r"<\1s", inner, flags=re.I)
+    inner = re.sub(r"<font\b[^>]*>|</font>", "", inner, flags=re.I)
+    inner = _unwrap_plain_spans(_mono_spans(inner) if MONO_FONT in inner else inner)
+    inner = re.sub(r"(?<![^\s>])\xa0|\xa0(?![^\s<])", " ", inner.replace("&nbsp;", "\xa0"))
+    inner = re.sub(r"<(br|hr|col)\b([^<>]*?)/?>", lambda m: f"<{m[1].lower()}{m[2].rstrip()}/>", inner, flags=re.I)
+    return inner.strip()
+
+
 def clean(inner):
     """HTML de un párrafo tal como lo deja Chromium -> como lo escribiría la app."""
     if "lnc-cell" in inner or "lnc-bar" in inner or "lnc-covered" in inner:
@@ -385,7 +420,7 @@ def lines_of(dumped, known=()):
         if item["tag"] == "hr":  # <hr/> no tiene innerHTML: sin esto se borraba al editar la hoja web
             code.append(f"<hr{attrs}/>")
             continue
-        inner = clean(item["html"]).strip()
+        inner = (clean_table(item["html"]) if item["tag"] == "table" else clean(item["html"])).strip()
         if inner or (item["tag"] == "p" and "tabla" in values.get("class", "").split()):
             code.append(f"<{item['tag']}{attrs}>{inner}</{item['tag']}>")
     return editor.from_code("\n".join(code), known)
@@ -426,11 +461,14 @@ def sources(book, start, end, lines, pictures, horizontal=False):
     folder = posixpath.dirname(path)
     for line in lines:
         bare = line.strip()
-        token = convert.TOKEN.fullmatch(bare)
+        _, img_tok, img_pic = convert.split_image_token(bare)
+        token = img_tok or convert.TOKEN.fullmatch(bare)
+        pic = img_pic or convert.PICTURE.fullmatch(bare)
         if token and token[1] == "Ilustración" and 0 <= int(token[2]) < len(book.blocks) and book.blocks[int(token[2])].image:
             data = book.blocks[int(token[2])].image
             name = posixpath.join(folder, f"lnc-obj/{token[2]}.{'png' if data[:4] == b'\x89PNG' else 'jpg'}")
-            files[name], objects[bare] = data, (name, data)
+            files[name] = data
+            objects[bare] = objects[token[0]] = (name, data)
         elif token and 0 <= int(token[2]) < len(book.blocks) and book.blocks[int(token[2])].image:
             # separador dibujado: su imagen (girada, si el libro vertical se lee en horizontal)
             data = book.blocks[int(token[2])].image
@@ -438,11 +476,14 @@ def sources(book, start, end, lines, pictures, horizontal=False):
                 from lnc.motor import faithful
                 data = faithful._turned(data) or data
             name = posixpath.join(folder, f"lnc-obj/{token[2]}.{'png' if data[:4] == b'\x89PNG' else 'jpg'}")
-            files[name], objects[bare] = data, (name, data)
+            files[name] = data
+            objects[bare] = objects[token[0]] = (name, data)
         elif token:  # separador: su texto
             blockhtml = book.blocks[int(token[2])].html if 0 <= int(token[2]) < len(book.blocks) else ""
-            objects[bare] = (None, (convert.TAGS.sub("", html.unescape(blockhtml)).strip() or "* * *").encode())
-        elif convert.PICTURE.fullmatch(bare) and bare in pictures:
-            name = posixpath.join(folder, f"lnc-obj/{convert.PICTURE.fullmatch(bare)[2]}")
-            files[name], objects[bare] = pictures[bare], (name, pictures[bare])
+            objects[bare] = objects[token[0]] = (None, (convert.TAGS.sub("", html.unescape(blockhtml)).strip() or "* * *").encode())
+        elif pic and (bare in pictures or pic[0] in pictures):
+            data = pictures.get(bare) or pictures[pic[0]]
+            name = posixpath.join(folder, f"lnc-obj/{pic[2]}")
+            files[name] = data
+            objects[bare] = objects[pic[0]] = (name, data)
     return files, objects, path, head, body_attrs

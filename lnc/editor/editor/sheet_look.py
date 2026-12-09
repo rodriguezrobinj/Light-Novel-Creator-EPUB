@@ -19,7 +19,10 @@ def cell_changes(block, text, firsts=None):
     """(puestos, quitados) del párrafo block de una celda frente a esa celda en la línea con que se cargó su fila
     (la recuerda el primer párrafo de la fila): se marca lo cambiado de cada celda, no la fila entera. None si
     nada."""
+    from .raw_table import is_raw_table
     table = table_of(block)
+    if is_raw_table(table):
+        return None
     cell = table.cellAt(block.position())
     n = next((i for i, c in enumerate(row_cells(table, cell.row())) if c.column() == cell.column()), 0)
     original = compared(row_start(block), firsts)
@@ -266,12 +269,34 @@ class Look(QSyntaxHighlighter):
             block.userData().pieces = ([], [])
         if isinstance(block.userData(), Changes):
             block.userData().deleted = self.deleted.get(block.blockNumber()) if self.changes else None
+        from .raw_table import is_raw_table
         table = table_of(block)
-        if table is not None:
+        if table is not None and is_raw_table(table):
+            cell_fg = table.cellAt(block.position()).format().foreground()
+            if cell_fg.style() != Qt.BrushStyle.NoBrush:
+                it = block.begin()
+                while not it.atEnd():
+                    frag = it.fragment()
+                    it += 1
+                    cf = frag.charFormat()
+                    if cf.isImageFormat() or cf.foreground().style() != Qt.BrushStyle.NoBrush:
+                        continue
+                    c, end = frag.position() - block.position(), frag.position() - block.position() + frag.length()
+                    while c < end:
+                        base, stop = self.format(c), c + 1
+                        while stop < end and self.format(stop) == base:
+                            stop += 1
+                        if base.foreground().style() == Qt.BrushStyle.NoBrush:
+                            f = QTextCharFormat(base)
+                            f.setForeground(cell_fg)
+                            self.setFormat(c, stop - c, f)
+                        c = stop
+        elif table is not None:
             head, options = table_options(table)
             style = next((o for o in options if o in convert.TABLE_STYLES), "")
+            t_ink = convert.table_colors(options).get("texto")
             is_head = head and table.cellAt(block.position()).row() == 0
-            if is_head or style in ("compacta", "juego"):
+            if is_head or style in ("compacta", "juego") or t_ink:
                 it = block.begin()
                 while not it.atEnd():
                     frag = it.fragment()
@@ -291,7 +316,7 @@ class Look(QSyntaxHighlighter):
                             f.setFontWeight(QFont.Weight.Bold)
                         if style == "compacta":
                             f.setProperty(QTextFormat.Property.FontSizeAdjustment, -1)
-                        if style == "juego" and not keep_fg and base.foreground().style() == Qt.BrushStyle.NoBrush:
-                            f.setForeground(GAME_INK)
+                        if (t_ink or style == "juego") and not keep_fg and base.foreground().style() == Qt.BrushStyle.NoBrush:
+                            f.setForeground(QColor(t_ink) if t_ink else GAME_INK)
                         self.setFormat(c, stop - c, f)
                         c = stop

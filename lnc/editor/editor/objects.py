@@ -33,7 +33,14 @@ def _symbol(text, color, height=28, width=420):
     return image
 
 
-def _insert_object(cursor, kind, n, pictures, color):
+def _object_size(picture, justify=False):
+    """(ancho, alto) en px de la miniatura de una imagen en la hoja (justificada: todo el ancho de la hoja)."""
+    w, h = max(picture.width(), 1), max(picture.height(), 1)
+    scale = (420 / w) if justify else min(1.0, THUMB / h, 420 / w)
+    return picture.width() * scale, picture.height() * scale
+
+
+def _insert_object(cursor, kind, n, pictures, color, justify=False):
     """[Ilustración N] / [Separador N] / [Imagen nombre]: su imagen (o el texto del separador, o la marca si falta)
     como objeto."""
     if kind in ("Imagen", "Separador") and isinstance(n, str) and n not in pictures and IMAGES:  # borrador de otra sesión: la imagen está en su archivo
@@ -45,9 +52,9 @@ def _insert_object(cursor, kind, n, pictures, color):
     cursor.document().addResource(QTextDocument.ResourceType.ImageResource, QUrl(name), picture)
     f = QTextImageFormat()
     f.setName(name)
-    scale = min(1.0, THUMB / max(picture.height(), 1), 420 / max(picture.width(), 1))
-    f.setWidth(picture.width() * scale)
-    f.setHeight(picture.height() * scale)
+    width, height = _object_size(picture, justify and kind in ("Ilustración", "Imagen"))
+    f.setWidth(width)
+    f.setHeight(height)
     f.setProperty(OBJECT, f"{kind} {n}")
     cursor.insertImage(f)
 
@@ -99,14 +106,16 @@ class PictureMixin:
         """[Ilustración k] o [Separador k] dibujado de otro capítulo (cortado allí, pegado aquí): su imagen como
         [Imagen nombre] o [Separador nombre]. Al aceptar, edit_section solo recupera los de su capítulo, y este se
         quedaba como un párrafo con ese texto."""
-        m = convert.TOKEN.fullmatch(line)
+        img_align, img_tok, _ = convert.split_image_token(line)
+        m = img_tok or convert.TOKEN.fullmatch(line)
         if not m or not self.foreign:
             return line
         found = self.foreign(int(m.group(2)))
         if not found:
             return line
         kind, data = found
-        return f"[{'Separador' if kind == 'break' else 'Imagen'} {self.store_picture(data)}]"
+        prefix = convert.IMAGE_ALIGNS.get(img_align, "") if kind != "break" else ""
+        return f"{prefix}[{'Separador' if kind == 'break' else 'Imagen'} {self.store_picture(data)}]"
 
     @staticmethod
     def pasted_pictures(source):

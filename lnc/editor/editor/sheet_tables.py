@@ -10,22 +10,71 @@ from lnc.motor import convert
 from .document import source_of
 from .formats import TABLE_ROW
 from .table_doc import (ALIGN_FLAGS, EDGE_GRIP, MIN_COLUMN_PX, _fill_row, _insert_aligned_row, _merge_row,
-                        _merge_rows, _plain_block, _with_widths, build_table, cell_blocks, cell_box, cell_letter,
-                        cell_text, cell_vletter, column_widths, parse_rows, row_cells, row_first, row_line,
-                        row_sources, set_row_sources, set_valign, style_table, table_blocks, table_of, table_options)
+                        _merge_rows, _plain_block, _with_widths, build_table, cell_bg, cell_blocks, cell_box,
+                        cell_letter, cell_text, cell_vletter, column_widths, parse_rows, row_cells, row_first,
+                        row_line, row_sources, set_cell_bg, set_row_sources, set_valign, style_table, table_blocks,
+                        table_cell_bgs, table_of, table_options)
 
 
 class TableMixin:
     """Tablas de la hoja: leerlas, ponerlas, quitarlas, alinear sus celdas y moverse por ellas."""
 
+    def _replace_raw_table(self, table, new_line, focus=(0, 0)):
+        """Sustituye una RAW_TABLE en su sitio en un solo deshacer y recoloca el cursor en focus=(fila, col)."""
+        from .raw_table import build_raw_table
+        if not new_line:
+            self.delete_table((table_blocks(table)[0], table_blocks(table)[-1]))
+            return None
+        doc = self.document()
+        first_blk = table.cellAt(0, 0).firstCursorPosition().block()
+        src = source_of(first_blk)
+        cur = QTextCursor(doc)
+        cur.setPosition(table.firstPosition() - 1)
+        before = cur.block()
+        cur.setPosition(table.lastPosition() + 1)
+        after = cur.block()
+        kept_before, kept_after, had_after = before.blockFormat(), after.blockFormat(), bool(after.text())
+        join = before.position() + before.length() - 1
+        cur.beginEditBlock()
+        cur.setPosition(table.firstPosition() - 1)
+        cur.setPosition(table.lastPosition() + 1, QTextCursor.MoveMode.KeepAnchor)
+        cur.removeSelectedText()
+        if had_after:
+            cur.setPosition(join)
+            cur.insertBlock()
+            QTextCursor(cur.block()).setBlockFormat(kept_after)
+            QTextCursor(cur.block().previous()).setBlockFormat(kept_before)
+            cur.setPosition(cur.block().position())
+            new_table = build_raw_table(cur, src, new_line, self.color)
+            QTextCursor(cur.block()).setBlockFormat(kept_after)
+            rm = QTextCursor(doc.findBlock(join))
+            rm.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+            rm.deleteChar()
+        else:
+            cur.setPosition(before.position() + before.length() - 1)
+            new_table = build_raw_table(cur, src, new_line, self.color)
+        if new_table is not None:
+            r = max(0, min(focus[0], new_table.rows() - 1))
+            c = max(0, min(focus[1], new_table.columns() - 1))
+            cur.setPosition(new_table.cellAt(r, c).firstPosition())
+        cur.endEditBlock()
+        self.setTextCursor(cur)
+        if new_table is not None:
+            self._table_touched(new_table)
+        return new_table
+
     def table_at(self, block=None):
-        """Si block (o el cursor) está en una tabla, (primer párrafo, último párrafo, [[celdas]], cabecera, [bordes
-        quitados], [letras de alineación de cada fila], [letras verticales de cada fila], [[columnas de cada celda]]);
-        si no, None. Cada fila trae una celda por celda de verdad: la unida ocupa sus columnas."""
+        """Si block (o el cursor) está en una tabla (nativa o Word HTML), (primer párrafo, último párrafo, [[celdas]],
+        cabecera, [opciones], [alineaciones], [verticales], [[colspans]], [[rowspans]]); si no, None."""
         here = block if block is not None else self.textCursor().block()
         table = table_of(here)
         if table is None:
             return None
+        from .raw_table import is_raw_table, raw_table_info
+        blocks = table_blocks(table)
+        if is_raw_table(table):
+            rows, head, options, aligns, valigns, spans, heights, _ = raw_table_info(table)
+            return blocks[0], blocks[-1], rows, head, options, aligns, valigns, spans, heights
         rows, aligns, valigns, spans, heights = [], [], [], [], []
         for r in range(table.rows()):
             _, body = convert.split_prefix(row_line(table, r))
@@ -36,15 +85,13 @@ class TableMixin:
             spans.append([cell.columnSpan() for cell in cells])
             heights.append([cell.rowSpan() for cell in cells])
         head, borders = table_options(table)
-        blocks = table_blocks(table)
         return blocks[0], blocks[-1], rows, head, borders, aligns, valigns, spans, heights
 
     def set_table(self, rows_data, head=True, replace=None, options=(), aligns=None, valigns=None, spans=None,
-                  heights=None):
+                  heights=None, cell_bgs=None):
         """Pone una tabla ([[celda, …], …]) tras el párrafo del cursor o, con replace=(primer párrafo, último) de
-        una, en su lugar; rows_data vacío la quita. options: bordes quitados (convert.TABLE_BORDERS), anchos y, si
-        viene, la alineación de toda la tabla; aligns, valigns: las letras de cada fila; spans: las columnas de cada
-        celda de cada fila y heights sus filas. Un deshacer."""
+        una, en su lugar; rows_data vacío la quita. options: bordes, anchos, estilo, colores y posición; aligns,
+        valigns: las letras de cada fila; spans/heights: uniones; cell_bgs: color de fondo de cada celda. Un deshacer."""
         if not rows_data:
             if replace:
                 self.delete_table(replace)
@@ -56,12 +103,20 @@ class TableMixin:
             chosen = (borders + convert.align_options(codes)
                       + convert.valign_options(valigns[idx] if valigns else "")
                       + convert.spans_options(spans[idx] if spans else [])
-                      + convert.rowspans_options(heights[idx] if heights else []))
+                      + convert.rowspans_options(heights[idx] if heights else [])
+                      + convert.cell_bgs_options(cell_bgs[idx] if cell_bgs and idx < len(cell_bgs) else []))
             cells = [cell_text(str(c).replace("\n", " ").strip()) for c in row]
             lines.append(convert.align_prefix(convert.table_align(head and idx == 0, chosen)) + " | ".join(cells))
         cursor = self.textCursor()
-        cursor.beginEditBlock()
         old = table_of(replace[0]) if replace else None
+        from .raw_table import is_raw_table, mutate_from_dialog, raw_table_line
+        if is_raw_table(old):
+            new_line = mutate_from_dialog(
+                raw_table_line(old), rows_data, head, borders, aligns, valigns, spans, heights, cell_bgs
+            )
+            self._replace_raw_table(old, new_line, (0, 0))
+            return
+        cursor.beginEditBlock()
         if old is not None:
             # en su sitio: se vacía y se rellena (quitarla y ponerla movía los párrafos de alrededor)
             parsed, cols, grid = parse_rows(lines)
@@ -134,6 +189,106 @@ class TableMixin:
             table = build_table(cursor, rows, self.color)
         cursor.setPosition(table.cellAt(0, 0).firstPosition())
         return table
+
+    def set_cell_bg(self, color):
+        """Pone o quita (None/'') el color de fondo propio de las celdas seleccionadas o de la celda del cursor."""
+        cells = self._chosen_cells()
+        if not cells:
+            return
+        table = table_of(cells[0].firstCursorPosition().block())
+        if table is None:
+            return
+        from .raw_table import is_raw_table, mutate_cells_style, raw_table_line
+        if is_raw_table(table):
+            coords = [(c.row(), c.column()) for c in cells]
+            new_line = mutate_cells_style(raw_table_line(table), coords, bg=color)
+            self._replace_raw_table(table, new_line, coords[0])
+            return
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        for cell in cells:
+            set_cell_bg(cell, color)
+        style_table(table)
+        cursor.endEditBlock()
+        self._table_touched(table)
+
+    def set_table_border_style(self, bstyle):
+        """Cambia el estilo de borde de la tabla actual ('' sólido o clave de convert.TABLE_BORDER_STYLES)."""
+        table = table_of(self.textCursor().block())
+        if table is None:
+            return
+        from .raw_table import is_raw_table, mutate_borders, raw_table_line
+        if is_raw_table(table):
+            cell = table.cellAt(self.textCursor())
+            new_line = mutate_borders(raw_table_line(table), bstyle=bstyle)
+            self._replace_raw_table(table, new_line, (cell.row(), cell.column()))
+            return
+        head, options = table_options(table)
+        kept = [o for o in options if o not in convert.TABLE_BORDER_STYLES]
+        if bstyle in convert.TABLE_BORDER_STYLES:
+            kept.append(bstyle)
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        table.setFormat(self._options_format(table, head, kept))
+        style_table(table)
+        cursor.endEditBlock()
+        self._table_touched(table)
+
+    def set_table_colors(self, colors):
+        """Actualiza los colores (fondo, borde, texto, brillo) de la tabla actual."""
+        table = table_of(self.textCursor().block())
+        if table is None:
+            return
+        from .raw_table import is_raw_table, mutate_table_style, raw_table_line
+        if is_raw_table(table):
+            cell = table.cellAt(self.textCursor())
+            new_line = mutate_table_style(raw_table_line(table), colors=colors)
+            self._replace_raw_table(table, new_line, (cell.row(), cell.column()))
+            return
+        head, options = table_options(table)
+        kept = [o for o in options if not convert.FRAME_COLOR.fullmatch(o) and o != convert.NO_GLOW]
+        for name in convert.FRAME_COLORS:
+            val = colors.get(name)
+            if name == "brillo" and val == "none":
+                kept.append(convert.NO_GLOW)
+            elif val:
+                clean = val.lstrip("#").lower()
+                if len(clean) == 6:
+                    kept.append(f"{name}-{clean}")
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        table.setFormat(self._options_format(table, head, kept))
+        style_table(table)
+        cursor.endEditBlock()
+        self._table_touched(table)
+
+    def set_table_layout(self, width=None, pos=None):
+        """Cambia el ancho (20..100) y/o la posición ('', 'pos-centro', 'pos-derecha') de la tabla actual."""
+        table = table_of(self.textCursor().block())
+        if table is None:
+            return
+        from .raw_table import is_raw_table, mutate_table_style, raw_table_line
+        if is_raw_table(table):
+            cell = table.cellAt(self.textCursor())
+            new_line = mutate_table_style(raw_table_line(table), width=width, pos=pos)
+            self._replace_raw_table(table, new_line, (cell.row(), cell.column()))
+            return
+        head, options = table_options(table)
+        kept = list(options)
+        if width is not None:
+            kept = [o for o in kept if not convert.TABLE_WIDTH.fullmatch(o)]
+            if 20 <= int(width) < 100:
+                kept.append(f"ancho-{int(width)}")
+        if pos is not None:
+            kept = [o for o in kept if o not in convert.TABLE_POS]
+            if pos in convert.TABLE_POS:
+                kept.append(pos)
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        table.setFormat(self._options_format(table, head, kept))
+        style_table(table)
+        cursor.endEditBlock()
+        self._table_touched(table)
 
     def delete_table(self, replace=None):
         """Quita la tabla del cursor (o la de replace=(primer párrafo, último)) entera. Un deshacer."""
@@ -215,6 +370,16 @@ class TableMixin:
 
     def center_cells(self):
         """«Centrado en medio»: las celdas elegidas centradas a lo ancho y a lo alto. Un deshacer."""
+        cells = self._chosen_cells()
+        if not cells:
+            return False
+        table = table_of(cells[0].firstCursorPosition().block())
+        from .raw_table import is_raw_table, mutate_cells_style, raw_table_line
+        if is_raw_table(table):
+            coords = [(c.row(), c.column()) for c in cells]
+            new_line = mutate_cells_style(raw_table_line(table), coords, align="c", valign="m")
+            self._replace_raw_table(table, new_line, coords[0])
+            return True
         edit = QTextCursor(self.document())
         edit.beginEditBlock()
         done = self.align_cells("c") and self.valign_cells("m")
@@ -227,12 +392,19 @@ class TableMixin:
         cells = self._chosen_cells()
         if not cells:
             return False
+        table = table_of(cells[0].firstCursorPosition().block())
+        from .raw_table import is_raw_table, mutate_cells_style, raw_table_line
+        if is_raw_table(table):
+            coords = [(c.row(), c.column()) for c in cells]
+            new_line = mutate_cells_style(raw_table_line(table), coords, valign=code)
+            self._replace_raw_table(table, new_line, coords[0])
+            return True
         edit = QTextCursor(self.document())
         edit.beginEditBlock()
         for cell in cells:
             set_valign(cell, code)
         edit.endEditBlock()
-        self._table_touched(table_of(cells[0].firstCursorPosition().block()))
+        self._table_touched(table)
         return True
 
     def _table_touched(self, table):
@@ -254,6 +426,11 @@ class TableMixin:
         cell = table.cellAt(cursor)
         row, col = cell.row(), cell.column()
         at = row if above else row + cell.rowSpan()  # debajo de una celda alta, no dentro
+        from .raw_table import is_raw_table, mutate_insert_row, raw_table_line
+        if is_raw_table(table):
+            new_line = mutate_insert_row(raw_table_line(table), at, row)
+            self._replace_raw_table(table, new_line, (at, col))
+            return True
         cursor.beginEditBlock()
         _insert_aligned_row(table, at, row)
         style_table(table)
@@ -276,6 +453,11 @@ class TableMixin:
             return True
         cell = table.cellAt(cursor)
         row, col = cell.row(), cell.column()
+        from .raw_table import is_raw_table, mutate_delete_row, raw_table_line
+        if is_raw_table(table):
+            new_line = mutate_delete_row(raw_table_line(table), row)
+            self._replace_raw_table(table, new_line, (min(row, table.rows() - 2), col))
+            return True
         sources = row_sources(table)
         del sources[row]
         cursor.beginEditBlock()
@@ -299,6 +481,11 @@ class TableMixin:
         row, old_cols = cell.row(), table.columns()
         at = cell.column() if left else cell.column() + cell.columnSpan()
         neighbour = cell.column() if left else at - 1
+        from .raw_table import is_raw_table, mutate_insert_col, raw_table_line
+        if is_raw_table(table):
+            new_line = mutate_insert_col(raw_table_line(table), at, neighbour)
+            self._replace_raw_table(table, new_line, (row, at))
+            return True
         codes = [cell_letter(table.cellAt(r, neighbour)) for r in range(table.rows())]
         vcodes = [cell_vletter(table.cellAt(r, neighbour)) for r in range(table.rows())]
         sources = row_sources(table)
@@ -341,6 +528,11 @@ class TableMixin:
             return True
         cell = table.cellAt(cursor)
         row, col, old_cols = cell.row(), cell.column(), table.columns()
+        from .raw_table import is_raw_table, mutate_delete_col, raw_table_line
+        if is_raw_table(table):
+            new_line = mutate_delete_col(raw_table_line(table), col)
+            self._replace_raw_table(table, new_line, (row, min(col, old_cols - 2)))
+            return True
         sources = row_sources(table)
         head, options = table_options(table)
         widths = convert.col_widths(options, old_cols)
@@ -365,6 +557,11 @@ class TableMixin:
         table = table_of(self.textCursor().block())
         if table is None:
             return False
+        from .raw_table import is_raw_table, mutate_toggle_head, raw_table_line
+        if is_raw_table(table):
+            cell = table.cellAt(self.textCursor())
+            self._replace_raw_table(table, mutate_toggle_head(raw_table_line(table)), (cell.row(), cell.column()))
+            return True
         head, options = table_options(table)
         edit = QTextCursor(self.document())
         edit.beginEditBlock()
@@ -381,6 +578,12 @@ class TableMixin:
         table = table_of(self.textCursor().block())
         if table is None:
             return False
+        from .raw_table import is_raw_table, mutate_borders, raw_table_line
+        if is_raw_table(table):
+            cell = table.cellAt(self.textCursor())
+            new_line = mutate_borders(raw_table_line(table), hidden=list(convert.BORDER_PRESETS[name]))
+            self._replace_raw_table(table, new_line, (cell.row(), cell.column()))
+            return True
         head, options = table_options(table)
         kept = [o for o in options if o not in convert.TABLE_BORDERS]
         new_options = kept + list(convert.BORDER_PRESETS[name])
@@ -401,6 +604,12 @@ class TableMixin:
         table = table_of(self.textCursor().block())
         if table is None:
             return False
+        from .raw_table import is_raw_table, mutate_table_style, raw_table_line
+        if is_raw_table(table):
+            cell = table.cellAt(self.textCursor())
+            new_line = mutate_table_style(raw_table_line(table), preset_style=style)
+            self._replace_raw_table(table, new_line, (cell.row(), cell.column()))
+            return True
         head, options = table_options(table)
         kept = [o for o in options if o not in convert.TABLE_STYLES]
         new_options = kept + ([style] if style else [])
@@ -440,6 +649,11 @@ class TableMixin:
         if span is None:
             return False
         table, r0, rows, c0, cols = span
+        from .raw_table import is_raw_table, mutate_merge, raw_table_line
+        if is_raw_table(table):
+            new_line = mutate_merge(raw_table_line(table), r0, rows, c0, cols)
+            self._replace_raw_table(table, new_line, (r0, c0))
+            return True
         cursor = self.textCursor()
         sources = row_sources(table)
         cursor.beginEditBlock()
@@ -462,6 +676,11 @@ class TableMixin:
         cell = table.cellAt(cursor) if table is not None else None
         if cell is None or (cell.columnSpan() == 1 and cell.rowSpan() == 1):
             return False
+        from .raw_table import is_raw_table, mutate_split, raw_table_line
+        if is_raw_table(table):
+            new_line = mutate_split(raw_table_line(table), cell.row(), cell.column())
+            self._replace_raw_table(table, new_line, (cell.row(), cell.column()))
+            return True
         sources = row_sources(table)
         cursor.beginEditBlock()
         table.splitCell(cell.row(), cell.column(), 1, 1)
@@ -477,6 +696,13 @@ class TableMixin:
         cells, doc = self._chosen_cells(), self.document()
         if not cells:
             return False
+        table = table_of(cells[0].firstCursorPosition().block())
+        from .raw_table import is_raw_table, mutate_cells_style, raw_table_line
+        if is_raw_table(table):
+            coords = [(c.row(), c.column()) for c in cells]
+            new_line = mutate_cells_style(raw_table_line(table), coords, align=code)
+            self._replace_raw_table(table, new_line, coords[0])
+            return True
         edit = QTextCursor(doc)
         edit.beginEditBlock()
         for cell in cells:
@@ -498,6 +724,20 @@ class TableMixin:
         here = table.cellAt(cursor)
         row = here.row()
         empty = not any(b.text().strip() for cell in row_cells(table, row) for b in cell_blocks(cell))
+        from .raw_table import is_raw_table, mutate_delete_row, mutate_insert_row, raw_table_line
+        if is_raw_table(table):
+            if empty and row == table.rows() - 1 and row > 0:
+                new_line = mutate_delete_row(raw_table_line(table), row)
+                new_table = self._replace_raw_table(table, new_line, (row - 1, 0))
+                if new_table is not None:
+                    cur = QTextCursor(self.document())
+                    cur.setPosition(new_table.lastPosition() + 1)
+                    self.setTextCursor(cur)
+                return
+            at = table.rows() if after_last else row + here.rowSpan()
+            new_line = mutate_insert_row(raw_table_line(table), at, max(0, at - 1))
+            self._replace_raw_table(table, new_line, (at, 0))
+            return
         cursor.beginEditBlock()
         if empty and row == table.rows() - 1 and row > 0:
             after = QTextCursor(self.document())
@@ -580,6 +820,13 @@ class TableMixin:
         False si no son tantos como columnas."""
         if table is None or len(widths) != table.columns() or min(widths, default=0) <= 0:
             return False
+        from .raw_table import is_raw_table, mutate_table_style, raw_table_line
+        if is_raw_table(table):
+            cell = table.cellAt(self.textCursor())
+            focus = (cell.row(), cell.column()) if cell.isValid() else (0, 0)
+            new_line = mutate_table_style(raw_table_line(table), col_widths=widths)
+            self._replace_raw_table(table, new_line, focus)
+            return True
         head, options = table_options(table)
         options = _with_widths(options, [100 * w / sum(widths) for w in widths])
         cursor = QTextCursor(self.document())
@@ -640,6 +887,11 @@ class TableMixin:
             QApplication.beep()
             return
         if at >= len(cells):
+            from .raw_table import is_raw_table, mutate_insert_row, raw_table_line
+            if is_raw_table(table):
+                new_line = mutate_insert_row(raw_table_line(table), table.rows(), table.rows() - 1)
+                self._replace_raw_table(table, new_line, (table.rows(), 0))
+                return
             self.new_table_row(after_last=True)
             return
         target = cells[at]

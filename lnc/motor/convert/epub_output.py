@@ -249,8 +249,9 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
                     ext = "png" if data[:4] == b"\x89PNG" else "jpg"  # PNG si trae transparencia
                     src = f"img/b{k:05d}{'_' + str(i) if b.layout else ''}.{ext}"  # por bloque: una página puede tener varias
                     images[src] = data
-                    sized = _fit_style(data, fit) if fit else ""
-                    parts.append(f'<div class="img"><img src="{src}" alt="{html.escape(alt)}"{sized}/></div>')
+                    sized = "" if b.align == "justify" else (_fit_style(data, fit) if fit else "")
+                    cls = f"img img-{b.align}" if b.align in ("left", "right", "justify") else "img"
+                    parts.append(f'<div class="{cls}"><img src="{src}" alt="{html.escape(alt)}"{sized}/></div>')
             elif b.kind == "break" or k in breaks:
                 parts.append(_separator(b if b.kind == "break" else Block("break", b.page), k, style, separator, images,
                                         separator_icon))
@@ -276,7 +277,10 @@ def write_epub(book, chapters, out_path, lang="es", removed=(), typography=False
                 if b.opening and not listed[at] and not framed[at]:  # estilo del editor: justificado, cita, sin sangría
                     opened = OPENING.match(double_quoted(b.opening))
                     if opened:
-                        parts.append(f"{opened[0]}{mark()}{body}</{opened[1]}>")
+                        if opened[1].lower() == "table":  # en XHTML un <span> de página no puede ser hijo directo de <table>
+                            parts.append(f"{mark()}{opened[0]}{body}</{opened[1]}>")
+                        else:
+                            parts.append(f"{opened[0]}{mark()}{body}</{opened[1]}>")
                     else:  # una etiqueta que no se entiende: el párrafo de siempre (antes, TypeError al generar)
                         parts.append(f"<{item}{attr}>{mark()}{body}</{item}>")
                 else:

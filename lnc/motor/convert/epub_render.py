@@ -17,7 +17,8 @@ from .svg import icon_html, trace_svg
 # Tipografía de libro impreso, común a todos los estilos: partición de palabras (el idioma ya va en
 # cada página), sin sangría tras un título, separador o ilustración, y sin líneas sueltas.
 BASE_CSS = """body { margin: 0 4%; line-height: 1.5; }
-p { margin: 0 0 0.4em; orphans: 2; widows: 2; -webkit-hyphens: auto; hyphens: auto; }
+p { margin: 0 0 0.4em; orphans: 2; widows: 2; -webkit-hyphens: auto; hyphens: auto; overflow-wrap: break-word; word-wrap: break-word; }
+h1, h2, h3, h4, h5, h6, li, blockquote { overflow-wrap: break-word; word-wrap: break-word; }
 h1, h2 { -webkit-hyphens: none; hyphens: none; page-break-after: avoid; }
 h1 .num, h1 .name { display: block; }
 h2 { text-align: left; font-size: 1.15em; margin: 1.5em 0 1em; }  /* bajo un título centrado, se distingue de él */
@@ -30,6 +31,9 @@ svg.brk-icono { vertical-align: middle; max-width: 80%; }
 h1 + p, h2 + p, p.brk + p, hr.brk + p, div.brk-gap + p, div.brk-img + p, div.img + p { text-indent: 0; }
 div.img { text-align: center; margin: 0; page-break-before: always; page-break-after: always; }
 div.img img { max-width: 100%; max-height: 95vh; }
+div.img.img-left, div.img.img-left > p, div.img.img-left > div { text-align: left; }
+div.img.img-right, div.img.img-right > p, div.img.img-right > div { text-align: right; }
+div.img.img-justify img { width: 100%; height: auto; max-height: none; }
 h1.imagen { border: 0; padding: 0; text-align: center; }
 h1.imagen img { max-width: 100%; }
 h1.toc { text-align: center; }
@@ -102,9 +106,9 @@ div.logo img { width: 54%; }
 # Lo que el editor escribe con clases propias (versalitas, recuadro, centrar, listas): un EPUB de entrada no trae sus
 # reglas, y con su aspecto original el escritor fiel las añade solo si un texto cambiado las usa
 MARKUP_CSS = "".join(rule.strip() + "\n" for rule in re.findall(r"[^{}]+\{[^}]*\}", BASE_CSS)
-                     if re.match(r"\s*(?:p\.center|p\.right|small\.sc|img\.icono|div\.marco|\.lista|table\.tabla)\b",
+                     if re.match(r"\s*(?:p\.center|p\.right|small\.sc|img\.icono|div\.marco|div\.img\.img-|\.lista|table\.tabla)\b",
                                  rule))
-MARKUP_CLASS = re.compile(r'class="(?:[^"]* )?(?:sc|center|right|marco|icono|lista|tabla)(?: [^"]*)?"')
+MARKUP_CLASS = re.compile(r'class="(?:[^"]* )?(?:sc|center|right|marco|icono|lista|tabla|img-(?:left|right|justify))(?: [^"]*)?"')
 STYLES = {  # nombre en la ventana -> CSS propio del estilo
     "Clásico": """body { font-family: serif; }
 p { text-indent: 1.5em; text-align: justify; }

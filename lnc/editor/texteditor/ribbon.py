@@ -584,16 +584,28 @@ class RibbonMixin:
                 None,
                 ("Centrado en medio (horizontal y vertical)", lambda: self.on_sheet(self.sheet.center_cells)),
             ])
-        group("Celdas", [self.table_merge_btn, self.table_split_btn], [self.table_valign_btn])
+        self.table_cell_bg_btn, self.table_cell_bg_menu = menu_tool(
+            "Color celda ▾", "Color de fondo de las celdas seleccionadas", [])
+        self.table_cell_bg_menu.addAction("Sin color", lambda: self.on_sheet(lambda: self.sheet.set_cell_bg(None)))
+        self.table_cell_bg_menu.addSeparator()
+        for label, hex_col in (("Azul noche", "#001248"), ("Pizarra", "#1a2433"), ("Crema", "#fbf6e9"),
+                               ("Gris suave", "#ececec"), ("Verde suave", "#e8f5e9"), ("Rojo suave", "#fdecea")):
+            self.table_cell_bg_menu.addAction(
+                label, lambda c=hex_col: self.on_sheet(lambda: self.sheet.set_cell_bg(c)))
+        group("Celdas", [self.table_merge_btn, self.table_split_btn], [self.table_valign_btn, self.table_cell_bg_btn])
         self.table_head_btn = tool("Cabecera", "Primera fila de cabecera (negrita y sombreada)",
                                    lambda: self.on_sheet(self.sheet.toggle_head), True, icon="files")
-        self.table_borders_btn, _ = menu_tool(
-            "Bordes", "Bordes rápidos de la tabla",
+        self.table_borders_btn, borders_menu = menu_tool(
+            "Bordes", "Bordes y estilo de borde de la tabla",
             [(name, lambda n=name: self.on_sheet(lambda: self.sheet.quick_borders(n)))
              for name in convert.BORDER_PRESETS],
             icon="frame")
+        borders_menu.addSeparator()
+        bstyle_menu = borders_menu.addMenu("Estilo de borde")
+        for code, label in (("", "Sólido"), *convert.TABLE_BORDER_STYLES.items()):
+            bstyle_menu.addAction(label, lambda b=code: self.on_sheet(lambda: self.sheet.set_table_border_style(b)))
         self.table_style_btn, self.table_style_menu = menu_tool(
-            "Estilo", "Aspecto visual de la tabla en la hoja y en el EPUB", [], icon="style")
+            "Estilo", "Aspecto visual, ancho y posición de la tabla en la hoja y en el EPUB", [], icon="style")
         style_group = QActionGroup(self.table_style_menu)
         style_group.setExclusive(True)
         self.table_style_actions = {}
@@ -605,6 +617,13 @@ class RibbonMixin:
             action.setChecked(code == "")
             style_group.addAction(action)
             self.table_style_actions[code] = action
+        self.table_style_menu.addSeparator()
+        layout_menu = self.table_style_menu.addMenu("Ancho y posición")
+        for label, w, p in (("100 % (ancho completo)", 100, ""),
+                            ("80 % centrada", 80, "pos-centro"),
+                            ("60 % centrada", 60, "pos-centro"),
+                            ("80 % a la derecha", 80, "pos-derecha")):
+            layout_menu.addAction(label, lambda w=w, p=p: self.on_sheet(lambda: self.sheet.set_table_layout(w, p)))
         group("Formato", [self.table_head_btn, self.table_borders_btn, self.table_style_btn])
         # pequeños, en dos filas: con botones grandes era la pestaña más ancha y la cinta no cabía en 1366 px
         self.table_to_frame_btn = tool(

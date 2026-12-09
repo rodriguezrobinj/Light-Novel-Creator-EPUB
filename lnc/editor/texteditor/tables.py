@@ -2,35 +2,46 @@
 también en vertical, y bordes) y la vista previa de cómo sale en el EPUB."""
 
 import html
+import math
 import re
 
 import shiboken6
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAbstractTextDocumentLayout, QColor, QFont, QPalette, QTextDocument, QTextLength, QTextOption, QTextTable
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QAbstractTextDocumentLayout, QBrush, QColor, QFont, QPalette, QTextDocument, QTextLength, QTextOption, QTextTable
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QButtonGroup,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QFrame,
     QGridLayout,
+    QHBoxLayout,
     QHeaderView,
+    QMenu,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QSplitter,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextBrowser,
+    QToolButton,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
+from lnc.editor import editor
 from lnc.motor import convert
 from lnc.qt import theme
-from lnc.qt.qtk import Dialog
+from lnc.qt.qtk import Dialog, after
 from lnc.qt.qtk import button as _button, label as _label, row as _row
+from . import frames
 
 # plantilla -> (cabecera, filas, opciones de convert.TABLE_OPTIONS)
 TEMPLATES = {
@@ -53,8 +64,35 @@ BORDER_PRESETS = convert.BORDER_PRESETS
 
 
 class RichCell(QStyledItemDelegate):
-    """Pinta cada casilla con su cursiva y su negrita: antes se veían «<i>» y «<b>» en crudo. Al escribir en ella se
-    sigue editando el código, como en «Código HTML»."""
+    """Pinta cada casilla con su cursiva, negrita y saltos de línea, y calcula su altura real para no cortar texto."""
+
+    @staticmethod
+    def _build_doc(text, font, alignment, width):
+        doc = QTextDocument()
+        doc.setDefaultFont(font)
+        doc.setDocumentMargin(0)
+        doc.setDefaultTextOption(QTextOption(alignment & Qt.AlignmentFlag.AlignHorizontal_Mask))
+        if "<" in text or "&" in text:
+            doc.setHtml(convert._inline(text))  # «<Habilidad>» o «HP < 50»: texto, no una etiqueta
+        else:
+            doc.setPlainText(text)
+        doc.setTextWidth(max(40, width))
+        return doc
+
+    def sizeHint(self, option, index):
+        text = index.data() or ""
+        option = QStyleOptionViewItem(option)
+        self.initStyleOption(option, index)
+        widget = option.widget
+        width = option.rect.width()
+        if isinstance(widget, QTableWidget):
+            r, c = index.row(), index.column()
+            span = max(1, widget.columnSpan(r, c))
+            width = sum(widget.columnWidth(cc) for cc in range(c, min(c + span, widget.columnCount())))
+        if width <= 0:
+            width = 160
+        doc = self._build_doc(text, option.font, option.displayAlignment, width - 10)
+        return QSize(int(doc.idealWidth()) + 12, max(28, math.ceil(doc.size().height()) + 10))
 
     def paint(self, painter, option, index):
         text = index.data() or ""
@@ -67,20 +105,24 @@ class RichCell(QStyledItemDelegate):
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, option, painter, option.widget)
         box = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, option.widget)
         margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, option.widget) + 1  # el de Qt
-        box.adjust(margin, 0, -margin, 0)
-        doc = QTextDocument()
-        doc.setDefaultFont(option.font)
-        doc.setDocumentMargin(0)
-        doc.setDefaultTextOption(QTextOption(option.displayAlignment & Qt.AlignmentFlag.AlignHorizontal_Mask))
-        doc.setHtml(convert._inline(text))  # «<Habilidad>» o «HP < 50»: texto, no una etiqueta
-        doc.setTextWidth(box.width())
+        box.adjust(margin, 3, -margin, -3)
+        doc = self._build_doc(text, option.font, option.displayAlignment, box.width())
         v = option.displayAlignment & Qt.AlignmentFlag.AlignVertical_Mask
         top = box.top() + {Qt.AlignmentFlag.AlignVCenter: (box.height() - doc.size().height()) / 2,
                            Qt.AlignmentFlag.AlignBottom: box.height() - doc.size().height()}.get(v, 0)
         context = QAbstractTextDocumentLayout.PaintContext()
         selected = option.state & QStyle.StateFlag.State_Selected
-        role = QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
-        context.palette.setColor(QPalette.ColorRole.Text, option.palette.color(role))
+        if selected:
+            ink = option.palette.color(QPalette.ColorRole.HighlightedText)
+        else:
+            bg = index.data(Qt.ItemDataRole.BackgroundRole)
+            bg_c = bg.color() if isinstance(bg, QBrush) else (bg if isinstance(bg, QColor) else QColor())
+            if bg_c.isValid() and bg_c.alpha() > 0:
+                lum = 0.299 * bg_c.red() + 0.587 * bg_c.green() + 0.114 * bg_c.blue()
+                ink = QColor("#1a1a1a") if lum >= 150 else QColor("#ececec")
+            else:
+                ink = option.palette.color(QPalette.ColorRole.Text)
+        context.palette.setColor(QPalette.ColorRole.Text, ink)
         painter.save()
         painter.translate(box.left(), max(top, box.top()))
         painter.setClipRect(0, 0, box.width(), box.height())
@@ -92,7 +134,7 @@ def show(ed, found=None):
     """Crea una tabla tras el párrafo del cursor o, con found (Sheet.table_at), cambia o quita esa. Un deshacer."""
     win = Dialog(ed.win)
     win.setWindowTitle("Editar tabla" if found else "Tabla")
-    win.resize(*theme.DIALOG["l"])
+    win.resize(1060, 660)
     colors = theme.colors(ed.app.dark)
     init_rows = found[2] if found else [["Columna 1", "Columna 2"], ["Celda 1", "Celda 2"], ["Celda 1", "Celda 2"]]
     init_head = found[3] if found else True
@@ -101,22 +143,32 @@ def show(ed, found=None):
     init_valigns = found[6] if found else []
     init_spans = found[7] if found else None
     init_heights = found[8] if found else None
+    init_table = editor.table_of(found[0]) if found else None
+    init_bgs = editor.table_cell_bgs(init_table) if init_table is not None else []
+    chosen_colors = convert.table_colors(init_options)  # {fondo/borde/texto/brillo: '#rrggbb'|'none'}
     columns, rows = QSpinBox(), QSpinBox()
     columns.setRange(1, 8)
     rows.setRange(1, 40)
+    columns.setFixedWidth(74)
+    rows.setFixedWidth(74)
     head = QCheckBox("Primera fila de cabecera")
     head.setChecked(init_head)
     template = QComboBox()
     template.addItems(list(TEMPLATES))
+    template.setMinimumWidth(150)
     style_box = QComboBox()
     style_box.addItem("Normal", "")
     for code, label in convert.TABLE_STYLES.items():
         style_box.addItem(label, code)
+    style_box.setMinimumWidth(145)
     style_box.setToolTip("Aspecto de la tabla en el EPUB y en la hoja")
     grid = QTableWidget(len(init_rows), 1)
     grid.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    grid.setWordWrap(True)
+    grid.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
     grid.setAlternatingRowColors(True)
-    grid.setItemDelegate(RichCell(grid))
+    delegate = RichCell(grid)
+    grid.setItemDelegate(delegate)
     grid.setStyleSheet(f"QTableWidget {{ gridline-color: {colors['line']}; }}")  # el tema las esconde
 
     # Formato: alineación de las celdas elegidas (botones, uno a la vez) y cada borde que se ve (casillas)
@@ -133,11 +185,46 @@ def show(ed, found=None):
     widths = [o for o in init_options if convert.COL_WIDTHS.fullmatch(o)]  # los de arrastrar los bordes en la hoja
     table_style = ""
 
+    border_style_box = QComboBox()
+    border_style_box.addItem("Sólido", "")
+    for code, label in convert.TABLE_BORDER_STYLES.items():
+        border_style_box.addItem(label, code)
+    border_style_box.setMinimumWidth(145)
+    border_style_box.setCurrentIndex(max(0, border_style_box.findData(convert.table_border_style(init_options))))
+
+    width_box = QComboBox()
+    for pct in (100, 90, 80, 70, 60, 50):
+        width_box.addItem(f"{pct} %", pct)
+    init_w = convert.table_width(init_options)
+    if width_box.findData(init_w) < 0:
+        width_box.addItem(f"{init_w} %", init_w)
+    width_box.setMinimumWidth(86)
+    width_box.setCurrentIndex(max(0, width_box.findData(init_w)))
+
+    pos_box = QComboBox()
+    pos_box.addItem("Izquierda", "")
+    for code, label in convert.TABLE_POS.items():
+        pos_box.addItem(label, code)
+    pos_box.setMinimumWidth(115)
+    pos_box.setCurrentIndex(max(0, pos_box.findData(convert.table_pos(init_options))))
+
     def options():
-        """Conserva el estilo y los anchos que siguen encajando al editar los bordes."""
+        """Conserva estilo, anchos, bordes, estilo de borde, ancho/posición y colores."""
         kept = [o for o in widths if convert.col_widths([o], grid.columnCount())]
         if table_style:
             kept.append(table_style)
+        if bstyle := border_style_box.currentData():
+            kept.append(bstyle)
+        if (w_val := width_box.currentData()) and int(w_val) < 100:
+            kept.append(f"ancho-{int(w_val)}")
+            if p_val := pos_box.currentData():
+                kept.append(p_val)
+        for name in convert.FRAME_COLORS:
+            val = chosen_colors.get(name)
+            if name == "brillo" and val == "none":
+                kept.append(convert.NO_GLOW)
+            elif val:
+                kept.append(f"{name}-{val.lstrip('#').lower()}")
         return [option for option, box in borders.items() if not box.isChecked()] + kept
 
     def letter(item):
@@ -252,7 +339,7 @@ def show(ed, found=None):
         align_items(code, [grid.item(r, c) for r in range(grid.rowCount()) for c in range(grid.columnCount())])
 
     def style_cells():
-        """Cabecera en negrita y tintada."""
+        """Cabecera en negrita y tintada; respeta el color de fondo propio de cada celda."""
         bold = QFont(grid.font())
         bold.setBold(True)
         normal = QFont(grid.font())
@@ -265,7 +352,35 @@ def show(ed, found=None):
                     grid.setItem(r, c, item)
                 if r == 0:
                     item.setFont(bold if head.isChecked() else normal)
-                    item.setBackground(tint if head.isChecked() else clear)
+                own = item.data(Qt.ItemDataRole.UserRole) or ""
+                if own and QColor(own).isValid():
+                    bg_c = QColor(own)
+                    item.setBackground(bg_c)
+                    lum = 0.299 * bg_c.red() + 0.587 * bg_c.green() + 0.114 * bg_c.blue()
+                    item.setForeground(QColor("#1a1a1a") if lum >= 150 else QColor("#ececec"))
+                elif r == 0 and head.isChecked():
+                    item.setBackground(tint)
+                    item.setData(Qt.ItemDataRole.ForegroundRole, None)
+                else:
+                    item.setBackground(clear)
+                    item.setData(Qt.ItemDataRole.ForegroundRole, None)
+
+    def read_cell_bgs():
+        """[[color '#rrggbb' o '' de cada celda]] en orden de filas."""
+        return [[(grid.item(r, c).data(Qt.ItemDataRole.UserRole) or "") if grid.item(r, c) else ""
+                 for c in starts(r)] for r in range(grid.rowCount())]
+
+    def set_chosen_cell_bg(color):
+        """Aplica o quita (None/'') el color de fondo de las celdas seleccionadas en la cuadrícula."""
+        clean = QColor(color).name() if color and QColor(color).isValid() else ""
+        if clean:
+            frames.remember_color(ed.app, clean)
+        for item in chosen_items():
+            if item is not None:
+                item.setData(Qt.ItemDataRole.UserRole, clean)
+        style_cells()
+        if shiboken6.isValid(redraw):
+            redraw.start()
 
     def sync_counts():
         for box, value in ((rows, grid.rowCount()), (columns, grid.columnCount())):
@@ -400,6 +515,11 @@ def show(ed, found=None):
     redraw = QTimer(win, singleShot=True, interval=0)  # muchos cambios seguidos, un solo repintado
     style_box.currentIndexChanged.connect(style_changed)
     load_grid(init_rows, init_head, init_spans, init_heights)
+    for r, row_bgs in enumerate(init_bgs):
+        for c, bg in zip(starts(r), row_bgs):
+            if bg and (it := grid.item(r, c)) is not None:
+                it.setData(Qt.ItemDataRole.UserRole, bg)
+    style_cells()
     set_options(init_options)
     for r, (codes, vcodes) in enumerate(zip(init_aligns, init_valigns or [""] * len(init_aligns))):
         for c, code, vcode in zip(starts(r), codes, vcodes.ljust(len(codes), "a")):
@@ -407,13 +527,101 @@ def show(ed, found=None):
     grid.setCurrentCell(0, 0)
     show_align()
 
+    # Selectores de color de tabla (fondo, borde, letra, brillo) y de celda seleccionada
+    color_buttons = {}
+
+    def paint_color_btn(name):
+        btn = color_buttons[name]
+        val = chosen_colors.get(name)
+        btn.setIcon(frames.swatch(None if val == "none" else val))
+        shown_val = "ninguno" if val == "none" else val or "del estilo"
+        btn.setToolTip(f"{convert.FRAME_COLORS[name]} de la tabla: {shown_val}")
+
+    def pick_table_color(name, color):
+        if color == "none":
+            chosen_colors[name] = "none"
+        elif color:
+            chosen_colors[name] = QColor(color).name()
+            frames.remember_color(ed.app, chosen_colors[name])
+        else:
+            chosen_colors.pop(name, None)
+        paint_color_btn(name)
+        if shiboken6.isValid(redraw):
+            redraw.start()
+
+    def open_swatch_menu(on_pick, allow_none=False, title="Color", current=None):
+        menu = QMenu(win)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.addAction(frames.swatch(None), "Sin color propio", lambda: on_pick(None))
+        if allow_none:
+            menu.addAction("Sin brillo", lambda: on_pick("none"))
+        box = QWidget()
+        g = QGridLayout(box)
+        g.setContentsMargins(8, 4, 8, 4)
+        g.setSpacing(3)
+        saved = frames.saved_palette(ed.app)
+        palette = saved + [c for c in frames.SWATCHES if c not in saved]
+        for i, col in enumerate(palette):
+            b = QToolButton(box)
+            b.setIcon(frames.swatch(col, 18))
+            b.setAutoRaise(True)
+            b.setToolTip(col)
+            b.clicked.connect(lambda _=False, c=col: (menu.close(), on_pick(c)))
+            g.addWidget(b, i // 8, i % 8)
+        holder = QWidgetAction(menu)
+        holder.setDefaultWidget(box)
+        menu.addAction(holder)
+        menu.addSeparator()
+
+        def more():
+            if not shiboken6.isValid(win):
+                return
+            dlg = QColorDialog(QColor(current if current and current != "none" else "#ffffff"), win)
+            dlg.setWindowTitle(title)
+            if dlg.exec():
+                on_pick(dlg.currentColor().name())
+
+        menu.addAction("Más colores…", lambda: after(0, more))
+        return menu
+
+    for name, label in convert.FRAME_COLORS.items():
+        btn = QToolButton(win)
+        btn.setText(f" {label}")
+        btn.setIconSize(QSize(14, 14))
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        btn.setMinimumHeight(30)
+        btn.clicked.connect(lambda _=False, n=name, b=btn: open_swatch_menu(
+            lambda c, n=n: pick_table_color(n, c), allow_none=(n == "brillo"),
+            title=f"{convert.FRAME_COLORS[n]} de la tabla", current=chosen_colors.get(n)
+        ).exec(b.mapToGlobal(b.rect().bottomLeft())))
+        color_buttons[name] = btn
+        paint_color_btn(name)
+
+    cell_bg_btn = QToolButton(win)
+    cell_bg_btn.setText(" Color de celda")
+    cell_bg_btn.setIcon(frames.swatch(None))
+    cell_bg_btn.setIconSize(QSize(14, 14))
+    cell_bg_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    cell_bg_btn.setFixedHeight(28)
+    cell_bg_btn.setToolTip("Color de fondo de las celdas seleccionadas")
+    cell_bg_btn.clicked.connect(lambda: open_swatch_menu(
+        set_chosen_cell_bg, title="Color de fondo de la celda",
+        current=(grid.currentItem().data(Qt.ItemDataRole.UserRole) if grid.currentItem() else None)
+    ).exec(cell_bg_btn.mapToGlobal(cell_bg_btn.rect().bottomLeft())))
+
     add_r_btn, del_r_btn = _button("+", add_row), _button("−", del_row)
     add_c_btn, del_c_btn = _button("+", add_col), _button("−", del_col)
     up_btn, down_btn = _button("↑", lambda: move_row(-1)), _button("↓", lambda: move_row(1))
     bold_btn, italic_btn = _button("N", lambda: wrap_cells("b")), _button("C", lambda: wrap_cells("i"))
     merge_btn, split_btn = _button("Unir", merge_chosen), _button("Separar", split_chosen)
-    bold_btn.setStyleSheet("font-weight: bold")
-    italic_btn.setStyleSheet("font-style: italic")
+    for icon_btn in (add_r_btn, del_r_btn, up_btn, down_btn, add_c_btn, del_c_btn, bold_btn, italic_btn):
+        icon_btn.setFixedSize(28, 28)
+        icon_btn.setStyleSheet("padding: 0;")
+    bold_btn.setStyleSheet("font-weight: bold; padding: 0;")
+    italic_btn.setStyleSheet("font-style: italic; padding: 0;")
+    merge_btn.setFixedHeight(28)
+    split_btn.setFixedHeight(28)
     for btn, tip_text in ((add_r_btn, "Añadir una fila bajo la elegida"), (del_r_btn, "Quitar la fila elegida"),
                           (up_btn, "Subir la fila elegida"), (down_btn, "Bajar la fila elegida"),
                           (add_c_btn, "Añadir una columna tras la elegida"),
@@ -425,16 +633,23 @@ def show(ed, found=None):
         btn.setToolTip(tip_text)
     presets = [_button(name, lambda n=name: preset(n)) for name in BORDER_PRESETS]
     ok = _button("Aplicar" if found else "Insertar", win.accept, "primary")
+    ok.setMinimumWidth(104)
     cancel = _button("Cancelar", win.reject)
+    cancel.setMinimumWidth(90)
     removed = {"yes": False}
 
     def remove_table():
         removed["yes"] = True
         win.accept()
 
-    def sep():
+    def vsep():
         line = QFrame(objectName="sep")
         line.setFixedWidth(1)
+        return line
+
+    def hsep():
+        line = QFrame(objectName="sep")
+        line.setFixedHeight(1)
         return line
 
     # La vista previa sitúa la tabla entre los párrafos de alrededor.
@@ -459,15 +674,27 @@ def show(ed, found=None):
 
     def render():
         data, has_head, chosen = read_grid(), head.isChecked(), options()
+        bgs_rows = read_cell_bgs()
         rows = [(" | ".join(re.sub(r"\s*\|\s*", " / ", c.replace("\n", " ").strip()) for c in row),
                  has_head and r == 0, chosen + convert.align_options(letters(r)) + convert.valign_options(vletters(r))
-                 + convert.spans_options(row_spans(r)) + convert.rowspans_options(row_heights(r)))
+                 + convert.spans_options(row_spans(r)) + convert.rowspans_options(row_heights(r))
+                 + convert.cell_bgs_options(bgs_rows[r]))
                 for r, row in enumerate(data)]
         cols = grid.columnCount()
         column_widths = convert.col_widths(chosen, cols) or [100 / cols] * cols
         game = table_style == "juego"
-        border = "#00219b" if game else "#888888"
-        font = "color: #ffffff; " if game else "font-size: 85%; " if table_style == "compacta" else ""
+        tcolors = convert.table_colors(chosen)
+        border = tcolors.get("borde") or ("#00219b" if game else "#888888")
+        bstyle_css = {"borde-doble": "double", "borde-punteado": "dotted",
+                      "borde-discontinuo": "dashed"}.get(convert.table_border_style(chosen), "solid")
+        bwidth = 3 if bstyle_css == "double" else 1
+        ink = tcolors.get("texto") or ("#ffffff" if game else "")
+        font = (f"color: {ink}; " if ink else "") + ("font-size: 85%; " if table_style == "compacta" else "")
+        table_bg = tcolors.get("fondo", "")
+        w_pct = convert.table_width(chosen)
+        pos = convert.table_pos(chosen)
+        align_attr = ' align="center"' if w_pct < 100 and pos == "pos-centro" else (
+            ' align="right"' if w_pct < 100 and pos == "pos-derecha" else "")
 
         def qt_row(part):
             row = re.search(r"<tr\b[^>]*>.*?</tr>", part, re.S)[0]
@@ -476,19 +703,24 @@ def show(ed, found=None):
             def cell(m):
                 # Qt necesita «none» para suprimir un lado del borde.
                 style = re.sub(r"border-(\w+): 0", r"border-\1-style: none", m[3] or "")
-                if game:
+                own_bg = re.search(r"background-color:\s*(#[0-9a-fA-F]{6})", style)
+                if own_bg:
+                    shade = own_bg[1]
+                elif table_bg:
+                    shade = table_bg
+                elif game:
                     shade = "#001248" if m[1] == "th" else "#000000"
                 else:
                     shade = "#ebebeb" if m[1] == "th" else "#f6f6f6" if striped else ""
                 shade = f' bgcolor="{shade}"' if shade else ""
-                return f'<{m[1]}{m[2] or ""}{shade} style="border: 1px solid {border}; {font}{style}">'
+                return f'<{m[1]}{m[2] or ""}{shade} style="border: {bwidth}px {bstyle_css} {border}; {font}{style}">'
 
             return re.sub(r'<(t[dh])((?: (?:colspan|rowspan)="\d+")*)(?: style="([^"]*)")?>', cell, row)
 
         cells = "".join(qt_row(part) for part in convert.table_parts(rows))
         padding = 2 if table_style == "compacta" else 4
-        body = (f'<table width="100%" cellspacing="0" cellpadding="{padding}" style="border-collapse: collapse">'
-                f'{cells}</table>')
+        body = (f'<table width="{w_pct}%"{align_attr} cellspacing="0" cellpadding="{padding}" '
+                f'style="border-collapse: collapse">{cells}</table>')
         bar = preview.verticalScrollBar().value()
         preview.setHtml(f"<p>{context['before']}</p>" * bool(context["before"]) + body
                         + f"<p>{context['after']}</p>" * bool(context["after"]))
@@ -500,66 +732,173 @@ def show(ed, found=None):
             table.setFormat(fmt)
         preview.verticalScrollBar().setValue(bar)
 
-    redraw.timeout.connect(render)
+    def fit_rows():
+        """Ajusta la altura de cada fila al texto real de sus celdas (incluidas varias líneas y celdas unidas)."""
+        if not shiboken6.isValid(grid) or grid.rowCount() == 0:
+            return
+        n_rows = grid.rowCount()
+        heights_px = [28] * n_rows
+        spans_v = []
+        opt = QStyleOptionViewItem()
+        opt.widget = grid
+        opt.font = grid.font()
+        for r, c, rs, cs in rectangles():
+            idx = grid.model().index(r, c)
+            h = min(260, delegate.sizeHint(opt, idx).height())
+            if rs == 1:
+                heights_px[r] = max(heights_px[r], h)
+            else:
+                spans_v.append((r, rs, h))
+        for r, rs, h in spans_v:
+            cur_sum = sum(heights_px[r:r + rs])
+            if h > cur_sum:
+                extra = math.ceil((h - cur_sum) / rs)
+                for rr in range(r, min(r + rs, n_rows)):
+                    heights_px[rr] += extra
+        for r, h in enumerate(heights_px):
+            if grid.rowHeight(r) != h:
+                grid.setRowHeight(r, h)
+
+    redraw.timeout.connect(lambda: (fit_rows(), render()))
+    grid.horizontalHeader().sectionResized.connect(lambda *_: shiboken6.isValid(redraw) and redraw.start())
     model = grid.model()
     for signal in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.columnsInserted,
                    model.columnsRemoved, model.modelReset, head.toggled,
+                   border_style_box.currentIndexChanged, width_box.currentIndexChanged, pos_box.currentIndexChanged,
                    *(box.toggled for box in borders.values())):
         # al cerrar, la cuadrícula se vacía cuando el temporizador ya no existe
         signal.connect(lambda *_: shiboken6.isValid(redraw) and redraw.start())
 
-    controls = QWidget()
+    # Barra superior en tarjeta: plantilla, estilo, tamaño y cabecera
+    header = QFrame(objectName="card")
+    header.setLayout(_row(
+        _label("Plantilla", "muted"), template,
+        _label("Estilo", "muted"), style_box, vsep(),
+        _label("Columnas", "muted"), columns,
+        _label("Filas", "muted"), rows, vsep(),
+        head, 1,
+        spacing=10, margins=(12, 10, 12, 10),
+    ))
+
+    # Columna izquierda en tarjeta: barra de estructura + barra de formato + cuadrícula
+    controls = QFrame(objectName="card")
     left = QVBoxLayout(controls)
-    left.setContentsMargins(0, 0, 0, 0)
-    left.addLayout(_row(_label("Filas", "muted"), add_r_btn, del_r_btn, up_btn, down_btn, sep(),
-                        _label("Columnas", "muted"), add_c_btn, del_c_btn, sep(), _label("Celdas", "muted"),
-                        merge_btn, split_btn, sep(), bold_btn, italic_btn, 1))
+    left.setContentsMargins(12, 10, 12, 10)
+    left.setSpacing(8)
+    left.addLayout(_row(
+        _label("Filas", "muted"), add_r_btn, del_r_btn, up_btn, down_btn, vsep(),
+        _label("Columnas", "muted"), add_c_btn, del_c_btn, vsep(),
+        _label("Celdas", "muted"), merge_btn, split_btn, 1,
+        spacing=5,
+    ))
+    left.addLayout(_row(
+        _label("Formato", "muted"), bold_btn, italic_btn, vsep(),
+        cell_bg_btn, 1, _label("Ctrl+A: toda la tabla", "muted"),
+        spacing=6,
+    ))
     left.addWidget(grid, 1)
-    tip = _label("Doble clic o Tab para escribir en las celdas. Admite <i>cursiva</i> y <b>negrita</b>.", "muted")
+    tip = _label("Doble clic o Tab para editar las celdas. Admite <i>cursiva</i> y <b>negrita</b>.", "muted")
     tip.setTextFormat(Qt.TextFormat.PlainText)
     tip.setWordWrap(True)
     left.addWidget(tip)
 
-    shown = QWidget()
-    right = QVBoxLayout(shown)
-    right.setContentsMargins(0, 0, 0, 0)
-    right.addLayout(_row(_label("Alinear las celdas elegidas", "section"), _label("(Ctrl+A: todas)", "muted"), 1))
-    right.addLayout(_row(*aligns.buttons(), 1, spacing=4))
-    right.addLayout(_row(_label("En vertical", "muted"), *valigns.buttons(), 1, spacing=4))
-    right.addWidget(_label("Bordes", "section"))
-    right.addLayout(_row(*presets, 1, spacing=4))
+    # Columna derecha: tarjeta de propiedades con 2 pestañas + tarjeta amplia de vista previa
+    props_card = QFrame(objectName="card")
+    props_col = QVBoxLayout(props_card)
+    props_col.setContentsMargins(12, 8, 12, 10)
+    props_col.setSpacing(6)
+    props_tabs = QTabWidget()
+    props_tabs.setDocumentMode(True)
+    props_tabs.tabBar().setDrawBase(False)
+    props_tabs.tabBar().setUsesScrollButtons(False)
+    props_tabs.setStyleSheet(f"QTabWidget::pane {{ border: 0; border-top: 1px solid {colors['line']}; background: transparent; }}")
+
+    design_tab = QWidget()
+    design_grid = QGridLayout(design_tab)
+    design_grid.setContentsMargins(0, 10, 0, 2)
+    design_grid.setHorizontalSpacing(10)
+    design_grid.setVerticalSpacing(8)
+    design_grid.addWidget(_label("Horizontal", "muted"), 0, 0)
+    design_grid.addLayout(_row(*aligns.buttons(), 1, spacing=5), 0, 1)
+    design_grid.addWidget(_label("Vertical", "muted"), 1, 0)
+    design_grid.addLayout(_row(*valigns.buttons(), 1, spacing=5), 1, 1)
+    design_grid.addWidget(_label("Tamaño", "muted"), 2, 0)
+    design_grid.addLayout(_row(_label("Ancho", "muted"), width_box, _label("Posición", "muted"), pos_box, 1, spacing=8), 2, 1)
+    design_grid.addWidget(_label("Colores", "muted"), 3, 0)
+    color_row = QHBoxLayout()
+    color_row.setContentsMargins(0, 0, 0, 0)
+    color_row.setSpacing(6)
+    for btn in color_buttons.values():
+        color_row.addWidget(btn, 1)
+    design_grid.addLayout(color_row, 3, 1)
+    design_grid.setColumnStretch(1, 1)
+
+    borders_tab = QWidget()
+    borders_grid = QGridLayout(borders_tab)
+    borders_grid.setContentsMargins(0, 10, 0, 2)
+    borders_grid.setHorizontalSpacing(10)
+    borders_grid.setVerticalSpacing(8)
+    borders_grid.addWidget(_label("Preajustes", "muted"), 0, 0)
+    borders_grid.addLayout(_row(*presets, 1, spacing=5), 0, 1)
+    borders_grid.addWidget(_label("Lados", "muted"), 1, 0, Qt.AlignmentFlag.AlignTop)
     sides = QGridLayout()
-    sides.setHorizontalSpacing(14)
+    sides.setContentsMargins(0, 0, 0, 0)
+    sides.setHorizontalSpacing(16)
+    sides.setVerticalSpacing(6)
     for n, box in enumerate(borders.values()):
         sides.addWidget(box, n // 3, n % 3)
     sides.setColumnStretch(3, 1)
-    right.addLayout(sides)
-    right.addSpacing(4)
-    right.addWidget(_label("Vista previa en el EPUB", "section"))
-    right.addWidget(preview, 1)
-    hint = _label("En gris, los párrafos de alrededor. El tamaño de letra lo pone el lector.", "muted")
+    borders_grid.addLayout(sides, 1, 1)
+    borders_grid.addWidget(_label("Trazo", "muted"), 2, 0)
+    borders_grid.addLayout(_row(border_style_box, 1), 2, 1)
+    borders_grid.setColumnStretch(1, 1)
+
+    props_tabs.addTab(design_tab, "Diseño y celdas")
+    props_tabs.addTab(borders_tab, "Bordes")
+    props_col.addWidget(props_tabs)
+
+    preview_card = QFrame(objectName="card")
+    preview_col = QVBoxLayout(preview_card)
+    preview_col.setContentsMargins(12, 10, 12, 10)
+    preview_col.setSpacing(8)
+    preview_col.addLayout(_row(_label("Vista previa en el EPUB", "section"), 1, _label("En contexto", "muted")))
+    preview.setMinimumHeight(210)
+    preview_col.addWidget(preview, 1)
+    hint = _label("En gris, los párrafos vecinos. El tamaño de letra lo pone el lector.", "muted")
     hint.setWordWrap(True)
-    right.addWidget(hint)
+    preview_col.addWidget(hint)
+
+    shown = QWidget()
+    right = QVBoxLayout(shown)
+    right.setContentsMargins(0, 0, 0, 0)
+    right.setSpacing(10)
+    right.addWidget(props_card)
+    right.addWidget(preview_card, 1)
+
     split = QSplitter(Qt.Orientation.Horizontal)
     split.addWidget(controls)
     split.addWidget(shown)
-    split.setStretchFactor(0, 1)
-    split.setStretchFactor(1, 1)
+    split.setStretchFactor(0, 11)
+    split.setStretchFactor(1, 10)
+    split.setSizes([560, 480])
     split.setChildrenCollapsible(False)
 
     column = QVBoxLayout(win)
+    column.setContentsMargins(14, 12, 14, 12)
     column.setSpacing(10)
-    column.addLayout(_row(_label("Plantilla:"), template, sep(), _label("Estilo:"), style_box, sep(),
-                          _label("Columnas:"), columns, _label("Filas:"), rows, sep(), head, 1))
+    column.addWidget(header)
     column.addWidget(split, 1)
+    column.addWidget(hsep())
     if found:
         drop_btn = _button("Quitar tabla", remove_table, "warn")
-        column.addLayout(_row(drop_btn, 1, ok, cancel))
+        column.addLayout(_row(drop_btn, 1, cancel, ok, spacing=8))
     else:
         drop_btn = None
-        column.addLayout(_row(1, ok, cancel))
+        column.addLayout(_row(1, cancel, ok, spacing=8))
     win.parts = {"table": grid, "columns": columns, "rows": rows, "head": head, "template": template,
-                 "style": style_box,
+                 "style": style_box, "border_style": border_style_box, "width": width_box, "pos": pos_box,
+                 "colors": color_buttons, "pick_color": pick_table_color, "cell_bg": cell_bg_btn,
+                 "set_cell_bg": set_chosen_cell_bg, "read_bgs": read_cell_bgs, "fit_rows": fit_rows,
                  "add_row": add_row, "del_row": del_row, "add_col": add_col, "del_col": del_col,
                  "move_up": lambda: move_row(-1), "move_down": lambda: move_row(1), "read": read_grid,
                  "bold": lambda: wrap_cells("b"), "italic": lambda: wrap_cells("i"), "preview": preview,
@@ -567,6 +906,8 @@ def show(ed, found=None):
                  "letters": letters, "align": align_chosen, "valigns": valigns, "vletters": vletters,
                  "valign": valign_chosen, "join": merge_chosen, "unjoin": split_chosen, "spans": row_spans,
                  "ok": ok, "cancel": cancel, "remove": drop_btn}
+    fit_rows()
+    QTimer.singleShot(0, fit_rows)
     render()
     ed.table_window = win
     if win.exec():
@@ -577,6 +918,7 @@ def show(ed, found=None):
             codes = [letters(r) for r in range(grid.rowCount())]
             vcodes, spans = [vletters(r) for r in range(grid.rowCount())], [row_spans(r) for r in range(grid.rowCount())]
             heights = [row_heights(r) for r in range(grid.rowCount())]
+            cell_bgs = read_cell_bgs()
             ed.on_sheet(lambda: ed.sheet.set_table(data, head=has_head, replace=found[:2] if found else None,
                                                    options=chosen, aligns=codes, valigns=vcodes, spans=spans,
-                                                   heights=heights))
+                                                   heights=heights, cell_bgs=cell_bgs))

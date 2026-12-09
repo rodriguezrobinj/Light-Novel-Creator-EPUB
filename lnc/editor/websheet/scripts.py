@@ -35,8 +35,11 @@ GAME_BOX_CSS = _game_frame_css(_PLAIN_FRAME)
 
 SHEET_CSS = ("""
 #lnc-sheet { outline: none; min-height: 90vh; position: relative; z-index: 1; }
-#lnc-sheet .lnc-obj { user-select: none; cursor: default; opacity: 0.95; }
+#lnc-sheet .lnc-obj { user-select: none; cursor: default; opacity: 0.95; text-align: center; }
+#lnc-sheet .lnc-obj.img-left { text-align: left; }
+#lnc-sheet .lnc-obj.img-right { text-align: right; }
 #lnc-sheet .lnc-obj img { max-width: 100%; max-height: 60vh; -webkit-user-drag: none; }
+#lnc-sheet .lnc-obj.img-justify img { width: 100%; height: auto; max-height: none; }
 #lnc-sheet p.lnc-break { text-align: center; text-indent: 0; color: #888888; }
 #lnc-sheet p.marco { text-indent: 0; text-align: left; margin: 1em 0; padding: 0.5em 0.9em;
                      border: 3px double #777777; font-family: sans-serif; font-size: 0.95em;
@@ -251,7 +254,7 @@ SHEET_JS = DIFF_JS + r"""
     if (node && node.isConnected && (sel.anchorNode !== node || sel.anchorOffset !== at)) sel.collapse(node, at);
   }
   var INLINE = /^(a|abbr|b|br|cite|code|em|font|i|img|kbd|mark|q|rp|rt|ruby|s|samp|small|span|strike|strong|sub|sup|u|var)$/i;
-  var TOKEN_RE = /^\[(Ilustración \d+|Separador (?:\d+|[0-9a-f]{16}\.\w+)|Imagen [0-9a-f]{16}\.\w+)\]$/;
+  var TOKEN_RE = /^(?:<(?:izquierda|derecha|justificado|center)>)?\[(Ilustración \d+|Separador (?:\d+|[0-9a-f]{16}\.\w+)|Imagen [0-9a-f]{16}\.\w+)\]$/;
   function escaped(text) { return text.replace(/[<&>]/g, function (m) { return {'<':'&lt;','&':'&amp;','>':'&gt;'}[m]; }); }
   sheet.addEventListener('paste', function (e) {
     e.preventDefault();
@@ -318,7 +321,7 @@ SHEET_JS = DIFF_JS + r"""
   });
   window.lnc = {
     state: function () {
-      var b = here(), align = b ? getComputedStyle(b).textAlign : '', s = getSelection();
+      var b = here(), align = b ? (b.classList.contains('img-justify') ? 'justify' : getComputedStyle(b).textAlign) : '', s = getSelection();
       var at = s.rangeCount ? s.getRangeAt(0).startContainer : null;
       at = at && at.nodeType === 3 ? at.parentElement : at;
       return JSON.stringify({bold: document.queryCommandState('bold'), italic: document.queryCommandState('italic'),
