@@ -16,6 +16,7 @@ MODULES = [
     "test_pdf_images",
     "test_epub_output",
     "test_faithful_epub",
+    "test_docx_input",
     "test_export_and_delivery",
     "test_window_previews_and_images",
     "test_window_options",

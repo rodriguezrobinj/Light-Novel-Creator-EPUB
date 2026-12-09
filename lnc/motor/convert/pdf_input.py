@@ -60,11 +60,14 @@ FRONT_MATTER = re.compile(r"\W*(personajes|characters|sinopsis|synopsis|cr[ée]d
 
 @registro.timed
 def analyze(pdf_path, progress=None):
-    """Lee el PDF (o un EPUB, que PyMuPDF compone en páginas) y lo devuelve como bloques, con los títulos de
-    capítulo candidatos."""
-    if str(pdf_path).lower().endswith(".epub"):  # su HTML tal cual: el libro sale igual, con lo que se cambie
+    """Lee el PDF, EPUB o Word (.docx) y lo devuelve como bloques, con los títulos de capítulo candidatos."""
+    lower = str(pdf_path).lower()
+    if lower.endswith(".epub"):  # su HTML tal cual: el libro sale igual, con lo que se cambie
         from lnc.motor import faithful
         return faithful.read_epub(pdf_path, progress)
+    if lower.endswith((".docx", ".doc")):
+        from . import docx_input
+        return docx_input.read_docx(pdf_path, progress)
     kind = "PDF"
     try:
         doc = open_pdf(pdf_path)

@@ -49,7 +49,7 @@ SHORTCUT_GROUPS = [
         ("F11", "Modo concentración"), ("Ctrl+Intro", "Revisado y al capítulo siguiente sin revisar"),
         ("Ctrl+RePág / Ctrl+AvPág", "Capítulo anterior o siguiente")]),
     ("General", [
-        ("Ctrl+Mayús+P", "Paleta de comandos"), ("Ctrl+O", "Abrir PDF o EPUB"), ("Ctrl+Z", "Deshacer"),
+        ("Ctrl+Mayús+P", "Paleta de comandos"), ("Ctrl+O", "Abrir libro (PDF, EPUB o Word)"), ("Ctrl+Z", "Deshacer"),
         ("Ctrl+Y", "Rehacer (en el editor)"), ("Ctrl+F", "Buscar en el libro"), ("Ctrl+,", "Opciones"),
         ("F1", "Atajos de teclado")]),
 ]

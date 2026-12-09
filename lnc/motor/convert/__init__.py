@@ -30,7 +30,8 @@ from PIL import Image, ImageChops, ImageOps
 from lnc import ROOT
 from lnc.util import registro
 
-from .document_io import PREVIEW_CHARS, PREVIEW_TABLE, _preview_epub, _svg_size, open_pdf
+from .document_io import PREVIEW_CHARS, PREVIEW_TABLE, _preview_epub, _svg_size, docx_preview, open_pdf
+from .docx_input import docx_cover, read_docx
 from .epub_checks import IMAGE_MAGIC, XHTML, _zip_path, check_accessibility, check_epub
 from .epub_output import write_epub
 from .epub_render import (

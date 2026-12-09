@@ -11,7 +11,12 @@ from lnc.editor import editor
 from lnc.motor import convert
 from lnc.qt import qtk, theme
 from lnc.qt.theme import MARK_COLORS
-from lnc.ventana.pages import cjk_box as _cjk_box, epub_block_page as _epub_block_page, page_pixmap as _page_pixmap
+from lnc.ventana.pages import (
+    cjk_box as _cjk_box,
+    docx_block_page as _docx_block_page,
+    epub_block_page as _epub_block_page,
+    page_pixmap as _page_pixmap,
+)
 from lnc.ventana.pages import source_plain as _source_plain
 
 from .settings import PAGE_GAP, PAGE_PIXELS
@@ -63,8 +68,10 @@ class SideSourceMixin:
             self.shown, self.box, self.more = None, None, None
             size = (self.panel_width(), int(self.panel_width() * 1.4))
             self.canvas.setFixedSize(*size)
-            self.canvas.show_blank(size, "Sin el PDF original no se puede mostrar la página",
-                                   theme.colors(self.app.dark))
+            msg = ("No se pudo preparar la vista previa del Word;\nusa la pestaña EPUB o Hoja web"
+                   if self.app.pdf and self.app.pdf.suffix.lower() == ".docx"
+                   else "Sin el PDF original no se puede mostrar la página")
+            self.canvas.show_blank(size, msg, theme.colors(self.app.dark))
             self.page_label.setText("")
         else:
             index = self.source_page(k)
@@ -76,8 +83,9 @@ class SideSourceMixin:
             for box in boxes[1:]:
                 self.box |= box
             # El párrafo que sigue en la página siguiente (Backstabbed 1, pág. 96): esa página va debajo y su
-            # trozo también se recuadra. En un EPUB las páginas son de MuPDF, no del libro: no se busca
-            more = None if self.app.book.origin else self.continuation(([block] + [blocks[j] for j in joined])[-1])
+            # trozo también se recuadra. En un EPUB o Word las páginas son de MuPDF, no del libro: no se busca
+            is_flow = bool(self.app.book.origin or getattr(self.app.pdf_doc, "docx_pages", None) is not None)
+            more = None if is_flow else self.continuation(([block] + [blocks[j] for j in joined])[-1])
             self.more = (block.page, more) if more else None
             stray = key[3] and self.find_box(page, convert.Block("p", block.page, html.escape(key[3], quote=False)))
             if stray:  # el párrafo tal como está en la hoja: el de su bloque recuadraba otro
@@ -90,8 +98,14 @@ class SideSourceMixin:
         sabe la primera página de su archivo (faithful._first_pages): su texto se busca en las de ese archivo."""
         block, doc = self.app.book.blocks[k], self.app.pdf_doc
         start = block.page - 1
-        if not self.app.book.origin or doc is None:
+        if doc is None:
             return start
+        if getattr(doc, "docx_pages", None) is not None:
+            if k not in self.page_cache:
+                self.page_cache[k] = _docx_block_page(self.app.book, doc, k)
+            return self.page_cache[k]
+        if not self.app.book.origin:
+            return max(0, min(start, doc.page_count - 1)) if doc.page_count else 0
         if block.kind not in ("p", "heading"):  # ilustración o separador: la página del párrafo que le sigue
             if k not in self.page_cache:
                 self.page_cache[k] = _epub_block_page(self.app.book, doc, k)

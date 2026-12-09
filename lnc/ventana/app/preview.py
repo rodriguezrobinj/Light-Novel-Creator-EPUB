@@ -14,6 +14,7 @@ from lnc.qt.qtk import label as _label, row as _row
 from lnc.qt.theme import MARK_COLORS
 from lnc.ventana.pages import (
     DEVICES,
+    docx_block_page as _docx_block_page,
     epub_block_page as _epub_block_page,
     match_key as _match_key,
     page_pixmap as _page_pixmap,
@@ -106,6 +107,8 @@ class PreviewMixin:
             return int(value)
         if kind == "image" and self.book:
             return self.book.blocks[int(value)].page - 1
+        if self.pdf_doc is None:
+            return None
         return None if kind in ("file", "text") else 0
 
     def cover_cell(self):
@@ -156,7 +159,7 @@ class PreviewMixin:
         page = self.toc_page()
         self.pdf_page, self.highlight = page or 0, None
         if page is None:
-            self.blank(self.pdf_view, "El PDF no tiene índice impreso")
+            self.blank(self.pdf_view, f"El {self.source_kind()} no tiene índice impreso")
         else:
             self.draw_pdf()
         self.epub_page, self.epub_pages = 0, 0
@@ -196,7 +199,14 @@ class PreviewMixin:
         item = selected[0]
         index = int(item)
         block = self.book.blocks[index]
-        self.pdf_page = _epub_block_page(self.book, self.pdf_doc, index) if self.book.origin else block.page - 1
+        if self.book.origin:
+            self.pdf_page = _epub_block_page(self.book, self.pdf_doc, index)
+        elif getattr(self.pdf_doc, "docx_pages", None) is not None:
+            self.pdf_page = _docx_block_page(self.book, self.pdf_doc, index)
+        else:
+            self.pdf_page = block.page - 1
+        if self.pdf_doc is not None and self.pdf_doc.page_count:
+            self.pdf_page = max(0, min(self.pdf_page, self.pdf_doc.page_count - 1))
         self.highlight = (self.pdf_page, block.rect) if block.rect else None
         self.draw_pdf()
         self.epub_page, self.epub_pages, self.next_page = self.next_page, 0, 0
@@ -246,6 +256,10 @@ class PreviewMixin:
 
     def draw_pdf(self):
         canvas = self.pdf_view
+        if self.pdf_doc is None:
+            self.blank(canvas, "No se pudo preparar la vista previa del Word\nRevisa la del EPUB (detalles en el registro)")
+            self.pdf_caption.setText(self.source_name())
+            return
         try:
             image, zoom = self.render(self.pdf_doc[self.pdf_page], dark=self.dark_var.get())
         except Exception:
