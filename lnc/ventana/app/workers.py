@@ -75,10 +75,20 @@ def _render_thumbs(jobs):
     portada. En la ventana, PyMuPDF congelaba el arranque."""
     for src, dest in jobs:
         try:
-            with convert.open_pdf(src) as doc:
-                page = doc[0]
-                zoom = 124 / max(page.rect.height, 1)
-                data = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom)).tobytes("jpg", jpg_quality=85)
+            if str(src).lower().endswith(".docx"):
+                cover = convert.docx_cover(src)
+                if not cover:
+                    continue
+                pix = pymupdf.Pixmap(cover)
+                zoom = 124 / max(pix.height, 1)
+                if zoom < 1:
+                    pix = pymupdf.Pixmap(pix, max(1, round(pix.width * zoom)), max(1, round(pix.height * zoom)), None)
+                data = pix.tobytes("jpg", jpg_quality=85)
+            else:
+                with convert.open_pdf(src) as doc:
+                    page = doc[0]
+                    zoom = 124 / max(page.rect.height, 1)
+                    data = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom)).tobytes("jpg", jpg_quality=85)
             Path(dest).parent.mkdir(parents=True, exist_ok=True)
             Path(dest).write_bytes(data)
         except Exception:  # PDF roto, protegido o vacío: la tarjeta se queda con el icono

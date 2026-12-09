@@ -74,8 +74,8 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-spanish.OpenWithTask=Registrar en el menú «Abrir con…» para archivos PDF y EPUB
-english.OpenWithTask=Register in the "Open with…" menu for PDF and EPUB files
+spanish.OpenWithTask=Registrar en el menú «Abrir con…» para archivos PDF, EPUB y Word (.docx)
+english.OpenWithTask=Register in the "Open with…" menu for PDF, EPUB and Word (.docx) files
 spanish.DocumentType=Libro para LightScriptor
 english.DocumentType=Book for LightScriptor
 
@@ -115,12 +115,14 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\shell\open"; Val
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExeName}"" ""%1"""; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".epub"; ValueData: ""; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".docx"; ValueData: ""; Tasks: openwith
 
 Root: HKA; Subkey: "Software\Classes\LightScriptor.Document"; ValueType: string; ValueData: "{cm:DocumentType}"; Flags: uninsdeletekey; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\LightScriptor.Document\DefaultIcon"; ValueType: string; ValueData: """{app}\{#AppExeName}"",0"; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\LightScriptor.Document\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExeName}"" ""%1"""; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "LightScriptor.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\.epub\OpenWithProgids"; ValueType: string; ValueName: "LightScriptor.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\.docx\OpenWithProgids"; ValueType: string; ValueName: "LightScriptor.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

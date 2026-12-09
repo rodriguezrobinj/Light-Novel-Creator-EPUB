@@ -103,23 +103,25 @@ def _has_epub(source):
 
 
 def _sources(folder):
-    """PDF y EPUB de la carpeta que se pueden convertir. Un EPUB que es la salida de otro archivo no lo es:
-    acaba en «(LNC)» o .kepub.epub, o hay un PDF con su nombre."""
+    """PDF, Word (.docx) y EPUB de la carpeta que se pueden convertir. Un EPUB que es la salida de otro archivo no lo es:
+    acaba en «(LNC)» o .kepub.epub, o hay un PDF o Word con su nombre."""
     found = []
     for path in sorted(Path(folder).iterdir()):
         suffix = path.suffix.lower()
-        if suffix == ".pdf" or (suffix == ".epub" and not path.stem.endswith(" (LNC)")
-                                and not path.name.lower().endswith(".kepub.epub")
-                                and not any(path.with_suffix(ext).exists() for ext in (".pdf", ".PDF"))):
+        if suffix in (".pdf", ".docx") or (
+            suffix == ".epub" and not path.stem.endswith(" (LNC)")
+            and not path.name.lower().endswith(".kepub.epub")
+            and not any(path.with_suffix(ext).exists() for ext in (".pdf", ".PDF", ".docx", ".DOCX"))
+        ):
             found.append(path)
     return [path for path in found if path.is_file()]
 
 
 def _dropped_pdf(mime):
-    """El primer .pdf o .epub de lo que se suelta sobre la ventana; None si no hay ninguno."""
+    """El primer .pdf, .epub o .docx/.doc de lo que se suelta sobre la ventana; None si no hay ninguno."""
     for url in mime.urls() if mime.hasUrls() else []:
         path = url.toLocalFile()
-        if path.lower().endswith((".pdf", ".epub")) and Path(path).is_file():
+        if path.lower().endswith((".pdf", ".epub", ".docx", ".doc")) and Path(path).is_file():
             return path
     return None
 

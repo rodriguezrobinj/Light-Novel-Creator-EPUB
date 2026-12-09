@@ -43,6 +43,31 @@ def epub_block_page(book, doc, k):
     return next((i for i in range(start, min(end + 1, doc.page_count)) if doc[i].search_for(words)), start)
 
 
+def docx_block_page(book, doc, k):
+    """Página (desde 0) de la vista previa paginada en A4 de un Word (.docx) donde está el bloque k."""
+    if doc is None or doc.page_count <= 0:
+        return 0
+    sec_pages = getattr(doc, "docx_pages", None) or []
+    start, end = 0, doc.page_count
+    for idx, (sec_k, page_no) in enumerate(sec_pages):
+        if sec_k <= k:
+            start = page_no
+            end = sec_pages[idx + 1][1] if idx + 1 < len(sec_pages) else doc.page_count
+        else:
+            break
+    start = max(0, min(start, doc.page_count - 1))
+    end = max(start + 1, min(end, doc.page_count))
+    block = book.blocks[k]
+    if block.kind == "image":
+        return next((i for i in range(start, end) if doc[i].get_image_info()), start)
+    words = " ".join(source_plain(block).translate(convert.PREVIEW_TABLE).split())[:24]
+    if words:
+        found = next((i for i in range(start, end) if doc[i].search_for(words)), None)
+        if found is not None:
+            return found
+    return start
+
+
 @functools.lru_cache(maxsize=8)  # se busca párrafo a párrafo en las mismas páginas
 def page_chars(doc, number):
     """Letras de la página (sin espacios) en orden de lectura y el recuadro de cada una."""

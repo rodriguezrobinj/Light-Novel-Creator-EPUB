@@ -270,8 +270,8 @@ class App(
 
         # Barra superior
         top = QFrame(objectName="topBar")
-        self.open_btn = _button("Abrir PDF o EPUB…", self.open_pdf)
-        self.open_btn.setToolTip("Abrir un PDF o EPUB (Ctrl+O)")
+        self.open_btn = _button("Abrir libro…", self.open_pdf)
+        self.open_btn.setToolTip("Abrir un PDF, EPUB o Word (.docx) (Ctrl+O)")
         self.batch_btn = _button("Convertir carpeta…", self.convert_folder)
         self.recent_menu = QMenu(root)
         tools = QMenu(root)
@@ -413,6 +413,8 @@ class App(
         views.setContentsMargins(6, 0, 0, 0)
         views.setSpacing(6)
         self.tabs = QTabBar()
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.setExpanding(False)
         for name in ("PDF", "EPUB", "Ambos"):
             self.tabs.addTab(name)
         self.tabs.setCurrentIndex(2)
@@ -563,8 +565,8 @@ class App(
         icon.setStyleSheet("font-size: 40pt;")
         link_btn = _button("¿Muchos tomos? Convertir una carpeta entera", self.convert_folder, "link")
         link_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        open_btn = _button("Abrir PDF o EPUB…", self.open_pdf, "primary")
-        open_btn.setToolTip("Abrir un PDF o EPUB (Ctrl+O)")
+        open_btn = _button("Abrir libro…", self.open_pdf, "primary")
+        open_btn.setToolTip("Abrir un PDF, EPUB o Word (.docx) (Ctrl+O)")
         # Separador con líneas finas a ambos lados de «o» para que no parezca una letra suelta
         or_row = QWidget()
         or_row.setFixedWidth(max(open_btn.sizeHint().width() * 2, 240))
@@ -581,7 +583,7 @@ class App(
         or_row.setLayout(or_layout)
         inner.addWidget(icon, 0, Qt.AlignmentFlag.AlignHCenter)
         inner.addSpacing(theme.SPACE["tight"])
-        inner.addWidget(_label("Suelta aquí un PDF o EPUB de novela ligera", "big"), 0, Qt.AlignmentFlag.AlignHCenter)
+        inner.addWidget(_label("Suelta aquí un PDF, EPUB o Word de novela ligera", "big"), 0, Qt.AlignmentFlag.AlignHCenter)
         inner.addWidget(or_row, 0, Qt.AlignmentFlag.AlignHCenter)
         inner.addWidget(open_btn, 0, Qt.AlignmentFlag.AlignHCenter)
         inner.addSpacing(theme.SPACE["pad"])

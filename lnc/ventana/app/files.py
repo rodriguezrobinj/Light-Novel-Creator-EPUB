@@ -70,15 +70,23 @@ class FilesMixin:
         return True
 
     def open_pdf(self):
-        path = filedialog.askopenfilename(filetypes=[("PDF o EPUB", "*.pdf *.epub")],
-                                          initialdir=self.settings.get("folder"))
+        path = filedialog.askopenfilename(
+            # .doc también, como al soltarlo: read_docx explica que hay que guardarlo como .docx
+            filetypes=[("PDF, EPUB o Word", "*.pdf *.epub *.docx *.doc"), ("Word", "*.docx *.doc"),
+                       ("PDF", "*.pdf"), ("EPUB", "*.epub")],
+            initialdir=self.settings.get("folder"),
+        )
         if path:
             self.open_path(path)
 
     def source_name(self):
-        """Nombre del original en pestañas y leyendas: «PDF», u «Original» si es un EPUB (la vista previa de la
-        derecha ya se llama EPUB)."""
-        return "Original" if self.pdf and self.pdf.suffix.lower() == ".epub" else "PDF"
+        """Nombre del original en pestañas y leyendas: «PDF», «Word» si es .docx u «Original» si es un EPUB."""
+        suffix = self.pdf.suffix.lower() if self.pdf else ""
+        return "Original" if suffix == ".epub" else "Word" if suffix == ".docx" else "PDF"
+
+    def source_kind(self):
+        """Formato del original para el usuario: «EPUB», «Word» o «PDF» (en «Portada: la del …»)."""
+        return {"Original": "EPUB", "Word": "Word"}.get(self.source_name(), "PDF")
 
     def open_path(self, path):
         """Abre un PDF o un EPUB: desde el botón, el menú de recientes o arrastrado sobre el .exe."""
@@ -108,6 +116,7 @@ class FilesMixin:
         self.pdf, self.book = Path(path), None
         self.root.setWindowTitle(f"{self.pdf.name} — {APP_NAME}")  # ya mientras se analiza
         self.tabs.setTabText(0, self.source_name())
+        self.tabs.updateGeometry()
         self.pdf_caption.setText(self.source_name())
         self.tree.delete(*self.tree.get_children())
         # Nada del libro anterior bajo el esqueleto: sus miniaturas, sus leyendas y su recuento de revisados
@@ -134,7 +143,7 @@ class FilesMixin:
         qtk.after(1500, lambda: self.book is book and self.spell_candidates())
         LOG.info("Libro: «%s» · %d bloques · %d títulos · %d ilustraciones · %s", book.title, len(book.blocks),
                  len(book.candidates), sum(b.kind == "image" for b in book.blocks),
-                 "EPUB de entrada" if book.origin else "PDF")
+                 "EPUB de entrada" if book.origin else "Word (.docx)" if self.source_name() == "Word" else "PDF")
         # El análisis tal cual, para restaurar versiones sin volver a analizar: las ediciones hacen listas nuevas
         self.pristine = (list(book.blocks), list(book.candidates), book.cover)
         # Son del libro: llegan con la revisión (el glosario y los fragmentos, también heredados de otro tomo)
@@ -150,7 +159,8 @@ class FilesMixin:
         if self.pdf_doc:
             self.pdf_doc.close()
         # vista previa, miniaturas y panel del editor
-        self.pdf_doc = convert.open_pdf(self.pdf, shown["jpx"] if shown else None, memory=True)  # el archivo, libre
+        self.pdf_doc = convert.open_pdf(self.pdf, shown["jpx"] if shown else None, memory=True,  # el archivo, libre
+                                        preview=shown.get("docx") if shown else None)
         if shown:
             self.toc_memo = (self.pdf_doc, shown["toc"])
         self.stack.setCurrentIndex(1)
@@ -172,7 +182,9 @@ class FilesMixin:
         self.replacements = []  # son de la serie: llegan con la revisión o heredados de otro tomo
         self.words, self.ignored, self.unknown = [], [], set()
         self.cover_choice = None
-        self.cover_label.setText(f"Portada: la del {'EPUB' if self.source_name() == 'Original' else 'PDF'}")
+        self.cover_label.setText(f"Portada: la del {self.source_kind()}")
+        if self.pdf_doc is None and self.tabs.currentIndex() in (0, 2):
+            self.tabs.setCurrentIndex(1)  # la vista previa del Word falló: abrir directamente en la del EPUB
         self.edits, self.analyzed = [], len(book.blocks)
         self.fill_tree({})
         cut = convert.link_sections(book)  # publicidad del grupo: se propone quitarla
@@ -401,7 +413,8 @@ class FilesMixin:
         name.setFont(bold)
         # Maximum + minimumSizeHint ancho 0: pegado al distintivo en títulos cortos y recortado con «…» en los largos
         name.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
-        kind = QLabel("EPUB" if path.suffix.lower() == ".epub" else "PDF")  # Maryoku 01: el PDF y su EPUB, no repetidos
+        suffix = path.suffix.lower()
+        kind = QLabel("EPUB" if suffix == ".epub" else "WORD" if suffix == ".docx" else "PDF")  # Maryoku 01: el PDF y su EPUB, no repetidos
         kind.setStyleSheet(f"color: {colors['muted']}; border: 1px solid {colors['line']}; border-radius: 3px; "
                            "padding: 0 4px; font-size: 8pt;")
         kind.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -551,7 +564,8 @@ class FilesMixin:
         """Volumen recopilatorio: varios PDF (en orden de nombre) en un solo EPUB (ver _omnibus)."""
         if self.done:  # trabajo en curso: el menú no se desactiva como los botones
             return
-        paths = filedialog.askopenfilenames(filetypes=[("PDF o EPUB", "*.pdf *.epub")], initialdir=self.settings.get("folder"),
+        paths = filedialog.askopenfilenames(filetypes=[("PDF, EPUB o Word", "*.pdf *.epub *.docx")],
+                                            initialdir=self.settings.get("folder"),
                                             title="Tomos del recopilatorio")
         if len(paths) < 2:
             if paths:

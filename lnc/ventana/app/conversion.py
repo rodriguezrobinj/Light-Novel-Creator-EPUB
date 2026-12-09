@@ -24,9 +24,17 @@ def _analyze(pdf, progress=None):
     proceso de trabajo: en la ventana congelaban al abrir (Kage 5: 2,4 s las repetidas; Nageki 1: 0,9 s el informe;
     Strange Grief 1: 0,8 s leer sus 30 primeras páginas buscando el índice)."""
     book = convert.analyze(pdf, progress)
+    # Word: su vista previa es un EPUB escrito aquí; en la ventana congelaba al abrir. Antes de la revisión: el original
+    preview = convert.docx_preview(book) if str(pdf).lower().endswith(".docx") else None
     _fit_review(pdf, book)
-    with contextlib.closing(convert.open_pdf(pdf)) as doc:  # la ventana lo abre sin volver a recorrerlo
-        shown = {"toc": _toc_page(doc), "jpx": doc.jpx}
+    doc = convert.open_pdf(pdf, preview=preview)
+    if doc is not None:
+        with contextlib.closing(doc):  # la ventana lo abre sin volver a recorrerlo
+            shown = {"toc": _toc_page(doc), "jpx": doc.jpx}
+    else:
+        shown = {"toc": None, "jpx": []}
+    if preview:
+        shown["docx"] = preview
     return book, convert.duplicate_images(book), convert.quality_report(book), convert.report_memos(), shown
 
 
@@ -84,6 +92,8 @@ def _cover_image(doc, choice, book=None):
     if kind == "text":
         return convert.text_cover(book)
     if kind == "page":
+        if doc is None:
+            raise convert.BookError("Este formato no tiene páginas fijas para tomar como portada.")
         return convert._render(doc[value], crop=True)
     if kind == "image":
         return book.blocks[int(value)].image
@@ -126,10 +136,14 @@ def _prepare(pdf, options):
             setattr(book, name, str(state[name]).strip())
     if state.get("cover"):
         try:
-            with convert.open_pdf(pdf) as doc:
-                book.cover = _cover_image(doc, state["cover"], book)
+            doc = convert.open_pdf(pdf)
+            if doc is not None:
+                with contextlib.closing(doc):
+                    book.cover = _cover_image(doc, state["cover"], book)
+            else:
+                book.cover = _cover_image(None, state["cover"], book)
         except Exception:
-            pass  # la imagen de portada ya no existe: se queda la del PDF
+            pass  # la imagen de portada ya no existe: se queda la del original
     state["_breaks"] = breaks
     return book, chapters, removed, state
 

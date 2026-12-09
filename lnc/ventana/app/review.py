@@ -634,7 +634,7 @@ class ReviewMixin:
         self.book.blocks, self.book.candidates, self.book.cover = list(self.pristine[0]), list(self.pristine[1]), \
             self.pristine[2]
         self.cover_choice = None  # la versión pone la suya, si eligió otra
-        self.cover_label.setText(f"Portada: la del {'EPUB' if self.source_name() == 'Original' else 'PDF'}")
+        self.cover_label.setText(f"Portada: la del {self.source_kind()}")
         self.load_review(version["state"])
         self.history = []  # Ctrl+Z volvería a bloques que ya no están; lo de antes quedó como versión
         self.update_header()

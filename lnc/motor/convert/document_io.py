@@ -1,7 +1,9 @@
 """Apertura con MuPDF y ajustes de compatibilidad para lectura y previsualización."""
 
 import io
+import logging
 import re
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -45,14 +47,53 @@ def _preview_epub(path):
         return out.getvalue()
 
 
-def open_pdf(path, jpx=None, memory=False):
-    """Abre el PDF (o EPUB) para leerlo o dibujarlo. Una imagen JPEG 2000 que trae su propia paleta y el PDF
+def docx_preview(book):
+    """Vista previa «Word» de un libro leído de un .docx: (EPUB en bytes, primer bloque de cada sección, ¿portada?).
+    Escribir el EPUB es lo lento: se hace en el proceso de trabajo y la ventana solo lo abre (_open_docx_preview)."""
+    from .epub_output import write_epub
+    from .markup import _plain
+
+    chapters = [(k, _plain(book.blocks[k])) for k in book.candidates]
+    with tempfile.TemporaryDirectory(prefix="lnc-docx-") as tmp:
+        out = Path(tmp) / "word.epub"
+        firsts = write_epub(book, chapters, out, style="Moderno", contents=False, shrink=False, trim=False) or {}
+        return out.read_bytes(), [k for _, k in sorted(firsts.items())], bool(book.cover)
+
+
+def _open_docx_preview(preview):
+    """Documento MuPDF paginado en A4 de la vista previa «Word» (docx_preview). doc.docx_pages: (primer bloque, página)
+    de cada sección, para ir al bloque elegido."""
+    data, firsts, cover = preview
+    doc = pymupdf.open(stream=data, filetype="epub")
+    doc.layout(rect=pymupdf.paper_rect("a4"), fontsize=11)
+    skip = 1 if cover else 0  # el capítulo 0 del EPUB es la portada
+    doc.docx_pages = sorted((k, doc.page_number_from_location((skip + i, 0)))
+                            for i, k in enumerate(firsts) if skip + i < doc.chapter_count)
+    doc.jpx = []
+    return doc
+
+
+def open_pdf(path, jpx=None, memory=False, preview=None):
+    """Abre el PDF, EPUB o Word (.docx) para leerlo o dibujarlo. Para .doc heredado, o si la vista previa del Word
+    falla, devuelve None. preview: la vista previa del Word ya hecha en el proceso de trabajo (docx_preview).
+    Una imagen JPEG 2000 que trae su propia paleta y el PDF
     marca /Indexed salía como ruido al dibujarla más pequeña que su tamaño (Eminence 7, las ilustraciones):
     MuPDF la reduce promediando los índices de la paleta como si fueran colores. Sin el /ColorSpace del PDF
     usa los colores del propio JPEG 2000. Solo en memoria: el archivo no cambia. doc.jpx: los objetos
     arreglados; jpx: esos mismos, ya buscados por otro proceso (buscarlos recorre todo el PDF: 0,23 s en la
     ventana con los 6347 objetos de Strange Grief 1). memory: leído entero a memoria; abierto del disco, Windows no
     deja mover ni borrar el archivo mientras la ventana lo enseña."""
+    if path and str(path).lower().endswith(".doc"):
+        return None
+    if path and str(path).lower().endswith(".docx"):
+        try:
+            if preview is None:
+                from .docx_input import read_docx
+                preview = docx_preview(read_docx(path))
+            return _open_docx_preview(preview)
+        except Exception:
+            logging.getLogger("convert").exception("Vista previa del Word «%s»", Path(path).name)
+            return None
     preview = _preview_epub(path) if str(path).lower().endswith(".epub") else None
     if preview:
         doc = pymupdf.open(stream=preview, filetype="epub")
