@@ -203,7 +203,10 @@ def _diff_sides(before, after, tint):
     has_raw = any(convert.is_raw_table(x) for x in b_lines + a_lines)
     if not has_raw:
         pieces = versions.word_diff(_shown(before), _shown(after))
-        return _change_html(pieces, before, "new", tint), _change_html(pieces, after, "old", tint)
+        old_marks, new_marks, kinds = _format_marks(pieces, before, after)
+        note = (f'<div style="font-size: 85%">Formato cambiado: {", ".join(sorted(kinds))}</div>' if kinds else "")
+        return (_change_html(pieces, before, "new", tint, _char_stacks(before), old_marks),
+                _change_html(pieces, after, "old", tint, _char_stacks(after), new_marks) + note)
     if len(b_lines) <= 1 and len(a_lines) <= 1:
         b_one = b_lines[0] if b_lines else ""
         a_one = a_lines[0] if a_lines else ""
@@ -239,26 +242,121 @@ def _shown(text):
                      if _cell_tag(line) else editor.plain_line(line) for line in text.split("\n"))
 
 
-def _change_html(pieces, text, skip, tint):
+_TAG_FORMATS = {"b": "negrita", "strong": "negrita", "i": "cursiva", "em": "cursiva", "u": "subrayado", "s": "tachado",
+                "del": "tachado", "strike": "tachado", "sup": "superíndice", "sub": "subíndice", "sc": "versalitas",
+                "a": "enlace"}
+_STYLE_FORMATS = {"color": "color de letra", "background-color": "resaltado", "font-family": "fuente",
+                  "font-size": "tamaño de letra", "font-weight": "negrita", "font-style": "cursiva"}
+# Etiquetas que el rich text de Qt dibuja; <a> no: su enlace se confundiría con el n.º que lleva al párrafo
+INK = re.compile(r"(?<![\w-])color\s*:")  # color de letra, no el de fondo
+_SHOWN_TAGS = {"b", "strong", "i", "em", "u", "s", "del", "strike", "ins", "sup", "sub", "span", "small", "big", "code"}
+
+
+def _format_names(raw):
+    """Nombres de formato de una etiqueta abierta: '<span style="color: #c00000">' -> {"color de letra"}."""
+    name = editor._name(raw)
+    style = re.search(r'style="([^"]*)"', raw)
+    return ({_TAG_FORMATS[name]} if name in _TAG_FORMATS else set()) | {
+        _STYLE_FORMATS[p] for p in re.findall(r"([\w-]+)\s*:", style[1] if style else "") if p in _STYLE_FORMATS}
+
+
+def _char_stacks(text):
+    """Etiquetas abiertas sobre cada letra de _shown(text); las filas de tabla, sin formato."""
+    out = []
+    for n, line in enumerate(text.split("\n")):
+        if n:
+            out.append(())
+        if _cell_tag(line):
+            out += [()] * len(_shown(line))
+        else:
+            for kind, value, stack in editor.parse_inline(convert.split_prefix(line)[1]):
+                out += [stack] * (len(value) if kind == "text" else 1)
+    return out
+
+
+def _format_marks(pieces, before, after):
+    """Lo que no cambió de texto pero sí de formato (negrita, color, fuente…): (letras de antes, letras de ahora,
+    nombres del formato). Sin esto, poner una palabra en negrita salía como un cambio sin nada marcado."""
+    a, b = _char_stacks(before), _char_stacks(after)
+    old, new, kinds, i, j = set(), set(), set(), 0, 0
+    for t, tag in pieces:
+        for n in range(len(t)) if not tag else ():
+            if i + n < len(a) and j + n < len(b) and set(a[i + n]) != set(b[j + n]):
+                old.add(i + n)
+                new.add(j + n)
+                kinds |= {k for raw in set(a[i + n]) ^ set(b[j + n]) for k in _format_names(raw)} or {"formato"}
+        i += len(t) if tag != "new" else 0
+        j += len(t) if tag != "old" else 0
+    return old, new, kinds
+
+
+def _frame_table(prefix):
+    """Apertura de la caja de un recuadro («<marco carta>…») como en la hoja: fondo, borde y letra de su tipo o los
+    elegidos. Antes salía como texto suelto."""
+    align = convert.prefix_align(prefix)
+    kind, look = convert.box_kind(align), convert.box_border(align)
+    palette = theme.frame_colors(QApplication.palette().color(QPalette.ColorRole.Base).lightness() < 128)
+    style = dict(palette.get(kind, palette[""]))
+    chosen = convert.style_colors(look)
+    style.update({key: chosen[name] for name, key in (("fondo", "bg"), ("borde", "border"), ("texto", "ink"))
+                  if chosen.get(name, "none") != "none"})
+    ink = style.get("ink") or _contrast_ink(style.get("bg"))
+    css = [f"border-color: {style.get('border', palette['']['border'])}", "border-collapse: collapse"]
+    css += [f"color: {ink}"] * bool(ink) + ["font-style: italic"] * (kind in ("carta", "cita"))
+    side = editor.side_of(align)
+    css += [f"text-align: {side}"] * bool(side)
+    bg = f' bgcolor="{style["bg"]}"' if style.get("bg") else ""
+    border = 0 if convert.style_border(look) == "sin-borde" else 1
+    # el fondo también en la celda: dentro de otra tabla, Qt no pinta el de la tabla
+    return (f'<table width="100%"{bg} border="{border}" cellspacing="0" cellpadding="8" '
+            f'style="{"; ".join(css)}"><tr><td{bg}>')
+
+
+def _change_html(pieces, text, skip, tint, stacks=None, marked=frozenset()):
     """HTML de un lado de «Todos los cambios»: los trozos de word_diff (sin los de skip) con lo cambiado tintado; cada
-    línea en su renglón y las filas de tabla en una tabla, celda a celda (antes salía «A | B <tabla>C | D»)."""
-    lines = [[""]]
+    línea en su renglón y las filas de tabla en una tabla, celda a celda (antes salía «A | B <tabla>C | D»).
+    stacks: etiquetas de cada letra (_char_stacks), para ver la negrita, el color…; marked: letras con otro formato,
+    tintadas como lo cambiado."""
+    if stacks is not None and len(stacks) != sum(len(t) for t, tag in pieces if tag != skip):
+        stacks = None  # no casan: sin formato antes que en la letra equivocada
+    runs, pos = [], 0  # [texto, (tag, etiquetas, ¿formato cambiado?)]; None: salto de línea o de celda
     for t, tag in pieces:
         if tag == skip:
             continue
-        for n, part in enumerate(t.split("\n")):
-            if n:
+        for ch in t:
+            key = (tag, stacks[pos] if stacks else (), pos in marked)
+            if ch in "\n\t":
+                runs.append([ch, None])
+            elif runs and runs[-1][1] == key:
+                runs[-1][0] += ch
+            else:
+                runs.append([ch, key])
+            pos += 1
+    lines = [[""]]
+    for bit, key in runs:
+        if key is None:
+            if bit == "\n":
                 lines.append([""])
-            for m, bit in enumerate(part.split("\t")):
-                if m:
-                    lines[-1].append("")
-                if bit:
-                    lines[-1][-1] += (f'<span style="background-color:{tint[tag]}">{html.escape(bit)}</span>' if tag
-                                      else html.escape(bit))
-    out, table, t_meta = [], False, {}
+            else:
+                lines[-1].append("")
+            continue
+        tag, stack, mark = key
+        shown = [raw for raw in stack if editor._name(raw) in _SHOWN_TAGS]
+        if any("background-color" in raw for raw in shown) and not any(INK.search(raw) for raw in shown):
+            shown.append(f'<span style="color: {theme.HIGHLIGHT_INK}">')  # resaltado con letra oscura, como en la hoja
+        bit = "".join(shown) + html.escape(bit) + "".join(f"</{editor._name(raw)}>" for raw in reversed(shown))
+        if tag or mark:
+            bit = f'<span style="background-color:{tint[tag or ("old" if skip == "new" else "new")]}">{bit}</span>'
+        lines[-1][-1] += bit
+    out, table, t_meta, box = [], False, {}, None
     for cells, line in zip(lines, text.split("\n")):
         kind = _cell_tag(line)
-        opts = convert.table_options(convert.prefix_align(convert.split_prefix(line)[0]))[1] if kind else []
+        prefix = convert.split_prefix(line)[0]
+        framed = prefix if not kind and convert.FRAME_PREFIX.fullmatch(prefix) else None
+        if box and framed != box:  # acaba el recuadro: otro tipo, o ya no va en uno
+            out.append("</td></tr></table>")
+            box = None
+        opts = convert.table_options(convert.prefix_align(prefix))[1] if kind else []
         if table and kind == "th":  # una cabecera empieza otra tabla
             out.append("</table>")
             table = False
@@ -289,6 +387,9 @@ def _change_html(pieces, text, skip, tint):
         elif table and not kind:
             out.append("</table>")
         table = bool(kind)
+        if framed and not box:
+            out.append(_frame_table(framed))
+            box = framed
         if not kind:
             out.append(f"<div>{'&#9;'.join(cells)}</div>")
             continue
@@ -308,7 +409,7 @@ def _change_html(pieces, text, skip, tint):
             st_attr = f' style="{"; ".join(c_css)}"' if c_css else ""
             row_cells.append(f"<{kind}{span_attr}{bg_attr}{st_attr}>{c}</{kind}>")
         out.append("<tr>" + "".join(row_cells) + "</tr>")
-    return "".join(out) + "</table>" * table
+    return "".join(out) + "</table>" * table + "</td></tr></table>" * bool(box)
 
 
 def _paired(old, new, at):
@@ -848,11 +949,25 @@ class ReviewsMixin:
             entry = history_entry(history, here)
             old = [line for line in (entry[2] if entry else here).split("\n\n") if line.strip()]
             diffs = []
+            # cómo quedó cada párrafo en cada vuelta (Sheet.trail): cada vuelta a él es otro cambio
+            trail = self.sheet.trails.get(page["doc"], {}) if page else {}
+            keys, block = [], page["doc"].firstBlock() if trail else None
+            for lines in self.sheet.all_lines(page["doc"]) if trail else ():
+                keys += [block.fragmentIndex()] * len(lines)
+                block = block.next()
+
+            def returns(before, after, line):
+                chain = [before]
+                for text in (trail.get(keys[line], []) if line < len(keys) else []) + [after]:
+                    if text != chain[-1]:
+                        chain.append(text)
+                return [(a, b, line) for a, b in zip(chain, chain[1:])]
             for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, now, autojunk=False).get_opcodes():
                 if op == "replace" and i2 - i1 == j2 - j1:  # párrafos seguidos cambiados: uno a uno
-                    diffs += [(old[i1 + n], now[j1 + n], j1 + n) for n in range(i2 - i1)]
+                    diffs += [d for n in range(i2 - i1) for d in returns(old[i1 + n], now[j1 + n], j1 + n)]
                 elif op == "replace" and (i2 - i1) * (j2 - j1) <= 400:
-                    diffs += _paired(old[i1:i2], now[j1:j2], j1)
+                    diffs += [d for b, a, n in _paired(old[i1:i2], now[j1:j2], j1)
+                              for d in (returns(b, a, n) if b and a and "\n" not in b + a else [(b, a, n)])]
                 elif op != "equal":
                     diffs.append(("\n".join(old[i1:i2]), "\n".join(now[j1:j2]), j1))
             if diffs:
