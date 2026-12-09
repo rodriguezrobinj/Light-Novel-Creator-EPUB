@@ -1,7 +1,7 @@
 """«Recuadro…» del editor: tipo, borde, colores, alineación, texto con formato y vista previa en vivo."""
 
 import shiboken6
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -9,7 +9,9 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QGridLayout,
+    QHBoxLayout,
     QMenu,
+    QSizePolicy,
     QToolButton,
     QWidgetAction,
     QPlainTextEdit,
@@ -74,7 +76,7 @@ def show(ed, found=None):
     """Crea un recuadro tras el párrafo del cursor o, con found (Sheet.frame_at), edita o quita ese. Un deshacer."""
     win = Dialog(ed.win)
     win.setWindowTitle("Editar recuadro" if found else "Recuadro")
-    win.resize(*theme.DIALOG["l"])
+    win.resize(980, 620)
     dark = bool(ed.app.dark)
     colors = theme.colors(dark)
     # sin recuadro en el cursor, los párrafos seleccionados: Aplicar los mete en uno (antes se insertaba otro debajo)
@@ -88,11 +90,13 @@ def show(ed, found=None):
 
     template = QComboBox()
     template.addItems(list(TEMPLATES))
+    template.setMinimumWidth(155)
     kind_box = QComboBox()
     kind_box.addItem("Normal", "")
     for code, label in convert.BOX_KINDS.items():
         kind_box.addItem(label, code)
     kind_box.setToolTip("Tipo de recuadro en el EPUB y en la hoja")
+    kind_box.setMinimumWidth(165)
     kind_box.setCurrentIndex(max(0, kind_box.findData(init_kind)))
 
     border_box = QComboBox()
@@ -100,6 +104,7 @@ def show(ed, found=None):
     for code, label in convert.FRAME_BORDERS.items():
         border_box.addItem(label, code)
     border_box.setToolTip("Borde del recuadro («De su tipo» usa el borde propio de cada tipo)")
+    border_box.setMinimumWidth(145)
     border_box.setCurrentIndex(max(0, border_box.findData(init_border)))
 
     # Alineación: si el recuadro tiene alineaciones mezcladas, ninguno marcado hasta que el usuario elija una
@@ -112,7 +117,7 @@ def show(ed, found=None):
         aligns.button(idx).setChecked(True)
 
     text_edit = QPlainTextEdit()
-    text_edit.setPlaceholderText("Un párrafo por línea. Admite <i>cursiva</i> y <b>negrita</b>.")
+    text_edit.setPlaceholderText("Escribe aquí el texto del recuadro…")
     text_edit.setPlainText("\n".join(init_lines))
 
     sample_texts = {"\n".join(sample) for item in TEMPLATES.values() if item for sample in (item[1],)}
@@ -299,23 +304,30 @@ def show(ed, found=None):
 
     for name, label in convert.FRAME_COLORS.items():
         btn = QToolButton(win)
-        btn.setText(label)
+        btn.setText(f" {label}")
+        btn.setIconSize(QSize(14, 14))
         btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        btn.setMinimumHeight(30)
         # el menú se hace al pulsar: la paleta guardada cambia con cada color elegido
         btn.clicked.connect(lambda _=False, n=name, b=btn: color_menu(n).exec(b.mapToGlobal(b.rect().bottomLeft())))
         color_buttons[name] = btn
         paint_button(name)
 
     bold_btn, italic_btn = _button("N", lambda: wrap_text("b")), _button("C", lambda: wrap_text("i"))
-    bold_btn.setStyleSheet("font-weight: bold")
-    italic_btn.setStyleSheet("font-style: italic")
+    bold_btn.setStyleSheet("font-weight: bold; padding: 0;")
+    italic_btn.setStyleSheet("font-style: italic; padding: 0;")
+    bold_btn.setFixedSize(28, 28)
+    italic_btn.setFixedSize(28, 28)
     bold_btn.setToolTip("Negrita en la selección o línea actual (otra vez la quita)")
     italic_btn.setToolTip("Cursiva en la selección o línea actual (otra vez la quita)")
 
     ok = _button("Aplicar" if target else "Insertar", win.accept, "primary")
+    ok.setMinimumWidth(104)
     if wrap:
         ok.setToolTip("Meter los párrafos seleccionados en el recuadro")
     cancel = _button("Cancelar", win.reject)
+    cancel.setMinimumWidth(90)
 
     def can_apply():  # vacío no hay recuadro que poner: antes se cerraba sin hacer nada
         if shiboken6.isValid(ok):
@@ -329,54 +341,97 @@ def show(ed, found=None):
         removed["yes"] = True
         win.accept()
 
-    def sep():
+    def vsep():
         line = QFrame(objectName="sep")
         line.setFixedWidth(1)
         return line
 
-    controls = QWidget()
+    def hsep():
+        line = QFrame(objectName="sep")
+        line.setFixedHeight(1)
+        return line
+
+    # Barra superior en tarjeta: plantilla, tipo y borde alineados
+    header = QFrame(objectName="card")
+    header.setLayout(_row(
+        _label("Plantilla", "muted"), template, vsep(),
+        _label("Tipo", "muted"), kind_box, vsep(),
+        _label("Borde", "muted"), border_box, 1,
+        spacing=10, margins=(12, 10, 12, 10),
+    ))
+
+    # Columna izquierda en tarjeta: contenido + formato
+    controls = QFrame(objectName="card")
     left = QVBoxLayout(controls)
-    left.setContentsMargins(0, 0, 0, 0)
-    left.addLayout(_row(_label("Contenido", "section"), 1, bold_btn, italic_btn))
+    left.setContentsMargins(12, 10, 12, 10)
+    left.setSpacing(8)
+    left.addLayout(_row(_label("Contenido", "section"), 1, bold_btn, italic_btn, spacing=6))
     left.addWidget(text_edit, 1)
-    tip = _label("Un párrafo por línea. Admite <i>cursiva</i> y <b>negrita</b>.", "muted")
+    tip = _label("Cada línea es un párrafo. Admite <i>cursiva</i> y <b>negrita</b>.", "muted")
     tip.setTextFormat(Qt.TextFormat.PlainText)
     tip.setWordWrap(True)
     left.addWidget(tip)
 
+    # Columna derecha: tarjeta de diseño/colores + tarjeta de vista previa
+    design_card = QFrame(objectName="card")
+    design_col = QVBoxLayout(design_card)
+    design_col.setContentsMargins(12, 10, 12, 10)
+    design_col.setSpacing(8)
+    design_col.addWidget(_label("Diseño y colores", "section"))
+    design_grid = QGridLayout()
+    design_grid.setContentsMargins(0, 0, 0, 0)
+    design_grid.setHorizontalSpacing(12)
+    design_grid.setVerticalSpacing(8)
+    design_grid.addWidget(_label("Alineación", "muted"), 0, 0)
+    design_grid.addLayout(_row(*aligns.buttons(), 1, spacing=6), 0, 1)
+    design_grid.addWidget(_label("Colores", "muted"), 1, 0)
+    color_row = QHBoxLayout()
+    color_row.setContentsMargins(0, 0, 0, 0)
+    color_row.setSpacing(6)
+    for btn in color_buttons.values():
+        color_row.addWidget(btn, 1)
+    design_grid.addLayout(color_row, 1, 1)
+    design_grid.setColumnStretch(1, 1)
+    design_col.addLayout(design_grid)
+
+    preview_card = QFrame(objectName="card")
+    preview_col = QVBoxLayout(preview_card)
+    preview_col.setContentsMargins(12, 10, 12, 10)
+    preview_col.setSpacing(8)
+    preview_col.addLayout(_row(_label("Vista previa", "section"), 1, _label("En contexto", "muted")))
+    preview.setMinimumHeight(220)
+    preview_col.addWidget(preview, 1)
+    hint = _label("Los párrafos vecinos se muestran en gris.", "muted")
+    hint.setWordWrap(True)
+    preview_col.addWidget(hint)
+
     shown = QWidget()
     right = QVBoxLayout(shown)
     right.setContentsMargins(0, 0, 0, 0)
-    right.addWidget(_label("Alineación", "section"))
-    right.addLayout(_row(*aligns.buttons(), 1, spacing=4))
-    right.addSpacing(4)
-    right.addWidget(_label("Colores", "section"))
-    right.addLayout(_row(*color_buttons.values(), 1, spacing=4))
-    right.addSpacing(4)
-    right.addWidget(_label("Vista previa", "section"))
-    right.addWidget(preview, 1)
-    hint = _label("En gris, los párrafos de alrededor. El aspecto sigue el tema actual.", "muted")
-    hint.setWordWrap(True)
-    right.addWidget(hint)
+    right.setSpacing(10)
+    right.addWidget(design_card)
+    right.addWidget(preview_card, 1)
 
     split = QSplitter(Qt.Orientation.Horizontal)
     split.addWidget(controls)
     split.addWidget(shown)
-    split.setStretchFactor(0, 1)
-    split.setStretchFactor(1, 1)
+    split.setStretchFactor(0, 5)
+    split.setStretchFactor(1, 6)
+    split.setSizes([430, 520])
     split.setChildrenCollapsible(False)
 
     column = QVBoxLayout(win)
+    column.setContentsMargins(14, 12, 14, 12)
     column.setSpacing(10)
-    column.addLayout(_row(_label("Plantilla:"), template, sep(), _label("Tipo:"), kind_box, sep(),
-                          _label("Borde:"), border_box, 1))
+    column.addWidget(header)
     column.addWidget(split, 1)
+    column.addWidget(hsep())
     if found:
         drop_btn = _button("Quitar recuadro", remove_frame, "warn")
-        column.addLayout(_row(drop_btn, 1, ok, cancel))
+        column.addLayout(_row(drop_btn, 1, cancel, ok, spacing=8))
     else:
         drop_btn = None
-        column.addLayout(_row(1, ok, cancel))
+        column.addLayout(_row(1, cancel, ok, spacing=8))
 
     win.parts = {
         "template": template, "kind": kind_box, "border": border_box, "aligns": aligns,

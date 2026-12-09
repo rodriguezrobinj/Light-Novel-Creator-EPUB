@@ -77,6 +77,155 @@ def _work_summary(work, today):
     return out
 
 
+_P_CELL = re.compile(r"<p\b[^>]*>(.*?)</p>", re.I | re.S)
+
+
+def _contrast_ink(color):
+    """Tinta legible (#1a1a1a sobre fondos claros, #ececec sobre oscuros) o '' si el color no es válido."""
+    c = QColor(color or "")
+    if not c.isValid() or not c.alpha():
+        return ""
+    lum = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+    return "#1a1a1a" if lum >= 150 else "#ececec"
+
+
+def _raw_cell_plain(inner):
+    """Texto plano de una celda HTML preservada, conservando saltos entre párrafos y <br/>."""
+    text = _P_CELL.sub(lambda m: m[1] + "\n", inner or "")
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    text = convert.NOTE.sub(r"[Nota: \1]", text)
+    text = html.unescape(convert.TAGS.sub("", text))
+    return "\n".join(part.strip() for part in text.splitlines()).strip()
+
+
+def _raw_cell_rich(inner):
+    """HTML interior de una celda preservada adaptado a QTextBrowser (sin <p> anidados que añadan márgenes)."""
+    if _P_CELL.search(inner or ""):
+        parts = [m[1].strip() for m in _P_CELL.finditer(inner)]
+        body = "<br/>".join(parts)
+    else:
+        body = (inner or "").strip()
+    return convert.NOTE.sub(r"[Nota: \1]", body)
+
+
+def _diff_text_html(pieces, skip, tint):
+    """Trozos de word_diff -> HTML con tintado y saltos de línea como <br/>."""
+    out = []
+    for t, tag in pieces:
+        if tag == skip:
+            continue
+        esc = html.escape(t).replace("\n", "<br/>")
+        out.append(f'<span style="background-color:{tint[tag]}">{esc}</span>' if tag else esc)
+    return "".join(out)
+
+
+def _raw_table_html(line, other_line, side, tint):
+    """Tabla HTML preservada (<table …>…) dibujada con sus estilos en «Todos los cambios», resaltando solo lo cambiado."""
+    model = editor.parse_raw_table(line)
+    other = editor.parse_raw_table(other_line) if other_line and convert.is_raw_table(other_line) else None
+    t_style = dict(model["style"])
+    t_bg = t_style.get("background-color", "")
+    t_fg = t_style.get("color", "")
+    w_attr = ' width="100%"'
+    if w_val := t_style.get("width", ""):
+        if m := re.match(r"(\d+(?:\.\d+)?)\s*%", w_val):
+            w_attr = f' width="{m[1]}%"'
+    align_attr = ""
+    margin = t_style.get("margin", "")
+    if "auto" in margin:
+        parts = margin.split()
+        if len(parts) == 2 or (len(parts) == 4 and parts[1] == "auto" and parts[3] == "auto"):
+            align_attr = ' align="center"'
+        elif len(parts) == 4 and parts[3] == "auto":
+            align_attr = ' align="right"'
+    t_bg_attr = f' bgcolor="{html.escape(t_bg, quote=True)}"' if t_bg and QColor(t_bg).isValid() else ""
+    t_css = ["border-collapse: collapse"]
+    for key in ("background-color", "color", "border", "border-color", "border-style", "border-width"):
+        if key in t_style:
+            t_css.append(f"{key}: {t_style[key]}")
+    if t_bg and not t_fg and (ink := _contrast_ink(t_bg)):
+        t_css.append(f"color: {ink}")
+    skip = "new" if side == "old" else "old"
+    rows_html = []
+    for r, row in enumerate(model["rows"]):
+        cells_html = []
+        for c, cell in enumerate(row):
+            other_cell = (other["rows"][r][c]
+                          if other and r < len(other["rows"]) and c < len(other["rows"][r]) else None)
+            my_plain = _raw_cell_plain(cell["inner"])
+            other_plain = _raw_cell_plain(other_cell["inner"]) if other_cell is not None else None
+            if other_cell is not None and my_plain != other_plain:
+                pieces = versions.word_diff(my_plain, other_plain) if side == "old" else versions.word_diff(other_plain, my_plain)
+                body = _diff_text_html(pieces, skip, tint)
+            elif other is not None and other_cell is None:
+                esc = html.escape(my_plain).replace("\n", "<br/>")
+                body = f'<span style="background-color:{tint[side]}">{esc}</span>' if esc else ""
+            else:
+                body = _raw_cell_rich(cell["inner"])
+            cs = dict(cell["style"])
+            bg = cs.get("background-color", "") or t_bg
+            fg = cs.get("color", "") or t_fg
+            if bg and not fg and (ink := _contrast_ink(bg)):
+                cs["color"] = ink
+            bg_attr = f' bgcolor="{html.escape(bg, quote=True)}"' if bg and QColor(bg).isValid() else ""
+            span_attr = (f' colspan="{cell["colspan"]}"' if cell["colspan"] > 1 else "") + (
+                f' rowspan="{cell["rowspan"]}"' if cell["rowspan"] > 1 else "")
+            c_css = "; ".join(f"{k}: {v}" for k, v in cs.items() if k != "padding" and v)
+            style_attr = f' style="{html.escape(c_css, quote=True)}"' if c_css else ""
+            tag = "th" if cell["tag"] == "th" else "td"
+            cells_html.append(f"<{tag}{span_attr}{bg_attr}{style_attr}>{body}</{tag}>")
+        rows_html.append(f"<tr>{''.join(cells_html)}</tr>")
+    table_html = (f'<table{w_attr}{align_attr}{t_bg_attr} cellspacing="0" cellpadding="4" '
+                  f'style="{html.escape("; ".join(t_css), quote=True)}">{"".join(rows_html)}</table>')
+    # Si solo cambiaron anchos o estilo visual, indicarlo de forma breve bajo la tabla
+    if other is not None:
+        notes = []
+        if model["col_widths"] != other["col_widths"] and model["col_widths"]:
+            fmt_w = [f"{round(w)} %" for w in model["col_widths"]]
+            other_w = [f"{round(w)} %" for w in other["col_widths"]]
+            shown_w = [
+                f'<span style="background-color:{tint[side]}">{w}</span>'
+                if i >= len(other_w) or w != other_w[i] else w
+                for i, w in enumerate(fmt_w)
+            ]
+            notes.append("Anchos: " + " · ".join(shown_w))
+        elif model["style"] != other["style"]:
+            notes.append(f'<span style="background-color:{tint[side]}">Estilo de tabla actualizado</span>')
+        if notes:
+            table_html += f'<div style="font-size: 85%; margin-top: 2px">{" · ".join(notes)}</div>'
+    return table_html
+
+
+def _diff_sides(before, after, tint):
+    """(html_antes, html_ahora) para una pareja de «Todos los cambios», dibujando tablas Word/nativas con sus estilos."""
+    b_lines = before.split("\n") if before else []
+    a_lines = after.split("\n") if after else []
+    has_raw = any(convert.is_raw_table(x) for x in b_lines + a_lines)
+    if not has_raw:
+        pieces = versions.word_diff(_shown(before), _shown(after))
+        return _change_html(pieces, before, "new", tint), _change_html(pieces, after, "old", tint)
+    if len(b_lines) <= 1 and len(a_lines) <= 1:
+        b_one = b_lines[0] if b_lines else ""
+        a_one = a_lines[0] if a_lines else ""
+        old_h = (_raw_table_html(b_one, a_one, "old", tint) if convert.is_raw_table(b_one)
+                 else (_change_html(versions.word_diff(_shown(b_one), ""), b_one, "new", tint) if b_one else ""))
+        new_h = (_raw_table_html(a_one, b_one, "new", tint) if convert.is_raw_table(a_one)
+                 else (_change_html(versions.word_diff("", _shown(a_one)), a_one, "old", tint) if a_one else ""))
+        return old_h, new_h
+
+    def render_many(lines, side):
+        out = []
+        for line in lines:
+            if convert.is_raw_table(line):
+                out.append(_raw_table_html(line, "", side, tint))
+            else:
+                pieces = versions.word_diff(_shown(line), "") if side == "old" else versions.word_diff("", _shown(line))
+                out.append(_change_html(pieces, line, "new" if side == "old" else "old", tint))
+        return "".join(out)
+
+    return render_many(b_lines, "old"), render_many(a_lines, "new")
+
+
 def _cell_tag(line):
     """"th" o "td" si la línea es una fila de tabla (cabecera o no); None si no lo es."""
     prefix = convert.split_prefix(line)[0]
@@ -106,23 +255,59 @@ def _change_html(pieces, text, skip, tint):
                 if bit:
                     lines[-1][-1] += (f'<span style="background-color:{tint[tag]}">{html.escape(bit)}</span>' if tag
                                       else html.escape(bit))
-    out, table = [], False
+    out, table, t_meta = [], False, {}
     for cells, line in zip(lines, text.split("\n")):
         kind = _cell_tag(line)
+        opts = convert.table_options(convert.prefix_align(convert.split_prefix(line)[0]))[1] if kind else []
         if table and kind == "th":  # una cabecera empieza otra tabla
             out.append("</table>")
             table = False
         if kind and not table:
-            out.append('<table width="100%" cellspacing="0" cellpadding="3" border="1" '
-                       'style="border-collapse: collapse; border-color: #888888">')
+            t_style = next((o for o in opts if o in convert.TABLE_STYLES), "")
+            t_colors = convert.table_colors(opts)
+            t_w = convert.table_width(opts)
+            t_pos = convert.table_pos(opts)
+            t_bstyle = {"borde-doble": "double", "borde-punteado": "dotted",
+                        "borde-discontinuo": "dashed"}.get(convert.table_border_style(opts), "")
+            styled = bool(t_style or t_colors or t_w < 100 or t_bstyle)
+            t_meta = {"style": t_style, "colors": t_colors, "bstyle": t_bstyle, "styled": styled}
+            if not styled:
+                out.append('<table width="100%" cellspacing="0" cellpadding="3" border="1" '
+                           'style="border-collapse: collapse; border-color: #888888">')
+            else:
+                game = t_style == "juego"
+                bg = t_colors.get("fondo") or ("#000000" if game else "")
+                fg = t_colors.get("texto") or ("#ffffff" if game else _contrast_ink(bg))
+                bcol = t_colors.get("borde") or ("#00219b" if game else "#888888")
+                bcss = f"border-style: {t_bstyle}; " if t_bstyle else ""
+                align_attr = (' align="center"' if t_w < 100 and t_pos == "pos-centro"
+                              else ' align="right"' if t_w < 100 and t_pos == "pos-derecha" else "")
+                bg_attr = f' bgcolor="{bg}"' if bg else ""
+                css = f"border-collapse: collapse; border-color: {bcol}; {bcss}" + (f"color: {fg}; " if fg else "")
+                out.append(f'<table width="{t_w}%"{align_attr}{bg_attr} cellspacing="0" cellpadding="3" border="1" '
+                           f'style="{css.strip()}">')
         elif table and not kind:
             out.append("</table>")
         table = bool(kind)
-        spans = convert.cell_spans(convert.table_options(convert.prefix_align(convert.split_prefix(line)[0]))[1],
-                                   len(cells)) if kind else []  # las celdas unidas, con su colspan
-        out.append("<tr>" + "".join(f"<{kind}{' colspan=' + repr(str(s)) if s > 1 else ''}>{c}</{kind}>"
-                                    for c, s in zip(cells, spans)) + "</tr>" if kind
-                   else f"<div>{'&#9;'.join(cells)}</div>")
+        if not kind:
+            out.append(f"<div>{'&#9;'.join(cells)}</div>")
+            continue
+        spans = convert.cell_spans(opts, len(cells))
+        bgs = convert.cell_bgs(opts, len(cells))
+        aligns = convert.cell_aligns(opts, len(cells))
+        row_cells = []
+        for c, s, cbg, al in zip(cells, spans, bgs, aligns):
+            span_attr = f" colspan='{s}'" if s > 1 else ""
+            c_bg = cbg or ("#001248" if kind == "th" and t_meta.get("style") == "juego" and not t_meta.get("colors", {}).get("fondo") else "")
+            bg_attr = f' bgcolor="{c_bg}"' if c_bg else ""
+            c_css = []
+            if al != "i":
+                c_css.append(f"text-align: {convert.CELL_ALIGNS[al]}")
+            if c_bg and not t_meta.get("colors", {}).get("texto") and (ink := _contrast_ink(c_bg)):
+                c_css.append(f"color: {ink}")
+            st_attr = f' style="{"; ".join(c_css)}"' if c_css else ""
+            row_cells.append(f"<{kind}{span_attr}{bg_attr}{st_attr}>{c}</{kind}>")
+        out.append("<tr>" + "".join(row_cells) + "</tr>")
     return "".join(out) + "</table>" * table
 
 
@@ -704,8 +889,7 @@ class ReviewsMixin:
                          '<table width="100%" cellspacing="0" cellpadding="4">')
             for before, after, line in diffs:
                 count += 1
-                pieces = versions.word_diff(_shown(before), _shown(after))
-                old, new = _change_html(pieces, before, "new", tint), _change_html(pieces, after, "old", tint)
+                old, new = _diff_sides(before, after, tint)
                 go = f'<a href="{start}-{end}-{line}">{line + 1}</a>'  # el n.º del párrafo, como GitHub: lleva a él
                 parts.append("<tr>" + (side(old, "−", solid("removed_line")) if before else side("", "", base.name()))
                              + (side(new, go, solid("added_line")) if after else side("", go, base.name())) + "</tr>"

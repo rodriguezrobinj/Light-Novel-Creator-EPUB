@@ -234,7 +234,8 @@ class EditingMixin:
         for _ in range(b - a):
             current = [line for line in block_lines(block) if line.strip()]
             table = table_of(block)
-            if table is not None and current:
+            from .raw_table import is_raw_table
+            if table is not None and current and not is_raw_table(table):
                 _, rows = block_rows(block)
                 if table not in table_sources:
                     table_sources[table] = row_sources(table)

@@ -52,10 +52,16 @@ RAW_TAG_NAMES = ("ruby", "rb", "rt", "rp", "rtc", "span", "br", "small", "sub", 
                  "mark", "big", "tt", "del", "ins", "em", "strong", "img", "wbr", "i", "b", "sup", "kbd", "samp", "var",
                  "dfn", "bdi", "bdo", "time", "data")
 RAW_TAG = re.compile(r'&lt;(/?)(' + "|".join(RAW_TAG_NAMES) + r')((?:\s+[\w:.-]+="[^"<>]*")*)\s*(/?)&gt;')
+# Etiquetas estructurales permitidas dentro de una tabla HTML preservada (<table ...>...</table)
+RAW_TABLE_TAG_NAMES = (*RAW_TAG_NAMES, "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "th", "td",
+                       "p", "div", "ul", "ol", "li", "hr")
+RAW_TABLE_TAG = re.compile(r'&lt;(/?)(' + "|".join(RAW_TABLE_TAG_NAMES) + r')((?:\s+[\w:.-]+="[^"<>]*")*)\s*(/?)&gt;')
+_EVENT_ATTR = re.compile(r'\s+on[a-z]+\s*=\s*"[^"<>]*"', re.I)
 # «<b>» escrito como texto: en la línea del editor va como «&lt;b>»; sin escapar se tomaba por negrita y se perdía.
 # Solo delante de un nombre que la línea entiende (en línea, de párrafo o un prefijo: <center>); «<Habilidad>» va tal cual
-_LINE_NAMES = sorted(set(RAW_TAG_NAMES) | {"a", "sc", "center", "marco", "derecha", "tabla", "lista", "p", "li",
-                                           "div", "blockquote", "dd", "dt", "pre"} | {f"h{n}" for n in range(1, 7)},
+_LINE_NAMES = sorted(set(RAW_TAG_NAMES) | {"a", "sc", "center", "marco", "derecha", "izquierda", "justificado",
+                                           "tabla", "lista", "p", "li", "div", "blockquote", "dd", "dt", "pre",
+                                           "table"} | {f"h{n}" for n in range(1, 7)},
                      key=len, reverse=True)
 _AHEAD = r"(?=/?(?:" + "|".join(_LINE_NAMES) + r")(?![\w:.-]))"
 LITERAL_LT, ESCAPED_LT = re.compile("<" + _AHEAD), re.compile("&lt;" + _AHEAD)
@@ -74,7 +80,7 @@ def line_unescape(text):
     return "".join(out)
 HEADING_TAGS = {f"h{n}" for n in range(1, 7)}
 # Etiqueta de apertura de un párrafo al principio de una línea del editor (Block.opening)
-OPENING = re.compile(r'<(p|h[1-6]|li|div|blockquote|dd|dt|pre)((?:\s+[\w:.-]+="[^"<>]*")*)\s*>')
+OPENING = re.compile(r'<(p|h[1-6]|li|div|blockquote|dd|dt|pre|table)((?:\s+[\w:.-]+="[^"<>]*")*)\s*>')
 _SINGLE_QUOTED = re.compile(r"""(\s[\w:.-]+\s*=\s*)'([^'<>]*)'""")
 
 
@@ -97,6 +103,35 @@ LINK_MARK = re.compile(r'&lt;a href="(https?://[^"\s<>]+)"&gt;(.*?)&lt;/a&gt;')
 CENTER = "<center>"  # al principio de una línea del editor: párrafo centrado (carta, cartel)
 FRAME = "<marco>"  # al principio de una línea del editor: párrafo dentro de un recuadro (ventana de estado)
 RIGHT = "<derecha>"  # al principio de una línea del editor: párrafo a la derecha (firma de una carta)
+# Alineación de una ilustración/imagen en section_text (centrada es la de siempre, sin prefijo). «A la derecha» usa
+# el mismo prefijo que un párrafo (RIGHT): split_image_token mira antes si tras él viene una marca de ilustración
+IMAGE_ALIGNS = {"left": "<izquierda>", "right": RIGHT, "justify": "<justificado>"}
+_IMAGE_PREFIXES = (*((prefix, align) for align, prefix in IMAGE_ALIGNS.items()), (CENTER, ""))
+
+
+def split_image_token(line):
+    """Si line es una marca de ilustración/imagen (con o sin prefijo de alineación), (align, token_match, pic_match).
+    align: 'left' | 'right' | 'justify' | '' (centrada). Si no es una imagen, ('', None, None)."""
+    bare = line.strip()
+    align = ""
+    for prefix, code in _IMAGE_PREFIXES:
+        if bare.startswith(prefix):
+            align, bare = code, bare[len(prefix):].strip()
+            break
+    if (m := TOKEN.fullmatch(bare)) and m.group(1) == "Ilustración":
+        return align, m, None
+    if (p := PICTURE.fullmatch(bare)) and p.group(1) == "Imagen":
+        return align, None, p
+    return "", None, None
+
+
+def object_match(line):
+    """Match de marca de ilustración, imagen o separador (con o sin prefijo de alineación), o None."""
+    _, img_tok, img_pic = split_image_token(line)
+    if img_tok or img_pic:
+        return img_tok or img_pic
+    bare = line.strip()
+    return TOKEN.fullmatch(bare) or PICTURE.fullmatch(bare)
 # Estilos de lista del editor, con su nombre de CSS (list-style-type): viñetas y numeradas, como en Word
 LIST_STYLES = ("disc", "circle", "square", "decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman")
 # alineación de Block -> prefijo de su línea. Un recuadro puede ir centrado o a la derecha; un elemento de lista
@@ -213,7 +248,12 @@ BORDER_PRESETS = {"Todos": (), "Ninguno": tuple(TABLE_BORDERS),
                   "Solo fuera": ("sin-horizontales", "sin-verticales"),
                   "Solo entre filas": ("sin-arriba", "sin-abajo", "sin-izquierda", "sin-derecha", "sin-verticales")}
 TABLE_STYLES = {"compacta": "Compacta", "cebra": "Filas alternas", "juego": "Pantalla de juego"}
-TABLE_OPTIONS = (*TABLE_ALIGNS, *TABLE_BORDERS, *TABLE_STYLES)
+TABLE_BORDER_STYLES = {"borde-doble": "Doble", "borde-punteado": "Punteado", "borde-discontinuo": "Discontinuo"}
+_TABLE_BORDER_CSS = {"borde-doble": "double", "borde-punteado": "dotted", "borde-discontinuo": "dashed"}
+TABLE_POS = {"pos-centro": "Centrada", "pos-derecha": "Derecha"}
+TABLE_WIDTH = re.compile(r"ancho-(\d{2,3})")
+CELL_BGS = re.compile(r"fondos(?:-(?:[0-9a-f]{6}|_))+")
+TABLE_OPTIONS = (*TABLE_ALIGNS, *TABLE_BORDERS, *TABLE_STYLES, *TABLE_BORDER_STYLES, *TABLE_POS)
 COL_WIDTHS = re.compile(r"anchos(?:-\d{1,3})+")  # ancho de cada columna en %, arrastrando su borde: «anchos-30-70»
 # Alineación vertical de cada celda, una letra por celda («vertical-ma»: la primera en medio); sin ella, arriba
 CELL_VALIGNS = {"a": "top", "m": "middle", "b": "bottom"}
@@ -223,8 +263,11 @@ CELL_SPANS = re.compile(r"unir(?:-\d{1,2})+")
 CELL_ROWSPANS = re.compile(r"alto(?:-\d{1,9})+")
 # Primera fila de una tabla pegada a otra sin cabecera: sin esta marca, al recargar las dos eran una sola
 TABLE_NEW = "nueva"
-TABLE_PREFIX = re.compile(r"<tabla((?: (?:cabecera|nueva|alinear-[icdj]+|vertical-[amb]+|unir(?:-\d{1,2})+|"
-                          + CELL_ROWSPANS.pattern + r"|anchos(?:-\d{1,3})+|" + "|".join(TABLE_OPTIONS) + "))*)>")
+TABLE_PREFIX = re.compile(
+    r"<tabla((?: (?:cabecera|nueva|alinear-[icdj]+|vertical-[amb]+|unir(?:-\d{1,2})+|"
+    + CELL_ROWSPANS.pattern + r"|anchos(?:-\d{1,3})+|" + TABLE_WIDTH.pattern + r"|" + CELL_BGS.pattern
+    + r"|" + FRAME_COLOR.pattern + r"|" + NO_GLOW + r"|" + "|".join(TABLE_OPTIONS) + r"))*)>"
+)
 
 
 def table_starts(align):
@@ -235,18 +278,96 @@ def table_starts(align):
 
 def table_align(head=False, options=()):
     """Alineación (Block.align) de una fila de tabla: "table", "table-head" y sus opciones tras «:»."""
+    colors = {m[1]: m[0] for o in options if (m := FRAME_COLOR.fullmatch(o))}
+    no_glow = NO_GLOW in options and "brillo" not in colors
+    widths = [o for o in options if TABLE_WIDTH.fullmatch(o) and 20 <= int(o[6:]) < 100][:1]
     chosen = ([TABLE_NEW] * (TABLE_NEW in options and not head)
               + [o for o in TABLE_ALIGNS if o in options] + [o for o in options if CELL_ALIGN.fullmatch(o)][:1]
               + [o for o in options if CELL_VALIGN.fullmatch(o)][:1] + [o for o in options if CELL_SPANS.fullmatch(o)][:1]
               + [o for o in options if CELL_ROWSPANS.fullmatch(o)][:1]
+              + [o for o in options if CELL_BGS.fullmatch(o)][:1]
               + [o for o in TABLE_BORDERS if o in options] + [o for o in options if COL_WIDTHS.fullmatch(o)][:1]
-              + [o for o in options if o in TABLE_STYLES][:1])
+              + [o for o in options if o in TABLE_STYLES][:1]
+              + [o for o in options if o in TABLE_BORDER_STYLES][:1]
+              + widths + [o for o in options if o in TABLE_POS][:1]
+              + [NO_GLOW] * no_glow + [colors[name] for name in FRAME_COLORS if name in colors])
     return ("table-head" if head else "table") + (":" + " ".join(chosen) if chosen else "")
 
 
 def table_kept(options):
-    """Conserva los bordes, los anchos y el estilo al editar una fila."""
-    return [o for o in options if o in TABLE_BORDERS or o in TABLE_STYLES or COL_WIDTHS.fullmatch(o)]
+    """Conserva las opciones de tabla completa (bordes, anchos, estilo, posición y colores) al editar una fila."""
+    return [o for o in options if o in TABLE_BORDERS or o in TABLE_STYLES or o in TABLE_BORDER_STYLES
+            or o in TABLE_POS or o == NO_GLOW or COL_WIDTHS.fullmatch(o) or TABLE_WIDTH.fullmatch(o)
+            or FRAME_COLOR.fullmatch(o)]
+
+
+def table_colors(options):
+    """{nombre de FRAME_COLORS: '#rrggbb'} de las opciones de una tabla; 'brillo': 'none' si lleva sin-brillo."""
+    colors = {m[1]: "#" + m[2] for o in options if (m := FRAME_COLOR.fullmatch(o))}
+    if NO_GLOW in options and "brillo" not in colors:
+        colors["brillo"] = "none"
+    return colors
+
+
+def table_width(options):
+    """Ancho de la tabla en % (20..99), o 100 si no se indicó."""
+    for o in options:
+        if m := TABLE_WIDTH.fullmatch(o):
+            val = int(m[1])
+            if 20 <= val < 100:
+                return val
+    return 100
+
+
+def table_pos(options):
+    """Posición de la tabla ('pos-centro', 'pos-derecha' o '')."""
+    return next((o for o in options if o in TABLE_POS), "")
+
+
+def table_border_style(options):
+    """Estilo de borde de tabla ('borde-doble', 'borde-punteado', 'borde-discontinuo' o '')."""
+    return next((o for o in options if o in TABLE_BORDER_STYLES), "")
+
+
+def cell_bgs(options, count):
+    """['#rrggbb' o ''] de las count celdas de una fila según su «fondos-…»."""
+    raw = next((o.split("-")[1:] for o in options if CELL_BGS.fullmatch(o)), [])
+    return [("" if v == "_" else "#" + v) for v in (raw + ["_"] * count)[:count]]
+
+
+def cell_bgs_options(colors):
+    """Opción «fondos-…» para una fila con esos colores de celda ('#rrggbb' o '')."""
+    clean = [(c or "").lstrip("#").lower() for c in colors]
+    clean = [c if len(c) == 6 and all(ch in "0123456789abcdef" for ch in c) else "_" for c in clean]
+    while clean and clean[-1] == "_":
+        clean.pop()
+    return ["fondos-" + "-".join(clean)] if clean else []
+
+
+def table_css(options, style=""):
+    """CSS en línea del elemento <table class="tabla …"> según su ancho, posición, colores y brillo."""
+    rules = []
+    w = table_width(options)
+    pos = table_pos(options)
+    if w < 100:
+        rules.append(f"width: {w}%")
+        if pos == "pos-centro":
+            rules.append("margin: 0.8em auto")
+        elif pos == "pos-derecha":
+            rules.append("margin: 0.8em 0 0.8em auto")
+    colors = table_colors(options)
+    if "fondo" in colors:
+        rules.append(f"background-color: {colors['fondo']}")
+    if "texto" in colors:
+        rules.append(f"color: {colors['texto']}")
+    if colors.get("brillo") == "none":
+        rules.append("box-shadow: none; text-shadow: none")
+    elif "brillo" in colors:
+        glow = colors["brillo"]
+        rules.append(f"box-shadow: 0 0 10px 1px {glow}")
+        if style == "juego":
+            rules.append(f"text-shadow: -1px 0 10px {glow}, -1px 0 6px {glow}")
+    return "; ".join(rules)
 
 
 def col_widths(options, count):
@@ -443,7 +564,9 @@ def table_parts(rows, marks=None, *, epub2=False):
     style = next((o for o in options if o in TABLE_STYLES), "")
     widths = col_widths(options, cols) or [100 / cols] * cols
     columns = "".join(f'<col style="width: {width:.6g}%"/>' for width in widths)
-    opening = f'<table class="tabla{" " + style if style else ""}"><colgroup>{columns}</colgroup>'
+    t_css, colors = table_css(options, style), table_colors(options)
+    t_style_attr = f' style="{t_css}"' if t_css else ""
+    opening = f'<table class="tabla{" " + style if style else ""}"{t_style_attr}><colgroup>{columns}</colgroup>'
     anchors = {}
     if marks is not None:
         for r, (placed, mark) in enumerate(zip(grid, marks)):
@@ -456,12 +579,14 @@ def table_parts(rows, marks=None, *, epub2=False):
         first, last = r == 0, r == len(parsed) - 1
         tag = "th" if head and first else "td"
         codes, vcodes = cell_aligns(row_options, len(cells)), cell_valigns(row_options, len(cells))
+        bgs = cell_bgs(row_options, len(cells))
         rendered = []
         for n, col, span, height in placed:
-            cell, code, vcode = (cells[n], codes[n], vcodes[n]) if n is not None else ("", "i", "a")
+            cell, code, vcode, cbg = (cells[n], codes[n], vcodes[n], bgs[n]) if n is not None else ("", "i", "a", "")
             colspan = f' colspan="{span}"' if span > 1 else ""
             rowspan = f' rowspan="{height}"' if height > 1 else ""
-            css = _cell_style(options, first, r + height == len(rows), col == 0, col + span == cols, code, vcode)
+            css = _cell_style(options, first, r + height == len(rows), col == 0, col + span == cols, code, vcode, cbg,
+                              colors)
             mark = anchors.get((r, col), "")
             rendered.append(f"<{tag}{colspan}{rowspan}{css}>{mark}{cell}</{tag}>")
         body_number = r if head else r + 1
@@ -490,10 +615,23 @@ def table_cells(body):
     return cells
 
 
-def _cell_style(options, first, last, left, right, code, vcode):
-    """Quita ambos lados de cada borde interior oculto en la tabla de bordes colapsados."""
+def _cell_style(options, first, last, left, right, code, vcode, bg="", colors=None):
+    """Quita ambos lados de cada borde interior oculto y aplica color/estilo de borde, texto y fondo de celda.
+    colors: table_colors(options), calculado una vez por tabla."""
     rules = ([f"text-align: {CELL_ALIGNS[code]}"] if code != "i" else []) + (
         [f"vertical-align: {CELL_VALIGNS[vcode]}"] if vcode != "a" else [])
+    colors = table_colors(options) if colors is None else colors
+    if bg:
+        rules.append(f"background-color: {bg}")
+    if "texto" in colors:
+        rules.append(f"color: {colors['texto']}")
+    bstyle = _TABLE_BORDER_CSS.get(table_border_style(options), "")
+    if bstyle:
+        rules.append(f"border-style: {bstyle}")
+        if bstyle == "double":
+            rules.append("border-width: 3px")
+    if "borde" in colors:
+        rules.append(f"border-color: {colors['borde']}")
     gone = {"top": ("sin-arriba" if first else "sin-horizontales") in options,
             "bottom": ("sin-abajo" if last else "sin-horizontales") in options,
             "left": ("sin-izquierda" if left else "sin-verticales") in options,
@@ -577,7 +715,9 @@ def _line(b, k):
         return "# " + line_unescape(NOTE.sub(r"[Nota: \1]", b.html).replace(SC_OPEN, "<sc>").replace(SC_CLOSE, "</sc>"))
     if is_rule(b):
         return "<hr/>"
-    return f"[{'Ilustración' if b.kind == 'image' else 'Separador'} {k}]"
+    if b.kind == "image":
+        return f"{IMAGE_ALIGNS.get(b.align, '')}[Ilustración {k}]"
+    return f"[Separador {k}]"
 
 
 def is_rule(b):
@@ -598,16 +738,35 @@ def _balanced(out):
     return not stack
 
 
+def is_raw_table(item):
+    """¿Es un bloque o línea de tabla HTML preservada (<table …>)?"""
+    if isinstance(item, str):
+        m = OPENING.match(item)
+        return bool(m and m[1].lower() == "table")
+    return getattr(item, "kind", "") == "p" and bool(getattr(item, "opening", "")) and is_raw_table(item.opening)
+
+
 def _raw_tag(m):
     """Etiqueta de un EPUB de entrada escrita en el editor (furigana, span con clase): vuelve a ser etiqueta."""
-    attrs = _ATTR_ENTITY.sub("&", m[3])
+    attrs = _EVENT_ATTR.sub("", _ATTR_ENTITY.sub("&", m[3]))
     return f"<{m[1]}{m[2]}{attrs}{'/' if m[4] or m[2] in VOID_ELEMENTS else ''}>"
 
 
 def _raw_link(m):
     """Enlace escrito en el editor (nota de un EPUB, web): vuelve a ser enlace. Uno javascript: se queda como texto."""
-    attrs = _ATTR_ENTITY.sub("&", m[1])
+    attrs = _EVENT_ATTR.sub("", _ATTR_ENTITY.sub("&", m[1]))
     return m[0] if "javascript:" in html.unescape(attrs).lower() else f"<a{attrs}>{m[2]}</a>"
+
+
+def _inline_table(text):
+    """Contenido de una tabla HTML preservada (<table …>…): conserva estructura y estilos de filas/celdas."""
+    out = html.escape(BAD_XML.sub("", text), quote=False)
+    out = INLINE.sub(r"<\1\2>", re.sub("&amp;lt;" + _AHEAD, "\x00", out))
+    out = RAW_LINK.sub(_raw_link, RAW_TABLE_TAG.sub(_raw_tag, out))
+    out = out if _balanced(out) else TAGS.sub("", out)
+    out = LINK_MARK.sub(lambda m: f'<a href="{m[1]}">{m[2]}</a>' if _balanced(m[2]) else m[0], out)
+    out = NOTE_MARK.sub(lambda m: f'<span class="nota">{m[1]}</span>' if _balanced(m[1]) else m[0], out)
+    return ICON_MARK.sub(r"<\1>", out).replace("<sc>", SC_OPEN).replace("</sc>", SC_CLOSE).replace("\x00", "&lt;")
 
 
 def _inline(text):
@@ -660,19 +819,21 @@ def edit_section(book, start, end, text, folder=None, exact=False):
                        if old[start + i1 + n].kind in ("p", "heading")}
     new, kept, renamed_heads = [], {}, {}
     for j, line in enumerate(lines):
-        m = TOKEN.fullmatch(line)
+        img_align, img_tok, img_pic = split_image_token(line)
+        m = img_tok or TOKEN.fullmatch(line)
         k = int(m.group(2)) if m else -1
-        picture = PICTURE.fullmatch(line)
+        picture = img_pic or PICTURE.fullmatch(line)
         if picture:  # sin su archivo, descartada: el bloque sigue ahí y los cambios de después cuadran
             path = Path(folder) / picture[2] if folder else None
             kind = "break" if picture[1] == "Separador" else "image"
-            new.append(Block(kind, page, image=path.read_bytes()) if path and path.is_file()
-                       else Block(kind, page, keep=False))
+            new.append(Block(kind, page, image=path.read_bytes(), align=img_align if kind == "image" else "")
+                       if path and path.is_file() else Block(kind, page, keep=False))
             continue
         if m and start <= k < end and k not in kept and old[k].kind == ("image" if m.group(1) == "Ilustración" else "break"):
             kept[k] = start + len(new)
-            new.append(old[k])
-            page = old[k].page
+            blk = old[k]
+            new.append(replace(blk, align=img_align) if blk.kind == "image" and blk.align != img_align else blk)
+            page = blk.page
         elif line in same:
             was = same[line].pop(0) if len(same[line]) > 1 else same[line][0]  # el último sirve a las copias de más
             new.append(replace(was))  # copia: la línea puede estar dos veces
@@ -680,7 +841,8 @@ def edit_section(book, start, end, text, folder=None, exact=False):
         elif (opened := OPENING.match(line)) and (body := line[opened.end():] if opened[1].lower() == "pre"
                                                    else line[opened.end():].strip()):
             tag = opened[1].lower()
-            new.append(Block("heading" if tag in HEADING_TAGS else "p", page, _inline(body),
+            inner = _inline_table(body) if tag == "table" else _inline(body)
+            new.append(Block("heading" if tag in HEADING_TAGS else "p", page, inner,
                              tag=tag, opening=opened[0]))
         elif line.startswith("# ") and line[2:].strip():
             new.append(Block("heading", page, _inline(line[2:].strip())))

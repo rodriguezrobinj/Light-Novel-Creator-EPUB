@@ -24,11 +24,14 @@ CODE_CLASSES = {"center": '<p class="center">', "right": '<p class="right">',
 FRAME_OPENING = re.compile(r'<p class="marco((?: [\w-]+)*)"(?: style="([^"<>]*)")?>')
 FRAME_WORDS = {*convert.BOX_KINDS, *convert.FRAME_BORDERS, convert.NO_GLOW, "center", "right"}
 FRAME_CSS_PROPS = {"background-color", "border-color", "color", "box-shadow", "text-shadow"}  # los de convert.frame_css
-CODE_LINE = re.compile(r'<(p|h[1-6]|li|div|blockquote|dd|dt|pre)((?:\s+[\w:.-]+="[^"<>]*")*)\s*>(.*)</\1>', re.S)
-CODE_TOKEN = re.compile(r"<!--\s*(\[[^\]]+\])\s*-->")  # como las escribía antes (y la hoja web): se siguen leyendo
+TABLE_OPENING = re.compile(r'<p class="tabla((?: [\w-]+)*)"(?: style="([^"<>]*)")?>')
+TABLE_CSS_PROPS = FRAME_CSS_PROPS | {"width", "margin", "border-style"}
+CODE_LINE = re.compile(r'<(p|h[1-6]|li|div|blockquote|dd|dt|pre|table)((?:\s+[\w:.-]+="[^"<>]*")*)\s*>(.*)</\1>', re.S)
+CODE_TOKEN = re.compile(r"<!--\s*((?:<(?:izquierda|derecha|justificado|center)>)?\[[^\]]+\])\s*-->")  # como las escribía antes (y la hoja web): se siguen leyendo
+_IMG_ALIGN_ATTR = re.compile(r'\bclass="img-(left|right|justify)"')
 # Ilustraciones, imágenes nuevas y separadores en el código, como etiquetas: <img> y <hr> (antes un comentario, que
 # parecía texto). Su archivo no es el del EPUB: el nombre lleva el número del bloque, para volver a su marca
-CODE_OBJECT = re.compile(r'<img\s+src="(?:ilustracion-(\d+)\.jpg|([0-9a-f]{16}\.jpg))"[^<>]*?/?>'
+CODE_OBJECT = re.compile(r'<img(?:\s+class="img-(?:left|right|justify)")?\s+src="(?:ilustracion-(\d+)\.jpg|([0-9a-f]{16}\.jpg))"[^<>]*?/?>'
                          r'|<hr\s+class="separador"\s+id="separador-(\d+)"\s*/?>'
                          r'|<img\s+class="separador"\s+src="([0-9a-f]{16}\.jpg)"[^<>]*?/?>')
 # etiqueta empezada y sin su «>»; también «<» o «</» solos al final, la primera letra de «<hr>»
@@ -51,8 +54,10 @@ def code_opening(align):
 
 def code_align(opening):
     """Alineación de una etiqueta de apertura de «Código HTML», al revés que code_opening; "" si no es de una."""
-    if m := re.fullmatch(r'<p class="tabla((?: [\w-]+)*)">', opening):
-        return convert.prefix_align(f"<tabla{m[1]}>")
+    if m := TABLE_OPENING.fullmatch(opening):
+        props = {d.partition(":")[0].strip().lower() for d in (m[2] or "").split(";") if d.strip()}
+        if props <= TABLE_CSS_PROPS:
+            return convert.prefix_align(f"<tabla{m[1]}>")
     if (m := FRAME_OPENING.fullmatch(opening)) and all(w in FRAME_WORDS or convert.FRAME_COLOR.fullmatch(w)
                                                        for w in m[1].split()):
         props = {d.partition(":")[0].strip().lower() for d in (m[2] or "").split(";") if d.strip()}
@@ -66,12 +71,14 @@ def code_align(opening):
 
 def code_object(token):
     """[Ilustración N], [Imagen nombre] o [Separador N] -> su etiqueta en «Código HTML» (CODE_OBJECT)."""
-    if m := convert.PICTURE.fullmatch(token):
-        return f'<img class="separador" src="{m[2]}" alt="* * *"/>' if m[1] == "Separador" else f'<img src="{m[2]}" alt=""/>'
-    m = convert.TOKEN.fullmatch(token)
+    img_align, img_tok, img_pic = convert.split_image_token(token)
+    cls = f' class="img-{img_align}"' if img_align else ""
+    if m := (img_pic or convert.PICTURE.fullmatch(token)):
+        return f'<img class="separador" src="{m[2]}" alt="* * *"/>' if m[1] == "Separador" else f'<img{cls} src="{m[2]}" alt=""/>'
+    m = img_tok or convert.TOKEN.fullmatch(token)
     if m[1] == "Separador":
         return f'<hr class="separador" id="separador-{m[2]}"/>'
-    return f'<img src="ilustracion-{m[2]}.jpg" alt=""/>'
+    return f'<img{cls} src="ilustracion-{m[2]}.jpg" alt=""/>'
 
 
 def to_code(text):
@@ -79,14 +86,17 @@ def to_code(text):
     out = []
     for line in (line for line in text.split("\n\n") if line.strip()):
         bare = line.strip()
-        if convert.TOKEN.fullmatch(bare) or convert.PICTURE.fullmatch(bare):
+        if convert.object_match(bare):
             out.append(code_object(bare))
             continue
         if convert.RULE_LINE.fullmatch(bare):  # una raya <hr>: tal cual
             out.append(bare)
             continue
         prefix, rest = convert.split_prefix(line)
-        inner = convert._inline(rest if prefix.startswith(("<pre>", "<pre ")) else rest.strip())
+        if convert.is_raw_table(line):
+            inner = convert._inline_table(rest.strip())
+        else:
+            inner = convert._inline(rest if prefix.startswith(("<pre>", "<pre ")) else rest.strip())
         if convert.OPENING.match(prefix):
             opening = prefix
         elif prefix == "# ":
@@ -151,7 +161,9 @@ def _read_line(line, kept=()):
     if token := CODE_TOKEN.fullmatch(line):
         return token[1]
     if thing := CODE_OBJECT.fullmatch(line):
-        return (f"[Ilustración {thing[1]}]" if thing[1] else f"[Imagen {thing[2]}]" if thing[2]
+        align_m = _IMG_ALIGN_ATTR.search(line) if (thing[1] or thing[2]) else None
+        prefix = convert.IMAGE_ALIGNS.get(align_m[1], "") if align_m else ""
+        return (f"{prefix}[Ilustración {thing[1]}]" if thing[1] else f"{prefix}[Imagen {thing[2]}]" if thing[2]
                 else f"[Separador {thing[3]}]" if thing[3] else f"[Separador {thing[4]}]")
     if convert.RULE_LINE.fullmatch(line):
         return re.sub(r"\s*/?>$", "/>", line)

@@ -140,8 +140,8 @@ class WebMixin:
             if op == "equal":
                 continue
             fresh = new[j1:j2]
-            if any((convert.TOKEN.fullmatch(line.strip()) or convert.PICTURE.fullmatch(line.strip()))
-                   and line.strip() not in self.web_objects for line in fresh):
+            if any((m := convert.object_match(line))
+                   and line.strip() not in self.web_objects and m[0] not in self.web_objects for line in fresh):
                 self.load_web(active=False)  # una ilustración que la página no tiene
                 return
             ops.append([i1, i2, [websheet._element(line, self.web_objects, self.web_page) for line in fresh]])
@@ -199,9 +199,11 @@ class WebMixin:
         lines = [line for line in editor.dump(self.sheet.document()).split("\n\n") if line.strip()]
         pictures = {}
         for line in lines:  # imágenes puestas en esta sesión: su archivo en la carpeta del programa
-            m = convert.PICTURE.fullmatch(line.strip())
+            _, _, img_pic = convert.split_image_token(line)
+            m = img_pic or convert.PICTURE.fullmatch(line.strip())
             if m and editor.objects.IMAGES and (Path(editor.objects.IMAGES) / m[2]).is_file():
-                pictures[line.strip()] = (Path(editor.objects.IMAGES) / m[2]).read_bytes()
+                data = (Path(editor.objects.IMAGES) / m[2]).read_bytes()
+                pictures[line.strip()] = pictures[m[0]] = data
         files, objects, path, head, body = websheet.sources(self.app.book, start, end, lines, pictures,
                                                             self.app.horizontal_var.get())
         self.version_web_pictures(files, objects)
@@ -335,7 +337,7 @@ class WebMixin:
                 continue
             if item.get("token"):
                 tok = str(item["token"]).strip()
-                if convert.TOKEN.fullmatch(tok) or convert.PICTURE.fullmatch(tok):
+                if convert.object_match(tok):
                     lines.append(tok)
                 continue
             inner = str(item.get("html", ""))
@@ -392,8 +394,7 @@ class WebMixin:
                 before.append("".join(editor.to_code(x) for x in [original, *joined]) if head else None)
                 if block.blockNumber() in changed:  # una ilustración puesta también: la hoja web la recuadra
                     marked.append(n)
-                if block.blockNumber() in changed and not (convert.TOKEN.fullmatch(line.strip())
-                                                           or convert.PICTURE.fullmatch(line.strip())):
+                if block.blockNumber() in changed and not convert.object_match(line):
                     # mismo texto con otro formato (una palabra en cursiva): sus letras, como en la hoja; solo si
                     # la línea no lleva saltos ni etiquetas vacías, que en la web no son letras
                     if head and len(lines) == 1 and editor.plain_line(line) == block.text() == editor.plain_line(
@@ -416,7 +417,7 @@ class WebMixin:
         block = self.sheet.document().firstBlock()
         for lines in self.sheet.all_lines():
             for line in lines:
-                if not (convert.TOKEN.fullmatch(line.strip()) or convert.PICTURE.fullmatch(line.strip())):
+                if not convert.object_match(line):
                     text = block.text()
                     for issue in self.block_issues(block):
                         start, end = issue.span or (0, len(text))
@@ -513,7 +514,7 @@ class WebMixin:
         """Lo demás del clic derecho de la hoja (mark_menu) en la hoja web: cambiar la ilustración, comentario del
         párrafo, volver al original, sinónimos y glosario. Lo que cambia el texto pasa por la hoja de Qt (on_sheet),
         con el cursor donde se pulsó (lnc.at lo puso)."""
-        token = convert.TOKEN.fullmatch(info.get("token", ""))
+        token = convert.object_match(info.get("token", ""))
         if token and token[1] == "Ilustración":
             self.picture_menu(menu, int(token[2]), on_web=True)
         if info.get("home") is None:

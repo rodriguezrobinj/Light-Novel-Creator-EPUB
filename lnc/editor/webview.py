@@ -101,11 +101,13 @@ body { box-sizing: border-box !important; margin: 0 !important; padding: %(pad_y
 img, svg, video { -webkit-user-drag: none !important; max-width: 100%% !important;
                   max-height: calc(100vh - %(pad_y2)spx) !important; object-fit: contain; }
 """
-# Hoja web en modo oscuro: como DARK, sobre la hoja (los recuadros, con su diseño)
+# Hoja web en modo oscuro: como DARK, sobre la hoja (recuadros, tablas diseñadas, resaltados y colores de texto intactos)
 SHEET_DARK = """
 html, body { background: #1a1a1a !important; color: #ececec !important; }
-#lnc-sheet, #lnc-sheet *:not(img):not(svg):not(image):not(.marco):not(.marco *) {
+#lnc-sheet, #lnc-sheet *:not(img):not(svg):not(image):not(.marco):not(.marco *):not(table.lnc-word):not(table.lnc-word *):not(p.tabla.juego):not(p.tabla.juego *):not(p.tabla[style]):not(p.tabla[style] *):not(p.tabla .lnc-cell[style*="background-color"]):not(p.tabla .lnc-cell[style*="background-color"] *):not(mark):not(mark *):not(span[style*="background"]):not(span[style*="background"] *):not(span[style*="color"]):not(span[style*="color"] *) {
   color: #ececec !important; background-color: transparent !important; border-color: #555555 !important; }
+#lnc-sheet table.lnc-word { color: #1a1a1a; }
+#lnc-sheet mark, #lnc-sheet span[style*="background-color"]:not([style*="background-color: transparent"]):not([style*="; color"]):not([style*=";color"]):not([style^="color"]) { color: #1a1a1a !important; }
 #lnc-sheet a { color: #8fb4ff !important; }
 """
 # Chromium avisa de su desplazamiento por la consola (sin QWebChannel): la barra de Qt de fuera lo sigue
@@ -199,7 +201,7 @@ NOTE_JS = """
 # <br/> parten el texto). Sin letras («—…», «※ ・ ※»), los párrafos sin letras
 FIND_JS = """
 window.lncFind = function (t, nth) {
-  var all = document.body.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption, div, td');
+  var all = document.body.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption, div, td, th');
   var found = [];
   for (var i = 0; i < all.length; i++) {
     var e = all[i], letters = e.textContent.toLowerCase().replace(/[^\\p{L}]+/gu, '');
@@ -235,7 +237,7 @@ MARK_JS = FIND_JS + """
 TAG_JS = """
 (function (items) {
   if (!document.body) return false;  // a medio cargar
-  var sel = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption, div, td';
+  var sel = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, figcaption, div, td, th';
   var all = Array.prototype.slice.call(document.body.querySelectorAll(sel));
   var letters = all.map(function (e) { return e.textContent.toLowerCase().replace(/[^\\p{L}]+/gu, ''); });
   var bare = all.map(function (e) { return !!e.textContent.trim() && !e.querySelector('img, svg'); });
@@ -321,11 +323,13 @@ GOTO_OVERFLOW_JS = """
   return true;
 })(%s)
 """
-# Modo oscuro de lector: fondo oscuro y letra clara; las ilustraciones y los recuadros (su diseño), tal cual
+# Modo oscuro de lector: fondo oscuro y letra clara; ilustraciones, recuadros, tablas diseñadas, resaltados y colores de letra, tal cual
 DARK = """
 html, body { background: #1a1a1a !important; color: #ececec !important; }
-body *:not(img):not(svg):not(image):not(.marco):not(.marco *) {
+body *:not(img):not(svg):not(image):not(.marco):not(.marco *):not(table.lnc-word):not(table.lnc-word *):not(table.tabla.juego):not(table.tabla.juego *):not(table.tabla[style]):not(table.tabla[style] *):not(table.tabla td[style*="background-color"]):not(table.tabla th[style*="background-color"]):not(table.tabla td[style*="background-color"] *):not(table.tabla th[style*="background-color"] *):not(table.tabla td[style*="border-color"]):not(table.tabla th[style*="border-color"]):not(mark):not(mark *):not(span[style*="background"]):not(span[style*="background"] *):not(span[style*="color"]):not(span[style*="color"] *) {
   color: inherit !important; background-color: transparent !important; border-color: #555555 !important; }
+table.lnc-word { color: #1a1a1a; }
+mark, span[style*="background-color"]:not([style*="background-color: transparent"]):not([style*="; color"]):not([style*=";color"]):not([style^="color"]) { color: #1a1a1a !important; }
 a { color: #8fb4ff !important; }
 """
 

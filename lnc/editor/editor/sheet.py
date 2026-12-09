@@ -633,7 +633,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, FrameMixin, ListMixin,
         if source.hasFormat(MIME):
             present = self.objects()
             lines = [self.adopt(line) for line in bytes(source.data(MIME)).decode("utf-8").split("\n\n")
-                     if not (convert.TOKEN.fullmatch(line) and line[1:-1] in present)]
+                     if not ((m := convert.object_match(line)) and m[0][1:-1] in present)]
         elif source.hasHtml():
             lines, objects = html_paste_lines(source.html()), False
         else:
@@ -656,7 +656,7 @@ class Sheet(DocumentMixin, PictureMixin, FormattingMixin, FrameMixin, ListMixin,
         cursor.beginEditBlock()
         cursor.removeSelectedText()
         whole = source.hasFormat(WHOLE)
-        objects_only = all(convert.TOKEN.fullmatch(line) or convert.PICTURE.fullmatch(line) for line in lines)
+        objects_only = all(convert.object_match(line) for line in lines)
         if objects_only and not cursor.atBlockStart():  # una ilustración soltada en medio de un párrafo: tras él
             cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
             whole = False

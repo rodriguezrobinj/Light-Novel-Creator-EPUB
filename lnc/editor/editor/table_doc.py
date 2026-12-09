@@ -14,7 +14,7 @@ from PySide6.QtGui import (QBrush, QColor, QTextBlockFormat, QTextCharFormat, QT
 from lnc.motor import convert
 
 from .document import _insert_marked, _plain_lines, source_of
-from .formats import CANON, ORIGINAL, SOURCE, SPACE, TABLE_PAD, TABLE_ROW
+from .formats import CANON, CELL_BG, ORIGINAL, SOURCE, SPACE, TABLE_PAD, TABLE_ROW
 
 BORDER = QColor("#888888")
 HEAD_TINT = QColor(128, 128, 128, 40)  # la cabecera, como el gris de table.tabla th, en los dos temas
@@ -39,7 +39,11 @@ def table_of(block):
 
 
 def table_options(table):
-    """(cabecera, [bordes quitados de convert.TABLE_BORDERS, «anchos-…» y estilo]) de la tabla."""
+    """(cabecera, [bordes quitados de convert.TABLE_BORDERS, «anchos-…», estilo y colores]) de la tabla."""
+    from .raw_table import is_raw_table, raw_table_info
+    if is_raw_table(table):
+        info = raw_table_info(table)
+        return info[1], convert.table_kept(info[2])
     head, options = convert.table_options(table.format().property(TABLE_ROW) or "table")
     return head, convert.table_kept(options)
 
@@ -70,8 +74,12 @@ def _with_widths(options, widths):
 
 
 def column_widths(table):
-    """% de cada columna: los de sus «anchos-…» o, sin ellos, iguales."""
+    """% de cada columna: los de sus «anchos-…» (o <colgroup> en RAW_TABLE) o, sin ellos, iguales."""
+    from .raw_table import is_raw_table, parse_raw_table, raw_table_line
     cols = table.columns()
+    if is_raw_table(table):
+        cw = parse_raw_table(raw_table_line(table))["col_widths"]
+        return cw if len(cw) == cols and sum(cw) > 0 else [100 / cols] * cols
     return convert.col_widths(table_options(table)[1], cols) or [100 / cols] * cols
 
 
@@ -166,20 +174,45 @@ def cell_text(text):
 def follows_table(table):
     """¿La tabla va justo tras otra? Qt deja entre las dos un párrafo vacío que no se vuelca: sin la marca «nueva»
     en su primera fila, al recargar eran una sola tabla."""
+    from .raw_table import is_raw_table
     block = table.document().findBlock(table.firstPosition() - 1)  # el párrafo que Qt deja delante
     while block.isValid() and table_of(block) is None and not block.text().strip():
         block = block.previous()
     other = table_of(block) if block.isValid() else None
-    return other is not None and other != table
+    return other is not None and other != table and not is_raw_table(other)
+
+
+def cell_bg(cell):
+    """Color de fondo propio de la celda ('#rrggbb') o '' si usa el de la tabla."""
+    return cell.format().property(CELL_BG) or ""
+
+
+def set_cell_bg(cell, color):
+    """Fija o borra el color de fondo propio de una celda de tabla nativa."""
+    f = cell.format().toTableCellFormat()
+    clean = (color or "").strip().lower()
+    if clean and QColor(clean).isValid():
+        f.setProperty(CELL_BG, QColor(clean).name())
+    else:
+        f.clearProperty(CELL_BG)
+    cell.setFormat(f)
+
+
+def table_cell_bgs(table):
+    """[[color de cada celda]] de todas las filas de la tabla (nativa o HTML preservada)."""
+    from .raw_table import is_raw_table, raw_table_info
+    if is_raw_table(table):
+        return raw_table_info(table)[-1]
+    return [[cell_bg(cell) for cell in row_cells(table, r)] for r in range(table.rows())]
 
 
 def row_line(table, r, *, head=None):
-    """Línea de section_text de la fila r: su prefijo (cabecera, alineación de cada celda, celdas unidas y bordes) y
-    sus celdas."""
+    """Línea de section_text de la fila r: su prefijo (cabecera, alineación de cada celda, celdas unidas, colores y
+    bordes) y sus celdas."""
     editor_head, borders = table_options(table)
     if head is None:
         head = editor_head
-    cells, codes, vcodes, spans, heights = [], "", "", [], []
+    cells, codes, vcodes, spans, heights, bgs = [], "", "", [], [], []
     for cell in row_cells(table, r):
         text = "<br/>".join(t for t in (" ".join(_plain_lines(b, bare=True)) for b in cell_blocks(cell)) if t)
         cells.append(cell_text(text))
@@ -187,15 +220,21 @@ def row_line(table, r, *, head=None):
         vcodes += cell_vletter(cell)
         spans.append(cell.columnSpan())
         heights.append(cell.rowSpan())
+        bgs.append(cell_bg(cell))
     fresh = [convert.TABLE_NEW] if r == 0 and not head and follows_table(table) else []
     chosen = (fresh + borders + convert.align_options(codes) + convert.valign_options(vcodes)
-              + convert.spans_options(spans) + convert.rowspans_options(heights))
+              + convert.spans_options(spans) + convert.rowspans_options(heights)
+              + convert.cell_bgs_options(bgs))
     return convert.align_prefix(convert.table_align(head and r == 0, chosen)) + " | ".join(cells)
 
 
 def block_rows(block):
     """Tabla y filas volcadas por el párrafo, incluidas las tapadas que siguen a la suya."""
+    from .raw_table import is_raw_table
     table = table_of(block)
+    if is_raw_table(table):
+        first = table.cellAt(0, 0).firstCursorPosition().block()
+        return table, range(1) if block == first else range(0)
     cell = table.cellAt(block.position())
     r = cell.row()
     if block.position() != cell.firstPosition() or row_first(table, r).block() != block:
@@ -207,16 +246,22 @@ def block_rows(block):
 
 
 def row_lines(block):
+    from .raw_table import is_raw_table, raw_table_line
     table, rows = block_rows(block)
+    if is_raw_table(table):
+        return [raw_table_line(table)] if rows else []
     return [row_line(table, r) for r in rows]
 
 
 def row_start(block):
     """El párrafo que da la línea de block: el primero de la primera celda de su fila, o el mismo fuera de una tabla
     (la hoja web y el código cuentan líneas: en otra celda, el cursor iba a la línea de debajo)."""
+    from .raw_table import is_raw_table
     table = table_of(block)
     if table is None:
         return block
+    if is_raw_table(table):
+        return table.cellAt(0, 0).firstCursorPosition().block()
     return row_first(table, table.cellAt(block.position()).row()).block()
 
 
@@ -254,12 +299,21 @@ def table_blocks(table):
 
 
 def style_table(table):
-    """Aspecto de la tabla como en el EPUB (table.tabla de BASE_CSS): a lo ancho, columnas iguales, el gris de la
-    cabecera, el estilo (compacta, cebra, juego) y solo los bordes que no quitó (sus opciones). El borde va en cada
-    celda: con el de la tabla, Qt no deja quitar uno."""
+    """Aspecto de la tabla como en el EPUB (table.tabla de BASE_CSS): ancho, posición, colores, estilo de borde,
+    cabecera, estilo (compacta, cebra, juego), colores por celda y solo los bordes activos."""
     head, borders = table_options(table)
     style = next((o for o in borders if o in convert.TABLE_STYLES), "")
     compact, zebra, game = style == "compacta", style == "cebra", style == "juego"
+    tcolors = convert.table_colors(borders)
+    bstyle_key = convert.table_border_style(borders)
+    qt_bstyle = {
+        "borde-doble": QTextFrameFormat.BorderStyle.BorderStyle_Double,
+        "borde-punteado": QTextFrameFormat.BorderStyle.BorderStyle_Dotted,
+        "borde-discontinuo": QTextFrameFormat.BorderStyle.BorderStyle_Dashed,
+    }.get(bstyle_key, QTextFrameFormat.BorderStyle.BorderStyle_Solid)
+    bwidth = 3 if bstyle_key == "borde-doble" else 1
+    w_pct = convert.table_width(borders)
+    pos = convert.table_pos(borders)
     rows, cols = table.rows(), table.columns()
     fmt = table.format()
     fmt.setBorder(0)
@@ -269,10 +323,19 @@ def style_table(table):
     fmt.setMargin(0)
     fmt.setTopMargin(SPACE / 2)  # pegada al párrafo de arriba parecía parte de él
     fmt.setBottomMargin(SPACE)
-    fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100))
+    fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, w_pct))
+    if w_pct < 100 and pos == "pos-centro":
+        fmt.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+    elif w_pct < 100 and pos == "pos-derecha":
+        fmt.setAlignment(Qt.AlignmentFlag.AlignRight)
+    else:
+        fmt.setAlignment(Qt.AlignmentFlag.AlignLeft)
     fmt.setColumnWidthConstraints([QTextLength(QTextLength.Type.PercentageLength, w) for w in column_widths(table)])
     table.setFormat(fmt)
-    border_brush = QBrush(GAME_BORDER if game else BORDER)
+    border_col = QColor(tcolors["borde"]) if "borde" in tcolors else (GAME_BORDER if game else BORDER)
+    border_brush = QBrush(border_col)
+    custom_bg = QColor(tcolors["fondo"]) if "fondo" in tcolors else None
+    custom_fg = QColor(tcolors["texto"]) if "texto" in tcolors else None
     for r in range(rows):
         body_number = r if head else r + 1
         striped = zebra and body_number > 0 and body_number % 2 == 0
@@ -286,21 +349,29 @@ def style_table(table):
                     "Right": ("sin-derecha" if c + cell.columnSpan() == cols else "sin-verticales") in borders}
             cf = cell.format().toTableCellFormat()
             for side in _SIDES:
-                getattr(cf, f"set{side}Border")(0 if gone[side] else 1)
+                getattr(cf, f"set{side}Border")(0 if gone[side] else bwidth)
                 getattr(cf, f"set{side}BorderStyle")(QTextFrameFormat.BorderStyle.BorderStyle_None if gone[side]
-                                                     else QTextFrameFormat.BorderStyle.BorderStyle_Solid)
+                                                     else qt_bstyle)
                 getattr(cf, f"set{side}BorderBrush")(border_brush)
-            if game:
-                cf.setBackground(QBrush(GAME_HEAD if head and r == 0 else GAME_BG))
+            own_bg = cell_bg(cell)
+            if custom_fg is not None:
+                cf.setForeground(QBrush(custom_fg))
+            elif game:
                 cf.setForeground(QBrush(GAME_INK))
             else:
                 cf.clearForeground()
-                if head and r == 0:
-                    cf.setBackground(QBrush(HEAD_TINT))
-                elif striped:
-                    cf.setBackground(QBrush(ZEBRA_TINT))
-                else:
-                    cf.setBackground(QBrush())
+            if own_bg and QColor(own_bg).isValid():
+                cf.setBackground(QBrush(QColor(own_bg)))
+            elif custom_bg is not None:
+                cf.setBackground(QBrush(custom_bg))
+            elif game:
+                cf.setBackground(QBrush(GAME_HEAD if head and r == 0 else GAME_BG))
+            elif head and r == 0:
+                cf.setBackground(QBrush(HEAD_TINT))
+            elif striped:
+                cf.setBackground(QBrush(ZEBRA_TINT))
+            else:
+                cf.setBackground(QBrush())
             if compact:
                 cf.setProperty(QTextFormat.Property.FontSizeAdjustment, -1)
             else:
@@ -347,11 +418,14 @@ def _fill_row(table, r, row, placed, color):
     """Une las celdas de la fila r según row (de parse_rows) y escribe cada una; las que faltan, vacías."""
     _, options, (cells, _, _) = row
     codes, vcodes = convert.cell_aligns(options, len(cells)), convert.cell_valigns(options, len(cells))
+    bgs = convert.cell_bgs(options, len(cells))
     for n, c, span, height in placed:
         if span > 1 or height > 1:
             table.mergeCells(r, c, height, span)
-        text, code, vcode = (cells[n], codes[n], vcodes[n]) if n is not None else ("", "i", "a")
-        _fill_cell(table.cellAt(r, c), text, code, color, vcode)
+        text, code, vcode, bg = (cells[n], codes[n], vcodes[n], bgs[n]) if n is not None else ("", "i", "a", "")
+        cell = table.cellAt(r, c)
+        set_cell_bg(cell, bg)
+        _fill_cell(cell, text, code, color, vcode)
 
 
 def build_table(cursor, rows, color="#888888", remember=False):
