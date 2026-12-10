@@ -175,19 +175,33 @@ def test_pdf_caption_is_separate_from_following_prose():
 
 
 def test_pdf_two_line_caption_stays_one_caption():
-    """Un pie de dos líneas centradas es un solo pie: la segunda línea no se une a la prosa siguiente."""
-    doc = pymupdf.open()
-    page = _figure_page(doc, after=640)
-    page.insert_image(pymupdf.Rect(100, 220, 500, 580), pixmap=painted(60, 60, (30, 90, 150)),
-                      keep_proportion=False)
-    for y, text in ((601, "Mapa del valle"), (615, "y sus caminos")):
-        page.insert_text((300 - 11 * 0.6 * len(text) / 2, y), text, fontname="cour", fontsize=11)
-    path = TMP / "pie-dos-lineas.pdf"
-    doc.save(path)
-    blocks = convert.analyze(path).blocks
-    assert [(b.kind, plain(b.html), b.align) for b in blocks[2:]] == [
-        ("image", "", ""), ("p", "Mapa del valle y sus caminos", "center"),
-        ("p", "La marcha continuo al amanecer.", "")], [(b.kind, plain(b.html), b.align) for b in blocks]
+    """Un pie de dos líneas centradas es un solo pie: la segunda línea no se une a la prosa siguiente, y una palabra
+    partida por guion se junta. Un separador bajo la ilustración, o una línea con aire de párrafo, no son pie."""
+    cases = {"dos-lineas": ([(601, "Mapa del valle"), (615, "y sus caminos")], ["Mapa del valle y sus caminos"]),
+             "guion": ([(601, "Mapa del valle y sus ca-"), (615, "minos")], ["Mapa del valle y sus caminos"]),
+             "separador": ([(601, "* * *")], []),
+             "aire": ([(601, "Mapa del valle"), (625, "Al alba")], ["Mapa del valle", "Al alba"])}
+    for name, (lines, captions) in cases.items():
+        doc = pymupdf.open()
+        page = _figure_page(doc, after=650)
+        page.insert_image(pymupdf.Rect(100, 220, 500, 580), pixmap=painted(60, 60, (30, 90, 150)),
+                          keep_proportion=False)
+        for y, text in lines:
+            page.insert_text((300 - 11 * 0.6 * len(text) / 2, y), text, fontname="cour", fontsize=11)
+        for i in range(1, 7):  # prosa a 14 pt: fija el interlineado del libro
+            page.insert_text((72, 650 + 14 * i), line(f"Linea {i} de la prosa ", 60), fontname="cour", fontsize=11)
+        path = TMP / f"pie-{name}.pdf"
+        doc.save(path)
+        blocks = convert.analyze(path).blocks
+        got = [(b.kind, plain(b.html), b.align) for b in blocks[2:]]
+        got = got[:next(i for i, g in enumerate(got) if g[1].startswith("La marcha")) + 1]
+        assert got[0] == ("image", "", "") and got[-1][2] == "", (name, got)
+        if name == "separador":
+            assert got[1][0] == "break", (name, got)
+        else:
+            assert [t for k, t, a in got[1:-1] if a == "center"][:1] == captions[:1], (name, got)
+            assert [t for k, t, a in got[1:-1]] == captions, (name, got)
+
 
 def test_pdf_clipped_or_rotated_illustration_matches_page():
     """El recorte del flujo PDF y el giro de su matriz cambian lo que se ve, aunque el xref sea el mismo."""
