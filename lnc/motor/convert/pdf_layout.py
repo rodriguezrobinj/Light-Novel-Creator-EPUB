@@ -6,7 +6,7 @@ import functools
 import html
 import os
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pymupdf
@@ -653,19 +653,102 @@ def _shown(page, info):
     return pymupdf.Rect(info["bbox"]) * page.rotation_matrix
 
 
-def _image_coverage(page, infos):
-    area = page.rect
-    return sum(abs(pymupdf.Rect(i["bbox"]) & area) for i in infos) / abs(area)
+class _ImageClips(pymupdf.mupdf.FzDevice2):
+    """Lee los recortes activos sin rasterizar. MuPDF da el bbox entero en get_image_info()."""
+
+    def __init__(self):
+        super().__init__()
+        self.boxes = collections.defaultdict(collections.deque)
+        self.shapes = []
+        self.use_virtual_fill_image()
+        self.use_virtual_fill_image_mask()
+        self.use_virtual_clip_path()
+        self.use_virtual_pop_clip()
+
+    def clip_path(self, ctx, path, even_odd, ctm, scissor):
+        if not pymupdf.mupdf.ll_fz_path_is_rect(path, ctm):
+            self.shapes.append(self.m_internal.container_len)
+
+    def pop_clip(self, ctx):
+        if self.shapes and self.shapes[-1] > self.m_internal.container_len:
+            self.shapes.pop()
+
+    def fill_image(self, ctx, image, ctm, alpha, params):
+        matrix = pymupdf.Matrix(ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f)
+        box = pymupdf.Rect(0, 0, 1, 1) * matrix
+        clip = self.fz_device_current_scissor().internal()
+        self.boxes[self.key(box)].append((pymupdf.Rect(clip.x0, clip.y0, clip.x1, clip.y1), bool(self.shapes)))
+
+    def fill_image_mask(self, ctx, image, ctm, colorspace, color, alpha, params):
+        self.fill_image(ctx, image, ctm, alpha, params)
+
+    @staticmethod
+    def key(box):
+        return tuple(round(v, 2) for v in box)
 
 
-def _images(page, infos):
-    """Imágenes incrustadas de la página: [(xref, fracción de la página que cubre)], de mayor a menor."""
-    area, found = abs(page.rect), {}
+@dataclass
+class _Picture:
+    box: pymupdf.Rect
+    xrefs: frozenset
+    raw_xref: int
+    repeated: bool
+    share: float
+
+
+def _touching_strips(a, b):
+    # Re Zero 7–8: la junta puede solaparse un poco por el redondeo; los otros dos bordes se alinean.
+    return ((min(abs(a.y1 - b.y0), abs(b.y1 - a.y0)) < 2 and abs(a.x0 - b.x0) < 2 and abs(a.x1 - b.x1) < 2)
+            or (min(abs(a.x1 - b.x0), abs(b.x1 - a.x0)) < 2 and abs(a.y0 - b.y0) < 2 and abs(a.y1 - b.y1) < 2))
+
+
+def _images(page, infos, uses):
+    """Regiones visibles, de mayor a menor. Junta las tiras antes de medirlas (Re Zero 7–8)."""
+    area, pictures = abs(page.rect), []
+    if not any(abs(pymupdf.Rect(info["bbox"]) & page.rect) >= 0.002 * area for info in infos):
+        return pictures  # en páginas de prosa solo hay glifos y adornos
+    device = _ImageClips()
+    mupdf = pymupdf.mupdf
+    mupdf.fz_run_page_contents(page.this, device, mupdf.FzMatrix(), mupdf.FzCookie())
     for info in infos:
-        if info["xref"]:
-            share = abs(pymupdf.Rect(info["bbox"]) & page.rect) / area
-            found[info["xref"]] = max(found.get(info["xref"], 0), share)
-    return sorted(found.items(), key=lambda item: -item[1])
+        original = pymupdf.Rect(info["bbox"])
+        clips = device.boxes.get(device.key(original))
+        clip, shaped = clips.popleft() if clips else (page.rect, False)
+        shown = original & page.rect
+        box = shown & clip
+        if box.is_empty:
+            continue
+        matrix = pymupdf.Matrix(*info["transform"]) * page.rotation_matrix
+        rotated = matrix.a <= 0 or matrix.d <= 0 or abs(matrix.b) > 0.001 or abs(matrix.c) > 0.001
+        xref = info["xref"]
+        # Maryoku 5: el borde de la hoja corta menos de un píxel a 150 ppp. Se conserva la lámina sin la prosa.
+        clipped = (shaped or any(abs(a - b) > 0.01 for a, b in zip(box, shown))
+                   or any(abs(a - b) > 0.48 for a, b in zip(shown, original)))
+        raw = xref if not (clipped or rotated) else 0
+        repeated = uses.get(xref, 0) > 2
+        xrefs = frozenset((xref,)) if xref else frozenset()
+        while hit := next((p for p in pictures if p.repeated == repeated and _touching_strips(p.box, box)), None):
+            pictures.remove(hit)
+            box |= hit.box
+            xrefs |= hit.xrefs
+            raw = 0
+        pictures.append(_Picture(box, xrefs, raw, repeated, abs(box) / area))
+    return sorted(pictures, key=lambda p: -p.share)
+
+
+def _image_coverage(page, boxes):
+    """Área de las cajas, sin sumar dos veces un solape de la sobrecubierta de Eminence 7."""
+    if len(boxes) < 2:
+        return abs(boxes[0]) / abs(page.rect) if boxes else 0
+    edges = sorted({x for box in boxes for x in (box.x0, box.x1)})
+    area = 0
+    for left, right in zip(edges, edges[1:]):
+        end = height = 0
+        for y0, y1 in sorted((b.y0, b.y1) for b in boxes if b.x0 < right and b.x1 > left):
+            height += max(0, y1 - max(y0, end))
+            end = max(end, y1)
+        area += (right - left) * height
+    return area / abs(page.rect)
 
 
 def _ornaments(page, rows, infos, before=()):
@@ -771,25 +854,69 @@ def _extract(doc, xref):
     return _jpeg(pix, 85)
 
 
-def _illustration(images, uses):
-    """xref de la ilustración a página completa que hay bajo el texto, o None. images: de _images.
-    Una imagen usada en más de 2 páginas es un fondo decorativo."""
-    if images and images[0][1] >= 0.5 and uses[images[0][0]] <= 2:
-        return images[0][0]
+def _illustration(page, images, rows):
+    """Ilustraciones entre líneas (Re Zero 7–8) y la que lleva prosa encima (Maryoku 5)."""
+    figures, overlay = [], None
+    for picture in images:
+        if picture.share < 0.15:
+            break
+        if picture.repeated:
+            continue
+        box = picture.box
+        overlap = next((r for r in rows if box.y0 + 0.3 * r.size < r.y < box.y1 + 0.65 * r.size), None)
+        if overlap:
+            # Re Zero 6: el margen blanco de la última tira llega hasta la prosa. El blanco separa la figura.
+            top = overlap.y - overlap.size
+            band = pymupdf.Rect(box.x0, top - 2, box.x1, top)
+            if top > box.y0 + box.height * 0.8 and min(page.get_pixmap(clip=band, colorspace=pymupdf.csGRAY).samples) >= 245:
+                picture.box = pymupdf.Rect(box.x0, box.y0, box.x1, top)
+                picture.raw_xref = 0
+            else:
+                if picture is images[0] and picture.share >= 0.5:
+                    overlay = picture  # la prosa sigue abierta al cambiar de página
+                continue
+        # Las piezas superpuestas de la sobrecubierta de Eminence 7 no son ilustraciones sueltas.
+        if any(other is not picture and not other.repeated and abs(other.box & box) > 0.1 * abs(box)
+               for other in images):
+            continue
+        figures.append(picture)
+    return sorted(figures, key=lambda p: p.box.y1), overlay
+
+
+def _caption(row, box, right):
+    """Pie corto y próximo al borde de la ilustración, centrado o en cursiva."""
+    # Re Zero 7: una línea que llena la caja de prosa puede parecer centrada bajo una ilustración ancha.
+    full_line = right - row.x1 < 0.5 * row.size and row.x1 - row.x0 > 0.65 * box.width
+    if (row.starts or KEYWORDS.match(row.text) or len(row.text) > 90 or full_line
+            or not 0 < row.y - box.y1 < 2.2 * row.size):
+        return None
+    centered = abs((row.x0 + row.x1 - box.x0 - box.x1) / 2) < 0.06 * box.width
+    if row.x0 >= box.x0 - row.size and row.x1 <= box.x1 + row.size and (centered or row.italic):
+        return "center" if centered else ""
     return None
 
 
-def _render(page, crop=False):
+def _picture_image(doc, page, picture):
+    if picture.raw_xref:
+        return _extract(doc, picture.raw_xref)
+    return _render(page, clip=picture.box)
+
+
+def _render(page, crop=False, clip=None, images=None):
     """La página como JPEG. Con crop, solo la zona de la ilustración: rara vez llega al borde exacto
     de la página (medido: 0,2 a 2,8 pt) y el blanco del papel se veía como un marco. El recorte entra
     1 pt para no dejar píxeles a medias con el blanco."""
-    clip = None
     if crop:
         art = pymupdf.Rect()
         for info in page.get_image_info():
             art |= _shown(page, info) & page.rect
         if abs(art) >= 0.5 * abs(page.rect):
             clip = art + (1, 1, -1, -1)
+            if images is not None:
+                visible = pymupdf.Rect()
+                for picture in images:
+                    visible |= picture.box
+                clip &= visible  # Strange Grief 8: el margen de 1 pt ya quita el recorte del borde
     return _jpeg(page.get_pixmap(dpi=150, clip=clip), 85)
 
 

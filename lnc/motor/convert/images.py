@@ -5,6 +5,7 @@ import functools
 import hashlib
 import io
 import zlib
+from collections import defaultdict
 from pathlib import Path
 
 import pymupdf
@@ -13,6 +14,36 @@ from PIL import Image, ImageOps
 from .fonts import FONT_DIR
 from .model import BookError
 from .storage import MAX_IMAGE_PIXELS
+
+
+def _image_uses(doc):
+    """Páginas por xref y por contenido comprimido, para fondos exportados como objetos distintos (Jitsu 1)."""
+    pages, resources = defaultdict(set), {}
+    for index, page in enumerate(doc):
+        for xref, mask, width, height, bpc, space, alt, _, encoding in page.get_images():
+            pages[xref].add(index)
+            resources[xref] = width, height, bpc, space, alt, encoding, mask
+    uses = {xref: len(found) for xref, found in pages.items()}
+    sizes = defaultdict(list)
+    for xref, spec in resources.items():
+        sizes[spec[:-1]].append(xref)
+    hashes, matches = {}, defaultdict(list)
+    for spec, xrefs in sizes.items():
+        if len(xrefs) == 1:
+            continue
+        for xref in xrefs:
+            mask = resources[xref][-1]
+            for stream in (xref, mask) if mask else (xref,):
+                if stream not in hashes:
+                    data = doc.xref_stream_raw(stream)
+                    hashes[stream] = hashlib.blake2b(data, digest_size=16).digest() if data else None
+            if hashes[xref] is not None:
+                matches[spec, hashes[xref], hashes.get(mask)].append(xref)
+    for xrefs in matches.values():
+        if len(xrefs) > 1:
+            count = len(set().union(*(pages[xref] for xref in xrefs)))
+            uses.update(dict.fromkeys(xrefs, count))
+    return uses
 
 
 def _jpeg(pix, quality):
