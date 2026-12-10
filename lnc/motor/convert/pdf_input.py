@@ -299,7 +299,8 @@ def analyze(pdf_path, progress=None):
         inside_pages = [{id(r): f for r in rows if not r.heading for f in page_frames
                          if pymupdf.Point((r.x0 + r.x1) / 2, r.y - r.size * 0.35) in f}
                         for rows, page_frames in zip(pages, frames)]
-        profiles, indent_style = _document_profile(pages, body, inside_pages, toc_pages)
+        # Las dos columnas intercalan líneas y márgenes: cada columna lleva su perfil (_column_profile)
+        profiles, indent_style = _document_profile(pages, body, inside_pages, toc_pages | columns.keys())
         digests, last_boxes = {}, []
         previous_table, table_tail, table_header = None, None, None
         for i, (page, rows) in enumerate(zip(doc, pages)):
@@ -415,15 +416,32 @@ def analyze(pdf_path, progress=None):
             # Solo el primer adorno al pie abre escena en la página siguiente (Eminence 7, pág. 58).
             bottom = max((r.y for r in rows), default=0) if groups or page_tables else rows[-1].y
             end = next((j + 1 for j, (y, _) in enumerate(ornaments) if y >= bottom), len(ornaments))
-            items = collections.deque(sorted(ornaments[:end] + [(p.box.y1, p) for p in figures]
-                                             + [(t.box.y0, t) for t in page_tables], key=lambda item: item[0]))
+            # En dos columnas, una tabla o un adorno de la derecha sale entre las líneas de su columna
+            gutter = None
+            if groups and groups[1] and groups[2]:  # mitad del canal entre las dos columnas
+                gutter = (max(r.x1 for r in groups[1]) + min(r.x0 for r in groups[2])) / 2
+
+            def place(y, box):
+                if gutter is None:
+                    return 0, y
+                inner = [r.y for group in groups[1:3] for r in group]
+                top, bottom = min(inner, default=y), max(inner, default=y)
+                return (0 if box.y1 <= top else 3 if box.y0 >= bottom else 2 if box.x0 >= gutter else 1), y
+
+            def order(r):
+                return (column_profiles[id(r)][0] if groups else 0), r.y
+
+            items = collections.deque(sorted(
+                [(place(y, pymupdf.Rect(o["bbox"])), o) for y, o in ornaments[:end]]
+                + [(place(p.box.y1, p.box), p) for p in figures]
+                + [(place(t.box.y0, t.box), t) for t in page_tables], key=lambda item: item[0]))
+            figure = None  # la ilustración cuyo pie se está leyendo: un pie puede tener varias líneas
             for r in [*rows, None]:
-                figure = None
                 if r is not None and groups:
                     k, profile = column_profiles[id(r)]
                     if k != column:
                         prev, para, column = None, None, k
-                while items and (r is None or items[0][0] < r.y):
+                while items and (r is None or items[0][0] < order(r)):
                     _, item = items.popleft()
                     if isinstance(item, _Table):
                         continues = (previous_table is not None and blocks and blocks[-1] is table_tail
@@ -441,16 +459,25 @@ def analyze(pdf_path, progress=None):
                                                 rect=tuple(item["bbox"])))
                         figure = None
                     else:
-                        figure = item
+                        figure, caption_box = item, item.box
                         blocks.append(Block("image", num, image=_picture_image(doc, page, figure), rect=tuple(figure.box)))
                         prev = None
                     para = None
                 if r is None:
                     break
-                if figure is not None and (align := _caption(r, figure.box, profile.right)) is not None:
-                    blocks.append(Block("p", num, r.html, align=align, rect=_rect([r])))
+                # Un separador o un título bajo el pie no lo continúan
+                if figure is not None and (
+                        caption_box is figure.box or not (r.heading or SCENE_BREAK.fullmatch(r.text))) and (
+                        align := _caption(r, caption_box, profile.right)) is not None:
+                    if caption_box is figure.box:
+                        blocks.append(Block("p", num, r.html, align=align, rect=_rect([r])))
+                    else:  # la línea siguiente del mismo pie
+                        blocks[-1].html += " " + r.html
+                        blocks[-1].rect = _rect([blocks[-1], r])
+                    caption_box = pymupdf.Rect(figure.box.x0, figure.box.y0, figure.box.x1, r.y)
                     prev = None
                     continue
+                figure = None
                 # Las líneas en blanco nunca son separador de escena, en ningún libro: en Maryoku 2 el aire de un
                 # subtítulo salía como ❖. Solo cuentan los símbolos y los adornos
                 if SCENE_BREAK.fullmatch(r.text):  # solo símbolos: separador aunque vaya en letra de título (Mitsuha 6)

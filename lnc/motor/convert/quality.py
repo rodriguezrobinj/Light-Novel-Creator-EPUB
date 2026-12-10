@@ -70,11 +70,12 @@ def _remojibake(text):
 
 
 
-# Raya de diálogo que abre frase a media línea, tras un fin de frase: otro párrafo que el PDF unió
-DIALOGUE_INSIDE = re.compile(r"([.!?…][»”\"’)]*)\s+([—―–])\s?(?=[¡¿A-ZÁÉÍÓÚÑ])")
+# Raya de diálogo que abre frase a media línea, tras un fin de frase: otro párrafo que el PDF unió.
+# Las mismas rayas que DIALOGUE_OPEN de pdf_profile, «─» (U+2500) incluida
+DIALOGUE_INSIDE = re.compile(r"([.!?…][»”\"’)]*)\s+([—―–─])\s?(?=[¡¿A-ZÁÉÍÓÚÑ])")
 # Lo mismo en la línea del editor, con etiquetas en medio: el corte va tras el signo y sus cierres
 DIALOGUE_INSIDE_LINE = re.compile(
-    r"[.!?…][»”\"’)]*(?:</[a-z]+>)*()\s+(?=(?:<[a-z][^>]*>)*[—―–]\s?(?:<[a-z][^>]*>)*[¡¿A-ZÁÉÍÓÚÑ])")
+    r"[.!?…][»”\"’)]*(?:</[a-z]+>)*()\s+(?=(?:<[a-z][^>]*>)*[—―–─]\s?(?:<[a-z][^>]*>)*[¡¿A-ZÁÉÍÓÚÑ])")
 
 
 def _merged_dialogue(text):
@@ -82,7 +83,7 @@ def _merged_dialogue(text):
     narración. Tras otra raya o en un diálogo entre comillas, «¿eh? —Mitsuha miró…» es el narrador, correcto y
     sin forma de distinguirlo de otro hablante (Mitsuha 1: cientos de avisos falsos)."""
     found = list(DIALOGUE_INSIDE.finditer(text))
-    if text[:1] in "—―–“«\"" or not found or re.search("[—―–]", text[:found[0].start(2)]):
+    if text[:1] in "—―–─“«\"" or not found or re.search("[—―–─]", text[:found[0].start(2)]):
         return found, []
     return found, [0]
 

@@ -17,6 +17,7 @@ from tests.helpers import (
     jpeg,
     line,
     make_novel,
+    painted,
     plain,
     styled_book,
     visible_window,
@@ -78,6 +79,42 @@ def test_pdf_column_of_short_entries_keeps_each_entry_apart():
     names = [t for t in texts if t.startswith("[Nombre")]
     assert len(names) == 28 and not any(re.search(r"\. \[Nombre", t) for t in texts), texts
 
+
+
+def test_pdf_table_in_right_column_stays_in_that_column():
+    """Una tabla de la columna derecha sale entre sus líneas, no a media columna izquierda."""
+    doc = pymupdf.open()
+    content = [(65, y, line(f"Izquierda {i:02d} ", 32), 11, "cour") for i, y in enumerate(range(145, 682, 28))]
+    content += [(330, y + 2, line(f"Derecha {i:02d} ", 32), 11, "cour")
+                for i, y in enumerate(range(145, 682, 28)) if not 260 < y < 400]
+    content += [(338 + j * 100, 298 + i * 25, text, 11, "helv")
+                for i, row in enumerate((("Oro", "3"), ("Plata", "5"), ("Cobre", "9"))) for j, text in enumerate(row)]
+    page = add_page(doc, 1, content)
+    _grid(page, [330, 430, 530], [280, 305, 330, 355])
+    add_page(doc, 2, [(65, 110, "Termina el libro con este parrafo.", 11, "cour")])
+    book = _save_layout(doc, "tabla-en-columna-derecha")
+    order = [("tabla",) if b.align.startswith("table") else tuple(re.findall(r"(?:Izquierda|Derecha) \d+", plain(b.html)))
+             for b in book.blocks if b.page == 1]
+    flat = [x for item in order for x in item]
+    assert flat.index("tabla") == flat.index("Derecha 04") + 1 and "Izquierda 19" in flat[:flat.index("tabla")], flat
+
+
+def test_pdf_column_pages_stay_out_of_the_book_profile():
+    """Las dos columnas intercalan sus líneas: su margen y su interlineado no son los del libro."""
+    from lnc.motor.convert import pdf_input
+
+    seen, real = [], pdf_input._document_profile
+
+    def spy(pages, body, inside_pages, skipped):
+        seen.append(set(skipped))
+        return real(pages, body, inside_pages, skipped)
+
+    pdf_input._document_profile = spy
+    try:
+        _two_column_book("dos-columnas-perfil")
+    finally:
+        pdf_input._document_profile = real
+    assert seen and 0 in seen[0], seen
 
 def _grid(page, xs, ys):
     for x in xs:
@@ -148,6 +185,21 @@ def test_pdf_detects_a_grid_of_colored_cells():
     assert [b.html for b in tables] == ["Zona | Clima", "Norte | Frio", "Sur | Calido"]
     assert tables[0].align == table_align(True, (*BORDER_PRESETS["Ninguno"], "fondos-cccccc-cccccc"))
 
+
+
+def test_pdf_shaded_totals_row_is_not_a_header():
+    """Si la primera fila no tiene fondo y las demás sí (fila de totales), la tabla no tiene cabecera."""
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [])
+    page.draw_rect((72, 165, 312, 190), color=None, fill=(0.85, 0.85, 0.85))
+    for i, row in enumerate((("Oro y plata", "8"), ("Total", "8"))):
+        for j, text in enumerate(row):
+            page.insert_text((80 + j * 120, 158 + i * 25), text, fontsize=11)
+    _grid(page, [72, 192, 312], [140, 165, 190])
+    book = _save_layout(doc, "tabla-fila-de-totales")
+    tables = [b for b in book.blocks if b.align.startswith("table")]
+    assert [b.html for b in tables] == ["Oro y plata | 8", "Total | 8"], tables
+    assert not tables[0].align.startswith("table-head"), tables[0].align
 
 def test_pdf_borderless_table_between_prose_paragraphs():
     from lnc.motor.convert.markup import BORDER_PRESETS, TABLE_NEW, table_align
@@ -1135,6 +1187,20 @@ def test_horizontal_bar_after_a_full_line_opens_dialogue():
     paras = [convert._plain(b) for b in convert.analyze(path).blocks if b.kind == "p"]
     assert [p for p in paras if p in (first, second)] == [first, second], paras
 
+
+
+def test_question_after_closing_quote_opens_paragraph():
+    """Tras cerrar un diálogo, «¿» y «¡» abren párrafo como una mayúscula aunque la línea llene el margen."""
+    for mark in "¿¡":
+        doc = pymupdf.open()
+        quote = line("«Volveré antes que nadie», prometió al salir", 58) + ".»"
+        ask = line(f"{mark}Quién se atrevería a seguirla después de eso", 58) + ("?" if mark == "¿" else "!")
+        add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"),
+                          (72, 140, quote, 11, "cour"), (72, 154, ask, 11, "cour")])
+        path = TMP / f"pregunta-tras-dialogo-{ord(mark)}.pdf"
+        doc.save(path)
+        paras = [convert._plain(b) for b in convert.analyze(path).blocks if b.kind == "p"]
+        assert [p for p in paras if p in (quote, ask)] == [quote, ask], paras
 
 def test_wider_spacing_inside_a_letter_is_local():
     """Una carta intercalada a doble espacio conserva juntas sus líneas de 26,8 pt."""

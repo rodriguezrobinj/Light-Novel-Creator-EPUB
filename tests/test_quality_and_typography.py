@@ -422,6 +422,16 @@ def test_quality_report_flags_dialogue_merged_into_a_paragraph():
         [b.html for b in book.blocks]
 
 
+
+def test_quality_report_flags_dialogue_merged_with_box_drawing_dash():
+    """«─» (U+2500) abre diálogo en el PDF como «—»: unido tras un punto también avisa y se parte."""
+    blocks = [convert.Block("heading", 1, "Capítulo 1"), convert.Block("p", 1, "Él la miró sin decir nada. ─¿Vienes?")]
+    book = convert.Book("Libro", "", b"", blocks, [0])
+    report = [i for i in convert.quality_report(book) if i.kind == "merged"]
+    assert [(i.block, bool(i.edit)) for i in report] == [(1, True)], report
+    convert.edit_section(book, *report[0].edit)
+    assert [b.html for b in book.blocks[1:]] == ["Él la miró sin decir nada.", "─¿Vienes?"]
+
 def test_quality_report_flags_english_title_case():
     """Nageki 1: títulos en español con mayúsculas al estilo inglés («La Guarida Del Lobo Blanco») avisan y su
     arreglo pone en minúscula solo las palabras funcionales conservando cursiva y negrita; los títulos en mayúsculas,
