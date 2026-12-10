@@ -10,10 +10,10 @@ from lnc.motor import convert
 from .document import source_of
 from .formats import TABLE_ROW
 from .table_doc import (ALIGN_FLAGS, EDGE_GRIP, MIN_COLUMN_PX, _fill_row, _insert_aligned_row, _merge_row,
-                        _merge_rows, _plain_block, _with_widths, build_table, cell_bg, cell_blocks, cell_box,
-                        cell_letter, cell_text, cell_vletter, column_widths, parse_rows, row_cells, row_first,
-                        row_line, row_sources, set_cell_bg, set_row_sources, set_valign, style_table, table_blocks,
-                        table_cell_bgs, table_of, table_options)
+                        _merge_rows, _plain_block, _with_widths, build_table, cell_bg, cell_blocks, cell_border,
+                        cell_box, cell_letter, cell_text, cell_vletter, column_widths, parse_rows, row_cells,
+                        row_first, row_line, row_sources, set_cell_bg, set_cell_border, set_row_sources, set_valign,
+                        style_table, table_blocks, table_cell_bgs, table_cell_borders, table_of, table_options)
 
 
 class TableMixin:
@@ -88,10 +88,11 @@ class TableMixin:
         return blocks[0], blocks[-1], rows, head, borders, aligns, valigns, spans, heights
 
     def set_table(self, rows_data, head=True, replace=None, options=(), aligns=None, valigns=None, spans=None,
-                  heights=None, cell_bgs=None):
+                  heights=None, cell_bgs=None, cell_borders=None):
         """Pone una tabla ([[celda, …], …]) tras el párrafo del cursor o, con replace=(primer párrafo, último) de
         una, en su lugar; rows_data vacío la quita. options: bordes, anchos, estilo, colores y posición; aligns,
-        valigns: las letras de cada fila; spans/heights: uniones; cell_bgs: color de fondo de cada celda. Un deshacer."""
+        valigns: las letras de cada fila; spans/heights: uniones; cell_bgs: color de fondo de cada celda;
+        cell_borders: bordes propios por lado de cada celda. Un deshacer."""
         if not rows_data:
             if replace:
                 self.delete_table(replace)
@@ -104,7 +105,9 @@ class TableMixin:
                       + convert.valign_options(valigns[idx] if valigns else "")
                       + convert.spans_options(spans[idx] if spans else [])
                       + convert.rowspans_options(heights[idx] if heights else [])
-                      + convert.cell_bgs_options(cell_bgs[idx] if cell_bgs and idx < len(cell_bgs) else []))
+                      + convert.cell_bgs_options(cell_bgs[idx] if cell_bgs and idx < len(cell_bgs) else [])
+                      + convert.cell_borders_options(
+                          cell_borders[idx] if cell_borders and idx < len(cell_borders) else []))
             cells = [cell_text(str(c).replace("\n", " ").strip()) for c in row]
             lines.append(convert.align_prefix(convert.table_align(head and idx == 0, chosen)) + " | ".join(cells))
         cursor = self.textCursor()
@@ -112,7 +115,7 @@ class TableMixin:
         from .raw_table import is_raw_table, mutate_from_dialog, raw_table_line
         if is_raw_table(old):
             new_line = mutate_from_dialog(
-                raw_table_line(old), rows_data, head, borders, aligns, valigns, spans, heights, cell_bgs
+                raw_table_line(old), rows_data, head, borders, aligns, valigns, spans, heights, cell_bgs, cell_borders
             )
             self._replace_raw_table(old, new_line, (0, 0))
             return
@@ -590,6 +593,42 @@ class TableMixin:
         edit = QTextCursor(self.document())
         edit.beginEditBlock()
         table.setFormat(self._options_format(table, head, new_options))
+        for r in range(table.rows()):
+            for cell in row_cells(table, r):
+                if cell_border(cell):
+                    set_cell_border(cell, {})
+        style_table(table)
+        edit.endEditBlock()
+        self._table_touched(table)
+        return True
+
+    def set_cell_borders(self, edge, spec=None):
+        """Aplica spec ({style, width, color}) o restablece (edge='reset') los bordes individuales de edge
+        ('top'|'bottom'|'left'|'right'|'outer'|'inner_h'|'inner_v'|'all'|'reset') en las celdas elegidas. Un deshacer."""
+        cells = self._chosen_cells()
+        if not cells:
+            return False
+        table = table_of(cells[0].firstCursorPosition().block())
+        if table is None:
+            return False
+        coords = [(c.row(), c.column()) for c in cells]
+        from .raw_table import is_raw_table, mutate_cells_borders, raw_table_line
+        if is_raw_table(table):
+            new_line = mutate_cells_borders(raw_table_line(table), coords, edge, spec)
+            self._replace_raw_table(table, new_line, coords[0])
+            return True
+        rects, bmap = [], {}
+        for r in range(table.rows()):
+            for cell in row_cells(table, r):
+                rc = (r, cell.column())
+                rects.append((r, cell.column(), cell.rowSpan(), cell.columnSpan()))
+                bmap[rc] = cell_border(cell)
+        convert.apply_selection_borders(rects, bmap, set(coords), edge, spec)
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        for r in range(table.rows()):
+            for cell in row_cells(table, r):
+                set_cell_border(cell, bmap.get((r, cell.column()), {}))
         style_table(table)
         edit.endEditBlock()
         self._table_touched(table)

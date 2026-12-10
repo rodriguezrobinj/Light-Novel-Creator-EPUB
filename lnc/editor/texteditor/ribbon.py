@@ -604,6 +604,29 @@ class RibbonMixin:
         bstyle_menu = borders_menu.addMenu("Estilo de borde")
         for code, label in (("", "Sólido"), *convert.TABLE_BORDER_STYLES.items()):
             bstyle_menu.addAction(label, lambda b=code: self.on_sheet(lambda: self.sheet.set_table_border_style(b)))
+        cell_b_menu = borders_menu.addMenu("Celdas elegidas")
+        for label, edge, spec in (
+            ("Sin borde arriba", "top", {"style": "none"}),
+            ("Sin borde abajo", "bottom", {"style": "none"}),
+            ("Sin borde izquierda", "left", {"style": "none"}),
+            ("Sin borde derecha", "right", {"style": "none"}),
+            ("Sin bordes (selección)", "all", {"style": "none"}),
+        ):
+            cell_b_menu.addAction(label, lambda e=edge, s=spec: self.on_sheet(lambda: self.sheet.set_cell_borders(e, s)))
+        cell_b_menu.addSeparator()
+        for label, edge, spec in (
+            ("Borde arriba (sólido)", "top", {"style": "solid", "width": 1, "color": ""}),
+            ("Borde abajo (sólido)", "bottom", {"style": "solid", "width": 1, "color": ""}),
+            ("Borde abajo (doble)", "bottom", {"style": "double", "width": 3, "color": ""}),
+            ("Borde exterior", "outer", {"style": "solid", "width": 1, "color": ""}),
+            ("Todos los bordes", "all", {"style": "solid", "width": 1, "color": ""}),
+        ):
+            cell_b_menu.addAction(label, lambda e=edge, s=spec: self.on_sheet(lambda: self.sheet.set_cell_borders(e, s)))
+        cell_b_menu.addSeparator()
+        cell_b_menu.addAction("Restablecer bordes de la selección",
+                              lambda: self.on_sheet(lambda: self.sheet.set_cell_borders("reset")))
+        borders_menu.addSeparator()
+        borders_menu.addAction("Bordes individuales…", lambda: self.table_dialog(borders_tab=True))
         self.table_style_btn, self.table_style_menu = menu_tool(
             "Estilo", "Aspecto visual, ancho y posición de la tabla en la hoja y en el EPUB", [], icon="style")
         style_group = QActionGroup(self.table_style_menu)

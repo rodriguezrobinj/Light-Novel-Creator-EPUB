@@ -44,6 +44,7 @@ RAW_TABLE = _USER + 22     # tabla HTML/CSS preservada (<table …>…): su lín
 RAW_CELLS = _USER + 23     # mapa de celdas de RAW_TABLE para actualizar texto editado sin perder estilos
 CELL_BG = _USER + 24       # celda de tabla nativa: color de fondo propio ('#rrggbb')
 IMG_ALIGN = _USER + 25     # párrafo de imagen: 'left', 'right', 'justify' o '' (centrada)
+CELL_BORDER = _USER + 26   # celda de tabla nativa: bordes propios por lado (convert.encode_cell_border)
 LINK_COLOR = "#2a62c8"  # enlaces en la hoja, como en Word; TextEditor pone el azul del tema
 NOTE = convert.NOTE_MARK  # la de convert: con «[Arco 2]» dentro se pintaba solo hasta su «]»
 THUMB = 160  # alto de las miniaturas de ilustración en la hoja, en píxeles

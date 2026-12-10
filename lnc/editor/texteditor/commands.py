@@ -237,12 +237,13 @@ class CommandsMixin:
         self.web.setFocus()
         return None
 
-    def table_dialog(self, existing=None, synced=False):
+    def table_dialog(self, existing=None, synced=False, borders_tab=False):
         """Editor visual de tablas (tables.show): crea una tabla nueva o edita la tabla donde está el cursor."""
         if self.web_on and not existing and not synced:  # el cursor de la web, a la hoja de Qt: así ve su tabla
-            self.web_to_sheet(lambda: self.table_dialog(synced=True))
+            self.web_to_sheet(lambda: self.table_dialog(synced=True, borders_tab=borders_tab))
             return
-        tables.show(self, existing or self.sheet.table_at())
+        tables.show(self, existing or self.sheet.table_at(),
+                    start_tab=1 if borders_tab else 0, start_border_scope=1 if borders_tab else 0)
         self.update_tools()
 
     def frame_dialog(self, existing=None, synced=False):

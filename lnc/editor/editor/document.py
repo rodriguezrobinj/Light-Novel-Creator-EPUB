@@ -260,14 +260,14 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
     de su fila} de los títulos. objects=False: "[Ilustración N]" queda como texto (pegado de fuera)."""
     frames = {} if raw else _frame_runs(list(lines))
     before = None  # estilo de lista de la línea anterior: las seguidas del mismo estilo son una sola lista
-    lines, done, fresh = list(lines), -1, False
+    lines, done, fresh, last_table = list(lines), -1, False, None
     for i, (k, line) in enumerate(lines):
         if i <= done:  # fila de una tabla ya puesta
             continue
         if not raw and convert.is_raw_table(line):
             from . import raw_table, table_doc
             if table_doc.table_of(cursor.block()) is None:
-                raw_table.build_raw_table(cursor, k, line, color, remember)
+                last_table = raw_table.build_raw_table(cursor, k, line, color, remember)
                 before, fresh = None, True
                 continue
         if not raw and convert.split_prefix(line)[0].startswith("<tabla"):
@@ -279,7 +279,7 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
                     if not next_align.startswith("table") or convert.table_starts(next_align):
                         break
                     done += 1
-                table_doc.build_table(cursor, lines[i:done + 1], color, remember)
+                last_table = table_doc.build_table(cursor, lines[i:done + 1], color, remember)
                 before, fresh = None, True  # el párrafo de detrás de la tabla, para la línea siguiente
                 continue
         bare = line.strip()
@@ -331,6 +331,15 @@ def insert_lines(cursor, lines, pictures, remember=False, raw=False, color="#888
                 f.setProperty(BOOK_LOOK, True)
                 shape_format(f, shape)
             cursor.setBlockFormat(f)
+            if framed:
+                from . import table_doc
+                if last_table is not None:
+                    table_doc.sync_table_margins(last_table)
+                cur_b = cursor.block()
+                for nb in (cur_b.previous(), cur_b.next()):
+                    if nb.isValid() and (tbl := table_doc.table_of(nb)) is not None and tbl != last_table:
+                        table_doc.sync_table_margins(tbl)
+        last_table = None
         if listed:
             group = cursor.block().previous().textList() if listed == before else None
             if group is not None:

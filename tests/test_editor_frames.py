@@ -532,3 +532,63 @@ def test_frame_glow_follows_brillo_and_dark_mode_keeps_frames():
 
     for dark_css in (webview.DARK, webview.SHEET_DARK):
         assert ":not(.marco):not(.marco *)" in dark_css
+
+
+def test_frame_above_and_below_table_keeps_spacing_in_sheet():
+    """Un recuadro encima o debajo de una tabla (nativa o Word HTML) deja separación visual con el borde de la tabla
+    al cargarlo, crearlo con set_frame_box/set_frame, quitarlo o deshacer, sin marcar la tabla como cambiada."""
+    from PySide6.QtGui import QTextCursor
+    from lnc.editor.editor.table_doc import cell_box
+
+    sheet = visual_sheet([
+        (0, "Párrafo arriba"),
+        (1, "<tabla cabecera juego>Atributo | Valor"),
+        (2, "<tabla juego>Nivel | 42"),
+    ])
+    sheet.resize(600, 420)
+    doc = sheet.document()
+    doc.setTextWidth(500)
+    tbl = editor.table_of(doc.findBlockByNumber(1))
+    assert tbl is not None
+    assert tbl.format().topMargin() == editor.SPACE / 2
+
+    # Crear un recuadro justo encima de la tabla (como desde el diálogo «Recuadro…»)
+    sheet.setTextCursor(QTextCursor(doc.findBlockByNumber(0)))
+    sheet.set_frame_box(["NT: Nota del traductor encima de la tabla."], kind="nota")
+    frame_blk = doc.findBlockByNumber(1)
+    tbl = editor.table_of(doc.findBlockByNumber(2))
+    assert tbl is not None
+    assert tbl.format().topMargin() == editor.FRAME_PAD + editor.SPACE
+    frame_bottom = frame_blk.layout().position().y() + frame_blk.layout().boundingRect().height() + editor.FRAME_PAD / 2
+    table_top_border = cell_box(tbl.cellAt(0, 0)).top() - editor.TABLE_PAD / 2
+    assert table_top_border - frame_bottom >= 14, (frame_bottom, table_top_border)
+    assert all(editor.table_of(b) is None for b in sheet.changed_blocks())
+
+    # Quitar el recuadro o deshacer devuelve el margen normal de la tabla
+    sheet.undo()
+    tbl = editor.table_of(doc.findBlockByNumber(1))
+    assert tbl.format().topMargin() == editor.SPACE / 2
+
+    # Cargar recuadros tanto encima como debajo de una tabla nativa y de una RAW_TABLE
+    raw_tbl = '<table class="lnc-word" style="border-collapse: collapse; width: 100%"><tbody><tr><td style="border: 1px solid #888888">A</td></tr></tbody>'
+    sheet2 = visual_sheet([
+        (0, "<marco nota>Encima nativa"),
+        (1, "<tabla cabecera>A | B"),
+        (2, "<tabla>C | D"),
+        (3, "<marco nota>Entre tablas"),
+        (4, raw_tbl),
+        (5, "<marco nota>Debajo raw"),
+    ])
+    doc2 = sheet2.document()
+    seen_tables, b = [], doc2.firstBlock()
+    while b.isValid():
+        t = editor.table_of(b)
+        if t is not None and (not seen_tables or seen_tables[-1] != t):
+            seen_tables.append(t)
+        b = b.next()
+    assert len(seen_tables) == 2
+    for t in seen_tables:
+        assert t.format().topMargin() == editor.FRAME_PAD + editor.SPACE
+        assert t.format().bottomMargin() == editor.FRAME_PAD + editor.SPACE
+    assert sheet2.changed_blocks() == []
+

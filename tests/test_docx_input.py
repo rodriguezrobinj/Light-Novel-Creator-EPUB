@@ -852,5 +852,137 @@ def test_changes_styled_tables_dialog_row_heights_and_dark_highlights():
         assert "color: #1a1a1a !important;" in css
 
 
+def test_individual_table_borders_markup_sheet_dialog_raw_and_epub():
+    """Los bordes individuales por celda y lado se editan desde el diálogo «Editar tabla» y desde la hoja, sincronizan
+    el lado vecino en border-collapse y se conservan en hoja Qt, código HTML, hoja web, tablas Word y EPUB."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QTextCursor, QTextFrameFormat
+    from PySide6.QtWidgets import QTableWidgetSelectionRange
+    from lnc.editor import websheet
+    from lnc.editor.texteditor import tables
+
+    # 1. Codificación y decodificación canónica (incluidos colores que empiezan por 1-4 sin grosor)
+    spec_row = [
+        {"top": {"style": "none"}, "bottom": {"style": "double", "width": 3, "color": "#ffd700"}},
+        {"left": {"style": "dashed", "width": 2, "color": "#112233"}, "right": {"style": "solid", "color": "#223344"}},
+    ]
+    opts = convert.cell_borders_options(spec_row)
+    assert opts == ["bordes-t0_bd3ffd700-lg2112233_rs223344"]
+    decoded = convert.cell_borders(opts, 2)
+    assert decoded[0]["top"] == {"style": "none", "width": 0, "color": ""}
+    assert decoded[0]["bottom"] == {"style": "double", "width": 3, "color": "#ffd700"}
+    assert decoded[1]["left"] == {"style": "dashed", "width": 2, "color": "#112233"}
+    assert decoded[1]["right"] == {"style": "solid", "width": 0, "color": "#223344"}
+
+    # 2. Edición directa desde la hoja Qt (sincronización del lado compartido y deshacer)
+    sheet = helpers.visual_sheet([
+        (0, "# Capítulo 1"),
+        (1, "<tabla cabecera juego>Atributo | Valor"),
+        (2, "<tabla juego>Nombre | Kaito"),
+        (3, "<tabla juego>Nivel | 42"),
+    ])
+    tbl = editor.table_of(sheet.document().findBlockByNumber(1))
+    assert tbl is not None
+    sheet.setTextCursor(tbl.cellAt(0, 0).firstCursorPosition())
+    assert sheet.set_cell_borders("bottom", {"style": "double", "width": 3, "color": "#ffd700"})
+    cf00 = tbl.cellAt(0, 0).format().toTableCellFormat()
+    cf10 = tbl.cellAt(1, 0).format().toTableCellFormat()
+    cf01 = tbl.cellAt(0, 1).format().toTableCellFormat()
+    assert cf00.bottomBorderStyle() == QTextFrameFormat.BorderStyle.BorderStyle_Double
+    assert cf00.bottomBorderBrush().color().name() == "#ffd700"
+    assert cf10.topBorderStyle() == QTextFrameFormat.BorderStyle.BorderStyle_Double
+    assert cf10.topBorderBrush().color().name() == "#ffd700"
+    assert cf01.bottomBorderStyle() == QTextFrameFormat.BorderStyle.BorderStyle_Solid
+
+    dumped = sheet.content()
+    assert "bordes-bd3ffd700" in dumped and "bordes-td3ffd700" in dumped
+    assert editor.from_code(editor.to_code(dumped)) == dumped
+    ws_html = websheet.page(dumped.split("\n\n"), {})
+    assert "border-bottom: 3px double #ffd700" in ws_html and "border-top: 3px double #ffd700" in ws_html
+
+    # Deshacer devuelve el borde anterior
+    sheet.undo()
+    assert tbl.cellAt(0, 0).format().toTableCellFormat().bottomBorderStyle() == QTextFrameFormat.BorderStyle.BorderStyle_Solid
+
+    # 3. Diálogo «Editar tabla» -> pestaña «Bordes» -> «Celdas elegidas» (selección múltiple, ocultar un lado, EPUB)
+    blocks = [
+        convert.Block("heading", 1, "Capítulo 1"),
+        convert.Block("p", 1, "Atributo | Valor", align="table-head:juego"),
+        convert.Block("p", 1, "Nombre | Kaito", align="table:juego"),
+        convert.Block("p", 1, "Nivel | 42", align="table:juego"),
+    ]
+    root, _win, ed = helpers.editor_on(blocks, [0])
+    try:
+        t = editor.table_of(ed.sheet.document().findBlockByNumber(1))
+        assert t is not None
+        ed.sheet.setTextCursor(t.cellAt(0, 0).firstCursorPosition())
+
+        def edit_borders():
+            dlg = ed.table_window
+            p = dlg.parts
+            p["props_tabs"].setCurrentIndex(1)
+            p["set_border_scope"](1)
+            g = p["table"]
+            # Fila 0 entera -> borde inferior doble dorado
+            g.setCurrentCell(0, 0)
+            g.setRangeSelected(QTableWidgetSelectionRange(0, 0, 0, 1), True)
+            assert p["border_edge_btns"]["inner_v"].isEnabled()
+            assert not p["border_edge_btns"]["inner_h"].isEnabled()
+            p["cell_border_style"].setCurrentIndex(p["cell_border_style"].findData("double"))
+            p["pick_cell_border_color"]("#ffd700")
+            p["apply_cell_border"]("bottom")
+            # Solo celda (2, 0) -> ocultar borde derecho (también oculta el izquierdo de (2, 1))
+            g.clearSelection()
+            g.setCurrentCell(2, 0)
+            p["apply_cell_border"]("right", {"style": "none"})
+            dlg.accept()
+
+        QTimer.singleShot(60, edit_borders)
+        tables.show(ed, ed.sheet.table_at(), start_tab=1, start_border_scope=1)
+        out_text = ed.sheet.content()
+        assert "bordes-bd3ffd700-bd3ffd700" in out_text
+        assert "bordes-td3ffd700-td3ffd700" in out_text
+        assert "bordes-r0-l0" in out_text
+
+        # Exportar a EPUB válido con los bordes individuales en el XHTML
+        book = convert.Book("Libro", "", b"", [convert.Block("heading", 1, "Capítulo 1")], [0])
+        convert.edit_section(book, 0, 1, out_text, exact=True)
+        out_epub = TMP / "tabla_bordes_individuales.epub"
+        convert.write_epub(book, [(0, "Capítulo 1")], out_epub)
+        assert convert.check_epub(out_epub) == []
+        with zipfile.ZipFile(out_epub) as z:
+            xhtml = "\n".join(z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith(".xhtml"))
+        assert "border-bottom: 3px double #ffd700" in xhtml
+        assert "border-top: 3px double #ffd700" in xhtml
+        assert "border-right: 0" in xhtml and "border-left: 0" in xhtml
+
+        # 4. RAW_TABLE (Word HTML) conserva y edita bordes individuales desde el diálogo
+        raw_line = (
+            '<table class="lnc-word" style="border-collapse: collapse; width: 100%">'
+            '<tbody><tr>'
+            '<td style="padding: 4px; border: 1px solid #888888; border-bottom: 2px dashed #cc3333">A</td>'
+            '<td style="padding: 4px; border: 1px solid #888888">B</td>'
+            '</tr><tr>'
+            '<td style="padding: 4px; border: 1px solid #888888; border-top: 2px dashed #cc3333">C</td>'
+            '<td style="padding: 4px; border: 1px solid #888888">D</td>'
+            '</tr></tbody>'
+        )
+        ed.sheet.set_content([(0, "# Capítulo 1"), (1, raw_line)], {})
+        rt = editor.table_of(ed.sheet.document().findBlockByNumber(1))
+        assert rt is not None and editor.is_raw_table(rt)
+        cbs = editor.table_cell_borders(rt)
+        assert cbs[0][0]["bottom"] == {"style": "dashed", "width": 2, "color": "#cc3333"}
+        assert cbs[1][0]["top"] == {"style": "dashed", "width": 2, "color": "#cc3333"}
+        ed.sheet.setTextCursor(rt.cellAt(0, 1).firstCursorPosition())
+        assert ed.sheet.set_cell_borders("left", {"style": "none"})
+        raw_after = ed.sheet.content()
+        assert "border-left: 0" in raw_after and "border-right: 0" in raw_after
+        assert "border-bottom: 2px dashed #cc3333" in raw_after
+    finally:
+        ed.win.done(0)
+        root.destroy()
+
+
+
 
 

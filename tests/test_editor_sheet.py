@@ -2931,3 +2931,96 @@ def test_table_dialog_cell_with_angle_text_is_painted():
     inked = sum(1 for x in range(img.width()) for y in range(img.height()) if img.pixelColor(x, y).lightness() < 100)
     grid.close()
     assert inked > 30, inked
+
+
+def test_table_dialog_tall_cells_expand_and_inline_editor_hides_html():
+    """«Editar tabla»: celdas con mucho texto crecen sin recortarse (incluso por encima de 260 px y con el padding del
+    tema) y al editar una celda se abre un editor enriquecido que nunca enseña código HTML y conserva colores/formato."""
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QStyleOptionViewItem
+
+    from lnc.editor import editor
+    from lnc.editor.texteditor import rich_inline, tables
+
+    skills = (
+        '<span style="color: #ffd700"><b>◆ Lectura Instantánea (Rango S)</b></span><br/>'
+        '<span style="color: #c8d6e5">◆ Barrera de Tinta Astral (Nv. 8)</span><br/>'
+        '<span style="color: #88ccff"><i>◆ Invocación de Códice Sellado</i></span>'
+    )
+    huge = "<br/>".join(f"Línea {i}: descripción extensa de habilidad para superar 260 píxeles sin cortes." for i in range(1, 18))
+    B = convert.Block
+    root, window, ed = editor_on([
+        B("heading", 1, "Capítulo 1"),
+        B("p", 1, "Atributo | Valor", align="table-head:juego"),
+        B("p", 1, f"Habilidades activas | {skills}", align="table:juego"),
+        B("p", 1, f"Historial largo | {huge}", align="table:juego"),
+    ], [0], dark=True)
+    try:
+        tbl = editor.table_of(ed.sheet.document().findBlockByNumber(1))
+        assert tbl is not None
+        ed.sheet.setTextCursor(tbl.cellAt(0, 0).firstCursorPosition())
+        seen = {}
+
+        def drive():
+            dlg = ed.table_window
+            try:
+                grid = dlg.parts["table"]
+                dlg.parts["fit_rows"]()
+                opt = QStyleOptionViewItem()
+                opt.widget = grid
+                opt.font = grid.font()
+                delegate = grid.itemDelegate()
+                # 1. Altura real: la fila de 3 líneas tiene espacio de sobra tras el padding del tema, y la larga supera 260 px
+                h_inset, v_inset = delegate._text_insets(opt)
+                idx_skills = grid.model().index(1, 1)
+                col_w = grid.columnWidth(1)
+                doc_skills = delegate._build_doc(skills, grid.font(), grid.item(1, 1).textAlignment(), col_w - h_inset)
+                seen["skills_row_h"] = grid.rowHeight(1)
+                seen["skills_needed"] = doc_skills.size().height() + v_inset
+                assert grid.rowHeight(1) >= seen["skills_needed"], seen
+                seen["huge_row_h"] = grid.rowHeight(2)
+                assert grid.rowHeight(2) > 260, seen
+
+                # 2. Al editar la celda de habilidades, aparece texto enriquecido (sin <span/<b>/<i>/<br/>)
+                grid.setCurrentCell(1, 1)
+                grid.editItem(grid.item(1, 1))
+                cell_ed = delegate.active_editor()
+                assert isinstance(cell_ed, rich_inline.RichInlineEdit), type(cell_ed)
+                plain = cell_ed.toPlainText()
+                seen["plain"] = plain
+                for tag in ("<span", "<b>", "</b>", "<i>", "</i>", "<br"):
+                    assert tag not in plain, plain
+                assert "Lectura Instantánea (Rango S)" in plain and "Invocación de Códice Sellado" in plain, plain
+
+                # 3. Editar dentro de la celda: Mayús+Intro añade salto y botón N da negrita sin mostrar <b>
+                cur = cell_ed.textCursor()
+                cur.movePosition(QTextCursor.MoveOperation.End)
+                cell_ed.setTextCursor(cur)
+                QTest.keyClick(cell_ed, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+                cur = cell_ed.textCursor()
+                cur.insertText("Nueva línea")
+                dlg.parts["bold"]()  # sobre el editor activo: no lo cierra ni mete «<b>» literal
+                assert delegate.active_editor() is cell_ed
+                assert "<b>" not in cell_ed.toPlainText()
+                assert grid.rowHeight(1) >= seen["skills_row_h"]
+
+                # Intro confirma el cambio y cierra el editor conservando colores y añadiendo <br/>
+                QTest.keyClick(cell_ed, Qt.Key.Key_Return)
+                seen["saved_cell"] = grid.item(1, 1).text()
+                assert "color: #ffd700" in seen["saved_cell"] and "color: #88ccff" in seen["saved_cell"], seen["saved_cell"]
+                assert "<br/>" in seen["saved_cell"] and "Nueva línea" in seen["saved_cell"], seen["saved_cell"]
+                dlg.parts["ok"].click()
+            except Exception as exc:
+                seen["err"] = exc
+                dlg.reject()
+
+        QTimer.singleShot(80, drive)
+        tables.show(ed, ed.sheet.table_at())
+        assert "err" not in seen, seen.get("err")
+        dumped = ed.sheet.content()
+        assert "Nueva línea" in dumped and "color: #ffd700" in dumped, dumped
+    finally:
+        ed.win.done(0)
+        window.close()
