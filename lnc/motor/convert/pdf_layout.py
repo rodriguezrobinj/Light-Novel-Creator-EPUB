@@ -21,7 +21,7 @@ from .sections import SUBPART
 BAND = 0.12     # franja superior/inferior (fracción de la altura) donde viven encabezados y pies
 REPEAT = 0.30   # fracción de páginas en que una línea debe repetirse para ser encabezado o pie
 KEYWORDS = re.compile(
-    r"(cap[ií]tulo|pr[oó]logo|ep[ií]logo|interludio|historia paralela|palabras de cierre"
+    r"(cap[ií]tulo|pr[oó]logo|ep[ií]logo|interludio|historia paralela|palabras (?:de cierre|del autor)"
     r"|extra|parte|chapter|prologue|epilogue|afterword|interlude)\b", re.I)
 TOC_TITLE = re.compile(r"(contenidos?|[ií]ndice|tabla de contenidos?|contents|table of contents):?", re.I)
 # "..... 12", "---- Pág. 54", "..... - 20 -" (Mitsuha 7 y 11, Bell T), ". . . . 219" (el «Contenido» de write_pdf, Maryoku 1 A5)
@@ -59,6 +59,7 @@ def _ref(s, spans):
 def _row(spans):
     spans.sort(key=lambda s: s["origin"][0])
     texts, parts = [], []
+    italic, native_word = True, None
     for k, (prev, s) in enumerate(zip([None] + spans, spans)):
         t = BAD_XML.sub("", s["text"])
         if s.get("ref"):  # fuera del texto plano: no cuenta para títulos ni párrafos
@@ -67,46 +68,138 @@ def _row(spans):
         if k == len(spans) - 1 and t.rstrip().endswith(SOFT_HYPHEN):
             t = t.rstrip()[:-1] + "-"
         t = t.replace(SOFT_HYPHEN, "")
+        if not texts:
+            native_word = s.get("lead_word")
         # Espacio solo si hay hueco visible: un cambio de fuente dentro de "<i>hola</i>," no lo lleva.
-        if (texts and not texts[-1].endswith(" ") and not t.startswith(" ")
+        if (texts and not texts[-1][0].endswith(" ") and not t.startswith(" ")
                 and s["bbox"][0] - prev["bbox"][2] > s["size"] * 0.15):
-            texts.append(" ")
+            texts.append((" ", s["bbox"][0] - prev["bbox"][2]))
             parts.append(" ")
-        texts.append(t)
+        texts.append((t, s["bbox"][2] - s["bbox"][0]))
         part = s.get("icon") or html.escape(t, quote=False)
         if _italic(s):
             part = f"<i>{part}</i>"
+        elif not s.get("icon"):
+            italic = False
         if _bold(s):
             part = f"<b>{part}</b>"
         parts.append(part)
     main = max(spans, key=lambda s: len(s["text"].strip()))
-    return Row(" ".join("".join(texts).split()), "".join(parts).strip(),
+    raw = "".join(t for t, _ in texts)
+    # Calibri (Megami 1): «Demonio» es más ancho que el promedio del span.
+    word = re.match(r'\s*[—–«“"「]*\s*\S+', raw)
+    lead, offset = 0.0, 0
+    if word and native_word and word[0].strip() == native_word[4]:
+        lead = native_word[2] - native_word[0]
+    elif word:  # un cambio de fuente puede partir la palabra en dos líneas de MuPDF
+        for t, width in texts:
+            if t:
+                lead += width * min(len(t), word.end() - offset) / len(t)
+            offset += len(t)
+            if offset >= word.end():
+                break
+    return Row(" ".join(raw.split()), "".join(parts).strip(),
                spans[0]["bbox"][0], spans[-1]["bbox"][2], spans[0]["origin"][1],
-               round(main["size"], 1), all(_bold(s) for s in spans))
+               round(main["size"], 1), all(_bold(s) for s in spans), lead=lead, italic=bool(raw) and italic)
 
 
-def _rows(page, infos):
+CAP_DECOR = ' \t«»“”‘’"\'「」—–-'
+
+
+def _initial(text):
+    letters = text.strip(CAP_DECOR)
+    return 1 <= len(letters) <= 2 and letters.isalpha()
+
+
+def _beside_initial(cap_right, left, size):
+    return -0.2 * size <= left - cap_right <= size
+
+
+def _append_rows(rows, group, cap_spans):
+    row = _row(group)
+    rows.append(row)
+    if cap_spans is not None and len(group) > 1:
+        first, second = group[:2]
+        # Mitsuha: conserva la fila completa hasta comprobar que la letra grande acompaña al cuerpo.
+        if (first["size"] >= 1.8 * second["size"] and _initial(first["text"])
+                and _beside_initial(first["bbox"][2], second["bbox"][0], second["size"])):
+            cap_spans[id(row)] = group
+
+
+def _rows(page, infos, cap_spans=None):
     """Agrupa los spans por línea base: el texto justificado parte una línea en varios spans.
     Las líneas que no van en horizontal se saltan: son el encabezado y el pie de una página girada
     para una ilustración apaisada (Re Zero 6), que quedarían en mitad de la página como títulos.
     Sin TEXT_PRESERVE_IMAGES: el dict copiaba los bytes de cada imagen y aquí solo cuenta el texto (Maryoku 1: 1,5 s)."""
     flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-    spans = [s for b in page.get_text("dict", flags=flags)["blocks"] for line in b.get("lines", [])
-             if abs(line["dir"][0]) > 0.9 for s in line["spans"] if BAD_XML.sub("", s["text"]).strip()]
+    textpage = page.get_textpage(flags=flags)
+    first_words = {(w[5], w[6]): w for w in textpage.extractWORDS() if w[7] == 0}
+    spans = []
+    for block in textpage.extractDICT()["blocks"]:
+        for i, line in enumerate(block.get("lines", [])):
+            if abs(line["dir"][0]) <= 0.9:
+                continue
+            line_spans = [s for s in line["spans"] if BAD_XML.sub("", s["text"]).strip()]
+            if line_spans:
+                line_spans[0]["lead_word"] = first_words.get((block["number"], i))
+                spans.extend(line_spans)
     spans = [_ref(s, spans) if REF.fullmatch(s["text"].strip()) else s for s in spans]
     for s in spans:
         if "symbol" in s["font"].lower():
             s["text"] = s["text"].translate(SYMBOL_FONT)
     _inline_glyphs(page, spans, infos)
     rows, group = [], []
+    largest = 0
     for s in sorted(spans, key=lambda s: s["origin"][1]):
-        if group and abs(s["origin"][1] - group[0]["origin"][1]) > 2:
-            rows.append(_row(group))
+        # Una línea de letra grande tolera más desnivel sin arrastrar llamadas ni filas pequeñas.
+        tolerance = max(1.5, min(6, 0.25 * min(largest, s["size"])))
+        if group and s["origin"][1] - group[0]["origin"][1] > tolerance:
+            _append_rows(rows, group, cap_spans)
             group = []
+        largest = max(largest, s["size"]) if group else s["size"]
         group.append(s)
     if group:
-        rows.append(_row(group))
+        _append_rows(rows, group, cap_spans)
     return rows
+
+
+def _join_drop_caps(rows, body, cap_spans):
+    """La línea base de la capitular puede quedar debajo de la primera línea del párrafo."""
+    removed = set()
+    for i, row in enumerate(rows):
+        group = cap_spans.pop(id(row), None)
+        if group and group[0]["size"] >= 1.8 * body:
+            cap, suffix = _row(group[:1]), _row(group[1:])
+            if abs(suffix.size - body) >= 0.5 or not suffix.text:
+                continue
+        elif row.size >= 1.8 * body and _initial(row.text):
+            cap, suffix = row, None
+        else:
+            continue
+        nearby = rows[max(0, i - 4):i] + ([suffix] if suffix else []) + rows[i + 1:i + 5]
+        inset = [r for r in nearby if (abs(r.size - body) < 0.5 and not r.drop_cap and r.text
+                 and _beside_initial(cap.x1, r.x0, body) and cap.y - cap.size <= r.y <= cap.y + body * 0.4)]
+        if not inset:
+            continue
+        first, *rest = sorted(inset, key=lambda r: r.y)
+        # El hueco junto a la capitular distingue «E» + «ra» de una inicial que va sola.
+        gap = first.x0 - cap.x1
+        word_continues = gap < body * (0.5 if first.text[:1].islower() else 0.1)
+        space = "" if word_continues else " "
+        cap_box = _rect([cap, first])
+        first.text = cap.text + space + first.text
+        first.html = cap.html + space + first.html
+        first.lead = first.x0 - cap.x0 + first.lead if word_continues else cap.x1 - cap.x0
+        first.box = cap_box
+        first.x0 = cap.x0
+        first.drop_cap = True
+        for r in rest:
+            r.cap_inset = True
+        if suffix is None:
+            removed.add(i)
+        else:
+            rows[i] = suffix
+    return [r for i, r in enumerate(rows) if i not in removed] if removed else rows
 
 
 def _footnotes(rows, body, height):
@@ -251,7 +344,7 @@ def _join_labels(rows):
             # marcan "Capitulo 1" y, en el nivel 2, su nombre (Re Zero 3). "Parte 1" no es un nombre.
             # El hueco se mide con la letra mayor: entre líneas base crece con la de abajo (Making Magic: «Chapter 3»
             # en 11 pt y el nombre en 16,5, 27 pt más abajo)
-            if (len(nxt.text) > 120 or not (nxt.bold or nxt.heading) or (nxt.starts and names)
+            if (len(nxt.text) > 120 or _initial(nxt.text) or not (nxt.bold or nxt.heading) or (nxt.starts and names)
                     or SUBPART.fullmatch(nxt.text.strip())
                     or nxt.y - last.y >= 2.2 * max(last.size, nxt.size)
                     or (names and abs(nxt.size - names[0].size) >= 0.5)):

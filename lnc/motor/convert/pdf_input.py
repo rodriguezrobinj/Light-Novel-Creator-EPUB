@@ -32,9 +32,11 @@ from .pdf_layout import (
     _image_coverage,
     _image_info,
     _images,
+    _initial,
     _is_heading,
     _is_toc,
     _join,
+    _join_drop_caps,
     _join_labels,
     _key,
     _label,
@@ -50,12 +52,14 @@ from .pdf_layout import (
     _toc_match,
 )
 from .pdf_ocr import _image_lines, _image_title, _renumber
-from .sections import BARE_PART, END_PUNCT, LINKS, TOC_SKIPPED, _credits, is_subpart, link_sections
+from .pdf_profile import _document_profile, _paragraph_break, _sentence_end
+from .sections import BARE_PART, LINKS, TOC_SKIPPED, _credits, is_subpart, link_sections
 
 
 # Preliminares con texto que no son capítulos aunque lleven prosa debajo
 FRONT_MATTER = re.compile(r"\W*(personajes|characters|sinopsis|synopsis|cr[ée]ditos|credits|staff|glosario|glossary"
                           r"|dramatis personae)\b", re.I)
+CHAPTER_LETTERS = 1500  # prosa suficiente para distinguir una sección de una portadilla
 
 
 @registro.timed
@@ -82,10 +86,10 @@ def analyze(pdf_path, progress=None):
         if not doc.page_count:  # cortado (descarga a medias): MuPDF lo repara sin páginas; no es un escaneado
             raise BookError(f"No se pudo abrir el {kind}: está dañado o incompleto (¿una descarga a medias?).")
         n = doc.page_count
-        pages, page_infos = [], []  # page_infos: get_image_info de cada página, para no pedirlo dos veces
+        pages, page_infos, cap_spans = [], [], {}  # page_infos evita pedir dos veces los datos de imagen
         for i, page in enumerate(doc):
             page_infos.append(page.get_image_info())
-            pages.append(_rows(page, page_infos[-1]))
+            pages.append(_rows(page, page_infos[-1], cap_spans))
             if progress:
                 progress(i + 1, 2 * n)
         pages = _strip_margins(pages, [page.rect.height for page in doc])
@@ -97,6 +101,7 @@ def analyze(pdf_path, progress=None):
             for r in rows:
                 sizes[r.size] += len(r.text)
         body = sizes.most_common(1)[0][0]
+        pages = [_join_drop_caps(rows, body, cap_spans) for rows in pages]
         # Títulos hechos imagen, por OCR. Con marcadores no: Mitsuha 7 ya los tiene y el OCR los leía peor
         found = []  # (página, caja, texto)
         if not doc.get_toc():
@@ -111,17 +116,6 @@ def analyze(pdf_path, progress=None):
             # Sus trozos ya son texto: el guion centrado del título de dos líneas de Farming Life 2 (pág. 199) pasaba
             # por adorno de escena
             page_infos[i] = [info for info in page_infos[i] if not b.contains(pymupdf.Rect(info["bbox"]))]
-        gaps = collections.Counter()
-        indents = total = 0
-        for rows in pages:
-            normal = [r for r in rows if r.size == body]
-            gaps.update(round(b.y - a.y) for a, b in zip(normal, normal[1:]) if 0 < b.y - a.y < body * 3)
-            if normal:
-                left = min(r.x0 for r in normal)
-                total += len(normal)
-                indents += sum(r.x0 > left + body * 0.8 for r in normal)
-        line_gap = gaps.most_common(1)[0][0] if gaps else body * 1.2
-        indent_style = indents > total * 0.05  # los párrafos se marcan con sangría
         # Título por tamaño o negrita, o porque el PDF lo marca: hay subtítulos del tamaño del texto
         # ("El lado de la bruja") que solo se distinguen por su marcador de nivel 2.
         bookmarks = collections.defaultdict(set)
@@ -153,7 +147,8 @@ def analyze(pdf_path, progress=None):
             initial = r.text.lstrip(LABEL_DECOR + HEADING_DECOR)[:1]
             # una clave corta con «!», «?» o comillas al final es un grito del diálogo («¡VAN!», Easygoing 1 A5)
             shout = len(key) < 10 and r.text.rstrip()[-1:] in "!?»\"”’)…"
-            return (bool(key) and len(r.text) <= 90 and not r.text.endswith((".", ",", ";")) and not LINKS.search(r.text)
+            return (bool(key) and not (r.drop_cap or _initial(r.text)) and len(r.text) <= 90
+                    and not r.text.endswith((".", ",", ";")) and not LINKS.search(r.text)
                     and (initial.isupper() or initial.isdigit()) and not shout) and (
                 key in toc_exact or (len(key) >= 10 and any(
                     len(key) <= len(tk) + 20 and (key.startswith(tk) or tk.startswith(key)) for tk in toc_long)))
@@ -167,6 +162,8 @@ def analyze(pdf_path, progress=None):
             if len(hits) >= 3:
                 hits = set()
             for r in rows:
+                if r.drop_cap or _initial(r.text):
+                    continue
                 key = _key(r.text)
                 # The World's Strongest Witch: «Obtained Title: …» va en negrita algo más grande, pero con la sangría
                 # del párrafo y sin centrar: es texto destacado. Los subtítulos van al margen o centrados
@@ -185,7 +182,7 @@ def analyze(pdf_path, progress=None):
             r.heading and KEYWORDS.match(r.text.strip(LABEL_DECOR)) for r in rows)), 0)  # sin capítulos: nada
         blocks, skipped = [], []
         heading_size = {}  # id del bloque de título -> tamaño de su letra: los subtítulos van menores
-        para, short, last_text = None, False, ""
+        para, last_room, last_text = None, 0.0, ""
         toc = False  # la página anterior era el índice
         contents = []  # títulos del índice impreso
         repeated = ""  # título que la página anterior ya emitió junto a su ilustración
@@ -195,6 +192,10 @@ def analyze(pdf_path, progress=None):
         repeats = collections.Counter(tuple(round(v) for v in b) for page_frames in frames for b in page_frames)
         frames = [[b for b in page_frames if repeats[tuple(round(v) for v in b)] <= max(3, n // 5)]
                   for page_frames in frames]
+        inside_pages = [{id(r): f for r in rows if not r.heading for f in page_frames
+                         if pymupdf.Point((r.x0 + r.x1) / 2, r.y - r.size * 0.35) in f}
+                        for rows, page_frames in zip(pages, frames)]
+        profiles, indent_style = _document_profile(pages, body, inside_pages, toc_pages)
         digests, last_boxes = {}, []
         for i, (page, rows) in enumerate(zip(doc, pages)):
             num = i + 1
@@ -270,9 +271,8 @@ def analyze(pdf_path, progress=None):
             rows = _join_labels(rows)
             rows, notes = _footnotes(rows, body, page.rect.height)
             start = len(blocks)
-            inside = {id(r): f for r in rows for f in frames[i]
-                      if pymupdf.Point((r.x0 + r.x1) / 2, r.y - r.size * 0.35) in f}
-            # Márgenes de cada recuadro: dentro, la sangría y la línea corta se miden respecto a él
+            inside = inside_pages[i]
+            # Dentro de un recuadro cuentan sus márgenes para la sangría y el ajuste de palabras.
             edges = {}
             for r in rows:
                 if id(r) in inside and not r.heading:
@@ -284,8 +284,7 @@ def analyze(pdf_path, progress=None):
             # de la página (es la escena que se lee ahí, Maryoku 5). El párrafo abierto sigue abierto, así que
             # su continuación se une a él aunque la imagen quede en medio.
             art = _illustration(images, uses) if normal else None
-            left = min((r.x0 for r in normal), default=0)
-            right = max((r.x1 for r in normal), default=0)
+            profile = profiles[i]
             prev = None
             ornaments = _ornaments(page, rows, infos + drawn, before)  # adornos-separador, de arriba abajo
             for r in rows:
@@ -314,34 +313,35 @@ def analyze(pdf_path, progress=None):
                         heading_size[id(blocks[-1])] = r.size
                     para = None
                 else:
-                    framed = id(r) in inside
-                    lo, hi = edges[id(inside[id(r)])] if framed else (left, right)
-                    indented = r.x0 > lo + body * 0.8
+                    frame = inside.get(id(r))
+                    framed = frame is not None
+                    lo, hi = edges[id(frame)] if framed else (profile.left, profile.right)
+                    indented = not r.cap_inset and r.x0 > lo + body * 0.8
                     # Línea centrada (carta, cartel, aviso): lejos de los dos márgenes y con el centro en el
                     # del texto. La última línea corta de un párrafo empieza en el margen: no cuenta.
                     width = hi - lo
-                    centered = not framed and (width > 0 and r.x0 > lo + width * 0.1 and r.x1 < hi - width * 0.1
-                                               and abs((r.x0 + r.x1) / 2 - (lo + hi) / 2) < width * 0.05)
-                    # Entrar o salir de un recuadro siempre abre párrafo: el de dentro no se une al de fuera
-                    switch = para is not None and (para.align == "frame") != framed
+                    centered = not (framed or r.cap_inset) and (width > 0 and r.x0 > lo + width * 0.1
+                               and r.x1 < hi - width * 0.1 and abs((r.x0 + r.x1) / 2 - (lo + hi) / 2) < width * 0.05)
+                    # Entrar, salir o pasar a otro recuadro abre un párrafo.
+                    switch = para is not None and ((para.align == "frame") != framed
+                                                   or framed and frame is not inside.get(id(prev)))
                     # Una viñeta abre línea solo en un recuadro: en la prosa, un ♡ al principio de línea sigue la frase
-                    if para is None or indented or short or centered or switch or (framed and r.text[:1] in BULLETS):
+                    if para is None or switch or (framed and r.text[:1] in BULLETS):
                         new = True
                     elif prev is None:  # primera línea de la página: ¿sigue el párrafo anterior?
                         # Witch 1: el Afterword (título solo en imagen) empieza sin sangría en una página que el
                         # índice marca; unido, quedaba al final del capítulo anterior. Witch 1, pág. 11: con el título
                         # solo en imagen, el capítulo empieza arriba aunque lo anterior (créditos, «…chat with») acabe
                         # sin punto; con título de texto, lo de antes de él sí puede seguir el párrafo
-                        marked = bool(bookmarks.get(num - 1))
-                        new = (last_text.endswith(END_PUNCT) and (not indent_style or marked)
-                               or marked and not any(x.heading for x in rows))
+                        marked = bool(bookmarks.get(i))
+                        page_start = (_sentence_end(last_text) and (not indent_style or marked)
+                                      or marked and not headings)
+                        new = _paragraph_break(last_text, r, last_room, indented=indented, centered=centered, across=True,
+                                               page_start=page_start)
                     else:
-                        new = r.y - prev.y > line_gap * 1.3
-                    # Una minúscula sigue la frase; también tras «¡Gran escritor!"» (Psychology of Harem 2, pág. 300)
-                    # y tras la coma del diálogo a la inglesa: «…a todos,"» / «dijo Sakura» (Kage 7, World Project)
-                    if (new and para is not None and not switch and r.text[:1].islower()
-                            and (not last_text.endswith(END_PUNCT) or re.search(r"[!?,][\"”»’)]*\s*$", last_text))):
-                        new = False  # algunos PDF ponen con sangría el final de una frase sin acabar
+                        spaced = r.y - prev.y > profile.split and id(r) not in profile.wide_spacing
+                        new = _paragraph_break(prev.text, r, last_room, indented=indented, centered=centered, spaced=spaced,
+                                               style=prev.italic != r.italic)
                     if new:
                         para = Block("p", num, r.html, align="frame" if framed else "center" if centered else "",
                                      rect=_rect([r]))
@@ -350,7 +350,8 @@ def analyze(pdf_path, progress=None):
                         para.html = _join(para.html, r.html)
                         if para.page == num:  # el recuadro, solo en la página donde empieza el párrafo
                             para.rect = _rect([para, r])
-                    short = r.x1 < hi - (hi - lo) * 0.2
+                    # Se conserva el hueco al cambiar de página para probar la primera palabra real de la siguiente.
+                    last_room = hi - r.x1
                     last_text = r.text
                 prev = r
             if ornaments and blocks and blocks[-1].kind != "break":  # adorno al pie: la escena sigue en la siguiente
@@ -485,7 +486,7 @@ def analyze(pdf_path, progress=None):
             # o la sinopsis también llevan texto: esas siguen fuera
             if first is not None:
                 prose = [k for k, nxt in zip(heads, heads[1:]) if k < first and not FRONT_MATTER.match(text(k))
-                         and sum(_letters(_plain(b)) for b in blocks[k + 1:nxt] if b.kind == "p") >= 1500]
+                         and sum(_letters(_plain(b)) for b in blocks[k + 1:nxt] if b.kind == "p") >= CHAPTER_LETTERS]
                 candidates = sorted(set(candidates) | set(prose))
         # Un título que el índice impreso nombra es un capítulo, aunque no lleve palabra clave ("Un caballero
         # al lado de Ischea"); los subtítulos ("El lado de…") no salen en el índice o salen sangrados (toc_sub).
