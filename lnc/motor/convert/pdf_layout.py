@@ -13,7 +13,7 @@ import pymupdf
 
 from .images import _jpeg, _rgb
 from .language import HONORIFICS, SOFT_HYPHEN
-from .markup import BAD_XML, TAGS
+from .markup import BAD_XML, BORDER_PRESETS, TABLE_NEW, TAGS, _letters, table_align
 from .model import Block, Row
 from .sections import SUBPART
 
@@ -115,9 +115,16 @@ def _beside_initial(cap_right, left, size):
     return -0.2 * size <= left - cap_right <= size
 
 
-def _append_rows(rows, group, cap_spans):
+def _append_rows(rows, group, cap_spans, fragments):
     row = _row(group)
     rows.append(row)
+    if fragments is not None and len(group) > 1:
+        # En Farming Life 2 la justificación deja huecos de hasta 19 pt, y el canal mide 33 pt.
+        cuts = [i for i, (a, b) in enumerate(zip(group, group[1:]), 1)
+                if b["bbox"][0] - a["bbox"][2] >= 2 * min(a["size"], b["size"])]
+        if cuts:
+            # Retiene la fila aunque se quite como pie: su id no debe pasar a una fila del OCR.
+            fragments[id(row)] = (row, [_row(group[a:b]) for a, b in zip([0, *cuts], [*cuts, len(group)])])
     if cap_spans is not None and len(group) > 1:
         first, second = group[:2]
         # Mitsuha: conserva la fila completa hasta comprobar que la letra grande acompaña al cuerpo.
@@ -126,13 +133,13 @@ def _append_rows(rows, group, cap_spans):
             cap_spans[id(row)] = group
 
 
-def _rows(page, infos, cap_spans=None):
+def _rows(page, infos, cap_spans=None, fragments=None, *, clip=None, exclude=()):
     """Agrupa los spans por línea base: el texto justificado parte una línea en varios spans.
     Las líneas que no van en horizontal se saltan: son el encabezado y el pie de una página girada
     para una ilustración apaisada (Re Zero 6), que quedarían en mitad de la página como títulos.
     Sin TEXT_PRESERVE_IMAGES: el dict copiaba los bytes de cada imagen y aquí solo cuenta el texto (Maryoku 1: 1,5 s)."""
     flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-    textpage = page.get_textpage(flags=flags)
+    textpage = page.get_textpage(flags=flags, clip=clip)
     first_words = {(w[5], w[6]): w for w in textpage.extractWORDS() if w[7] == 0}
     spans = []
     for block in textpage.extractDICT()["blocks"]:
@@ -143,6 +150,14 @@ def _rows(page, infos, cap_spans=None):
             if line_spans:
                 line_spans[0]["lead_word"] = first_words.get((block["number"], i))
                 spans.extend(line_spans)
+    if exclude:
+        outside = []
+        for span in spans:
+            x0, _, x1, _ = span["bbox"]
+            y = span["origin"][1] - span["size"] * 0.35
+            if not any(b.x0 <= (x0 + x1) / 2 <= b.x1 and b.y0 <= y <= b.y1 for b in exclude):
+                outside.append(span)
+        spans = outside
     spans = [_ref(s, spans) if REF.fullmatch(s["text"].strip()) else s for s in spans]
     for s in spans:
         if "symbol" in s["font"].lower():
@@ -154,13 +169,69 @@ def _rows(page, infos, cap_spans=None):
         # Una línea de letra grande tolera más desnivel sin arrastrar llamadas ni filas pequeñas.
         tolerance = max(1.5, min(6, 0.25 * min(largest, s["size"])))
         if group and s["origin"][1] - group[0]["origin"][1] > tolerance:
-            _append_rows(rows, group, cap_spans)
+            _append_rows(rows, group, cap_spans, fragments)
             group = []
         largest = max(largest, s["size"]) if group else s["size"]
         group.append(s)
     if group:
-        _append_rows(rows, group, cap_spans)
+        _append_rows(rows, group, cap_spans, fragments)
     return rows
+
+
+COLUMN_TOLERANCE = 4  # Un mismo inicio puede desplazarse unos puntos entre filas o páginas.
+
+
+def _column_layout(rows, fragments, width, height, previous=None):
+    """Devuelve el canal y los grupos de lectura si hay dos bloques de prosa paralelos."""
+    # La p. 317 de Farming Life 2 acaba en la segunda columna, con solo cinco líneas en ese lado.
+    if len(rows) < 10:
+        return None
+    parts = [p for r in rows for p in fragments.get(id(r), (None, (r,)))[1]] if fragments else rows
+    # El canal de las fichas cae cerca del centro y la columna derecha repite su inicio en varias líneas largas.
+    starts = collections.Counter(round(p.x0) for p in parts if width * 0.35 < p.x0 < width * 0.65
+                                 and p.x1 - p.x0 >= width * 0.12)
+    for x, _ in starts.most_common():
+        if sum(starts[k] for k in range(x - COLUMN_TOLERANCE, x + COLUMN_TOLERANCE + 1)) < 3:
+            continue
+        gutter = x - COLUMN_TOLERANCE
+        left, right, crossing = [], [], []
+        for r in rows:
+            split = fragments.get(id(r), (None, ()))[1]
+            if split:
+                lo = [p for p in split if p.x1 <= gutter]
+                hi = [p for p in split if p.x0 >= gutter]
+                if lo and hi and len(lo) + len(hi) == len(split):
+                    left.append(_merge_fragments(lo))
+                    right.append(_merge_fragments(hi))
+                    continue
+            (left if r.x1 <= gutter else right if r.x0 >= gutter else crossing).append(r)
+        if len(left) < 5 or len(right) < 5:
+            continue
+        top, bottom = min(left[0].y, right[0].y), max(left[-1].y, right[-1].y)
+        if any(top <= r.y <= bottom for r in crossing):
+            continue
+        # Una lista de celdas cortas no ocupa el ancho que usan las descripciones de personajes.
+        if any(sum(r.x1 - r.x0 >= width * 0.20 for r in col) < 2 for col in (left, right)):
+            continue
+        step = max(left[0].size, right[0].size)
+        gap = min(r.x0 for r in right) - max(r.x1 for r in left)
+        overlap = min(left[-1].y, right[-1].y) - max(left[0].y, right[0].y)
+        # Las fichas suelen compartir casi toda la altura. El último folio conserva el canal y arranca a la par.
+        continuing = previous is not None and abs(x - previous) <= COLUMN_TOLERANCE
+        if (gap < step or bottom - top < 0.45 * height
+                or overlap < (0.12 if continuing else 0.40) * height
+                or abs(left[0].y - right[0].y) > 2 * step):
+            continue
+        return x, [[r for r in crossing if r.y < top], left, right,
+                   [r for r in crossing if r.y > bottom]]
+    return None
+
+
+def _merge_fragments(rows):
+    if len(rows) == 1:
+        return rows[0]
+    return replace(rows[0], text=" ".join(r.text for r in rows), html=" ".join(r.html for r in rows),
+                   x1=rows[-1].x1, bold=all(r.bold for r in rows), italic=all(r.italic for r in rows))
 
 
 def _join_drop_caps(rows, body, cap_spans):
@@ -472,6 +543,224 @@ def _frames(page, drawings):
             boxes.append(box)
     area = page.rect.width * page.rect.height
     return [b for b in boxes if b.height >= 20 and b.width * b.height < 0.85 * area]
+
+
+@dataclass
+class _TableRow:
+    cells: list[list[Row]]
+    box: tuple
+    backgrounds: tuple = ()
+
+    def signature(self):
+        return tuple(" ".join(r.text for r in cell) for cell in self.cells)
+
+
+@dataclass
+class _Table:
+    box: pymupdf.Rect
+    columns: tuple
+    rows: list[_TableRow]
+    head: bool
+    borders: tuple
+
+    def follows(self, previous, previous_height, height):
+        return (bool(self.columns) and previous.box.y1 >= (1 - BAND) * previous_height and self.box.y0 <= BAND * height
+                and len(self.columns) == len(previous.columns)
+                and all(abs(a - b) <= COLUMN_TOLERANCE for a, b in zip(self.columns, previous.columns)))
+
+    def blocks(self, page, first=True, repeated=False):
+        blocks = []
+        for i, row in enumerate(self.rows):
+            if i == 0 and repeated:
+                continue
+            head = first and i == 0 and self.head
+            options = list(self.borders)
+            if first and i == 0 and not head:
+                options.append(TABLE_NEW)
+            if any(row.backgrounds):
+                options.append("fondos-" + "-".join(c or "_" for c in row.backgrounds))
+            text = " | ".join("<br/>".join(r.html for r in cell).replace("|", "&#124;") for cell in row.cells)
+            blocks.append(Block("p", page, text, align=table_align(head, options), rect=row.box))
+        return blocks
+
+
+def _grid_edges(drawings):
+    """Separa bordes y fondos para pedir la malla y conservar su aspecto."""
+    horizontal, vertical, fills = [], [], []
+    for drawing in drawings:
+        stroke = "s" in drawing["type"]
+        fill = drawing.get("fill")
+        for kind, *points in drawing["items"]:
+            if kind == "re":
+                r = points[0]
+                if not r.width or not r.height:
+                    continue
+                if fill is not None:
+                    fills.append((r, fill))
+                for length, thickness, low, high, start, end, edges in (
+                    (r.width, r.height, r.y0, r.y1, r.x0, r.x1, horizontal),
+                    (r.height, r.width, r.x0, r.x1, r.y0, r.y1, vertical),
+                ):
+                    # Las tiras de Witch 1 forman bordes aunque el PDF las dibuje rellenas.
+                    if fill is not None and thickness <= 3 < length:
+                        edges.append(((low + high) / 2, start, end))
+                    elif stroke and min(length, thickness) > 3:
+                        edges.extend((p, start, end) for p in (low, high))
+            elif kind == "l" and stroke:
+                a, b = points
+                if abs(a.y - b.y) < 1 and abs(a.x - b.x) > 3:
+                    horizontal.append(((a.y + b.y) / 2, min(a.x, b.x), max(a.x, b.x)))
+                elif abs(a.x - b.x) < 1 and abs(a.y - b.y) > 3:
+                    vertical.append(((a.x + b.x) / 2, min(a.y, b.y), max(a.y, b.y)))
+    return horizontal, vertical, fills
+
+
+def _has_grid(horizontal, vertical):
+    # Tres ejes en cada sentido dejan sitio para 2 × 2. Las esquinas de un marco solo dan dos.
+    if len(horizontal) < 3 or len(vertical) < 3:
+        return False
+    by_y, by_x = collections.defaultdict(set), collections.defaultdict(set)
+    for y, x0, x1 in horizontal:
+        for x, y0, y1 in vertical:
+            if x0 - 3 <= x <= x1 + 3 and y0 - 3 <= y <= y1 + 3:
+                by_y[round(y)].add(round(x))
+                by_x[round(x)].add(round(y))
+    def three_tracks(positions):
+        if len(positions) < 3:
+            return False
+        low, high = min(positions), max(positions)
+        # La doble línea de Witch 1 sigue siendo un único borde al juntar trazos a 3 pt.
+        return any(low + 3 < p < high - 3 for p in positions)
+
+    return (three_tracks([y for y, xs in by_y.items() if three_tracks(xs)])
+            and three_tracks([x for x, ys in by_x.items() if three_tracks(ys)]))
+
+
+def _cell_grid_boxes(fills):
+    """Encuentra fondos contiguos en 2 × 2. Las bandas de Re Zero y World Project quedan fuera."""
+    bands = collections.defaultdict(list)
+    for box, color in fills:
+        if min(box.width, box.height) > 3:
+            bands[round(box.y0), round(box.y1)].append((box, color))
+    pairs = collections.defaultdict(list)
+    for band in bands.values():
+        band.sort(key=lambda pair: pair[0].x0)
+        for (a, ca), (b, cb) in zip(band, band[1:]):
+            if abs(a.x1 - b.x0) <= 3:
+                pairs[round(a.x0), round(a.x1), round(b.x1)].append((a, b, ca != (1, 1, 1) or cb != (1, 1, 1)))
+    boxes = set()
+    for stack in pairs.values():
+        stack.sort(key=lambda pair: pair[0].y0)
+        start = 0
+        for end, following in enumerate([*stack[1:], None], 1):
+            if following is not None and abs(stack[end - 1][0].y1 - following[0].y0) <= 3:
+                continue
+            group = stack[start:end]
+            if len(group) >= 2 and any(colored for _, _, colored in group):
+                boxes.update(tuple(box) for a, b, _ in group for box in (a, b))
+            start = end
+    return sorted(boxes)
+
+
+def _table_borders(box, horizontal, vertical):
+    def strokes(edges, low, high, start, end):
+        return [p for p, a, b in edges if low - 3 <= p <= high + 3 and a < end and b > start]
+
+    ys = strokes(horizontal, box.y0, box.y1, box.x0, box.x1)
+    xs = strokes(vertical, box.x0, box.x1, box.y0, box.y1)
+    return tuple(option for positions, low, high, before, after, inside in (
+        (ys, box.y0, box.y1, "sin-arriba", "sin-abajo", "sin-horizontales"),
+        (xs, box.x0, box.x1, "sin-izquierda", "sin-derecha", "sin-verticales"),
+    ) for option, present in (
+        (before, any(abs(p - low) <= 3 for p in positions)), (after, any(abs(p - high) <= 3 for p in positions)),
+        (inside, any(low + 3 < p < high - 3 for p in positions)),
+    ) if not present)
+
+
+def _cell_background(box, fills, table):
+    for rect, rgb in reversed(fills):
+        if not rect.contains(table) and abs(rect & box) >= abs(box) * 0.9:
+            color = "".join(f"{round(c * 255):02x}" for c in rgb)
+            return color if color != "ffffff" else None
+    return None
+
+
+def _table_header(rows):
+    first, *rest = rows
+    filled = [cell for cell in first.cells if cell]
+    bold = len(filled) >= 2 and all(r.bold for cell in filled for r in cell)
+    body_bold = all(r.bold for row in rest for cell in row.cells for r in cell)
+    shaded = len(set(first.backgrounds)) == 1 and all(row.backgrounds != first.backgrounds for row in rest)
+    return bold and not body_bold or shaded
+
+
+def _grid_tables(page, drawings, rows):
+    """Solo pide a MuPDF las mallas que pueden encerrar más de una fila y columna."""
+    if not drawings:
+        return []
+    horizontal, vertical, fills = _grid_edges(drawings)
+    fill_boxes = _cell_grid_boxes(fills)
+    if not (fill_boxes or _has_grid(horizontal, vertical)) or _is_toc(rows):
+        return []
+    lines = [((a, y), (b, y)) for y, a, b in horizontal] + [((x, a), (x, b)) for x, a, b in vertical]
+    tables = []
+    for grid in page.find_tables(paths=[], add_lines=lines, add_boxes=fill_boxes, use_layout=False).tables:
+        if min(grid.row_count, grid.col_count) < 2:
+            continue
+        box = pymupdf.Rect(grid.bbox)
+        rows = []
+        for row in grid.rows:
+            boxes = [pymupdf.Rect(c) if c is not None else None for c in row.cells]
+            cells = [_rows(page, (), clip=c) if c is not None else [] for c in boxes]
+            backgrounds = tuple(_cell_background(c, fills, box) if c is not None else None for c in boxes)
+            rows.append(_TableRow(cells, row.bbox, backgrounds))
+        filled = [sum(bool(cell) for cell in row.cells) for row in rows]
+        # Strange Grief 5: el pie editorial y su número caen en celdas diagonales de un dibujo.
+        if max(filled) < 2 or sum(n > 0 for n in filled) < 2:
+            continue
+        columns = tuple(sorted({c[0] for c in grid.cells}))
+        tables.append(_Table(box, columns, rows, _table_header(rows), _table_borders(box, horizontal, vertical)))
+    return sorted(tables, key=lambda t: t.box.y0)
+
+
+def _borderless_tables(rows, fragments, width, body, frames):
+    """Admite solo celdas breves y alineadas, separadas de la prosa por espacio."""
+    tables, consumed = [], set()
+    if len(fragments) < 3:
+        return tables, consumed
+    i = 0
+    while i < len(rows):
+        first = fragments.get(id(rows[i]), (None, ()))[1]
+        if not first:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(rows):
+            current = fragments.get(id(rows[j]), (None, ()))[1]
+            if (not current or len(current) != len(first) or rows[j].y - rows[j - 1].y > 3 * body
+                    or any(abs(a.x0 - b.x0) > COLUMN_TOLERANCE for a, b in zip(first, current))):
+                break
+            j += 1
+        if j - i >= 3:
+            group = rows[i:j]
+            cells = [fragments[id(r)][1] for r in group]
+            box = pymupdf.Rect(_rect(group))
+            before = rows[i - 1] if i else None
+            after = rows[j] if j < len(rows) else None
+            # El inventario sintético tiene rótulos breves y aire respecto a la prosa; dos párrafos llenan sus cajas.
+            prose = any(r and r.x1 - r.x0 > width * 0.45 and _letters(r.text) >= 40 for r in (before, after))
+            separated = (not before or group[0].y - before.y > 1.4 * body) and (
+                not after or after.y - group[-1].y > 1.4 * body)
+            short = all(len(c.text.split()) <= 5 and c.x1 - c.x0 < width * 0.25 and not c.text.endswith(('.', ';'))
+                        for row in cells for c in row)
+            started = all(max(c.x0 for c in col) - min(c.x0 for c in col) <= COLUMN_TOLERANCE
+                          for col in zip(*cells))
+            if prose and separated and short and started and not any(f.intersects(box) for f in frames):
+                table_rows = [_TableRow([[c] for c in row], _rect(row)) for row in cells]
+                tables.append(_Table(box, (), table_rows, _table_header(table_rows), BORDER_PRESETS["Ninguno"]))
+                consumed.update(map(id, group))
+        i = j
+    return tables, consumed
 
 
 # Símbolos que algunas novelas meten como imagen diminuta en el texto, y su dibujo en la fuente de símbolos de Windows

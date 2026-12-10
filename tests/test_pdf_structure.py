@@ -25,6 +25,172 @@ from tests.helpers import (
 TMP = None
 
 
+def _save_layout(doc, name):
+    path = TMP / f"{name}.pdf"
+    doc.save(path)
+    doc.close()
+    return convert.analyze(path)
+
+
+def _two_column_book(name, spanning=()):
+    doc = pymupdf.open()
+    content = [(x, y + offset, line(f"{side} {i:02d} ", 32), 11, "cour")
+               for i, y in enumerate(range(145, 682, 28))
+               for x, side, offset in ((65, "Izquierda", 0), (330, "Derecha", 2 if i % 2 else 7))]
+    add_page(doc, 1, [*spanning, *content])
+    add_page(doc, 2, [(65, 110, "Termina el libro con este parrafo.", 11, "cour")])
+    return _save_layout(doc, name)
+
+
+def test_pdf_reads_left_column_before_right():
+    book = _two_column_book("dos-columnas")
+    text = " ".join(plain(b.html) for b in book.blocks if b.page == 1)
+    assert re.findall(r"(Izquierda|Derecha) \d+", text) == ["Izquierda"] * 20 + ["Derecha"] * 20, text
+
+
+def test_pdf_keeps_spanning_title_above_both_columns():
+    title = "El titulo abarca las dos columnas"
+    footer = "Esta linea queda debajo de ambas columnas."
+    book = _two_column_book("titulo-a-lo-ancho", [(143, 106, title, 19, "cobo"), (72, 730, footer, 11, "cour")])
+    blocks = [b for b in book.blocks if b.page == 1]
+    text = " ".join(plain(b.html) for b in blocks)
+    assert blocks[0].kind == "heading" and text.startswith(title) and text.endswith(footer), text
+    assert text.index("Izquierda 19") < text.index("Derecha 00"), text
+
+
+def test_pdf_column_of_short_entries_keeps_each_entry_apart():
+    """Farming Life 2: entre fichas hay más aire que entre líneas y se repite más; no debe ser el interlineado."""
+    doc = pymupdf.open()
+    content = []
+    for x, side, offset in ((60, "L", 0), (320, "R", 3)):
+        y = 110
+        for g in range(7):
+            content.append((x, y + offset, f"Raza {side}{g}", 10, "cour"))
+            y += 20
+            for e in range(2):
+                content.append((x, y + offset, f"[Nombre {side}{g}{e}]", 10, "cour"))
+                content.append((x, y + 14 + offset, line(f"Descripcion {side}{g}{e} que llena.", 36)[:-1] + ".", 10, "cour"))
+                y += 34
+    add_page(doc, 1, content)
+    add_page(doc, 2, [(65, 110, "Termina el libro con este parrafo.", 11, "cour")])
+    book = _save_layout(doc, "fichas-en-columnas")
+    texts = [plain(b.html) for b in book.blocks if b.page == 1]
+    names = [t for t in texts if t.startswith("[Nombre")]
+    assert len(names) == 28 and not any(re.search(r"\. \[Nombre", t) for t in texts), texts
+
+
+def _grid(page, xs, ys):
+    for x in xs:
+        page.draw_line((x, ys[0]), (x, ys[-1]))
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+
+
+def test_pdf_grid_uses_native_table_with_formatted_cells():
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [
+        (80, 160, "Nombre", 11, "hebo"), (207, 160, "Raza", 11, "hebo"), (334, 160, "Nivel", 11, "hebo"),
+        (80, 185, "Ana | Luz", 11, "helv"), (207, 185, "Humana", 11, "heit"), (334, 185, "3", 11, "helv"),
+        (80, 210, "Sol", 11, "helv"), (207, 210, "Elfo", 11, "helv"), (334, 210, "7", 11, "helv"),
+    ])
+    _grid(page, [72, 199, 326, 453], [141, 166, 191, 216])
+    book = _save_layout(doc, "tabla-con-malla")
+    assert [(b.kind, b.align, b.html) for b in book.blocks if b.align.startswith("table")] == [
+        ("p", "table-head", "<b>Nombre</b> | <b>Raza</b> | <b>Nivel</b>"),
+        ("p", "table", "Ana &#124; Luz | <i>Humana</i> | 3"),
+        ("p", "table", "Sol | Elfo | 7"),
+    ]
+    assert sum("Ana" in b.html for b in book.blocks) == 1
+    out = TMP / "tabla-con-malla.epub"
+    convert.write_epub(book, [(0, "Tabla")], out)
+    text = epub_text(out)
+    assert text.count("<table") == 1 and "<th" in text and "Ana &#124; Luz" in text, text
+
+
+def test_pdf_single_cell_stays_a_frame():
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [(82, 170, "Aviso del sistema.", 11, "cour")])
+    page.draw_rect((72, 150, 440, 190))
+    book = _save_layout(doc, "recuadro-una-celda")
+    assert [b.align for b in book.blocks if "Aviso" in b.html] == ["frame"]
+    assert not any(b.align.startswith("table") for b in book.blocks)
+
+
+def test_pdf_table_continues_on_next_page_without_repeating_header():
+    doc = pymupdf.open()
+    for number, top, names in ((1, 730, ("Ana", "Luis")), (2, 58, ("Sol", "Paz"))):
+        x = 72 + number - 1
+        page = add_page(doc, number, [(x + 8, top + 17, "Nombre", 11, "hebo"),
+                                     (x + 135, top + 17, "Nivel", 11, "hebo"),
+                                     *[(col, top + 42 + i * 25, text, 11, "helv")
+                                       for i, name in enumerate(names) for col, text in ((x + 8, name), (x + 135, "4"))]])
+        _grid(page, [x, x + 127, x + 254], [top + i * 25 for i in range(4)])
+    book = _save_layout(doc, "tabla-entre-paginas")
+    assert [(b.page, b.align, plain(b.html)) for b in book.blocks if b.align.startswith("table")] == [
+        (1, "table-head", "Nombre | Nivel"), (1, "table", "Ana | 4"), (1, "table", "Luis | 4"),
+        (2, "table", "Sol | 4"), (2, "table", "Paz | 4"),
+    ]
+
+
+def test_pdf_detects_a_grid_of_colored_cells():
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [])
+    for i, row in enumerate((("Zona", "Clima"), ("Norte", "Frio"), ("Sur", "Calido"))):
+        for j, text in enumerate(row):
+            x, y = 72 + j * 120, 140 + i * 25
+            color = (0.8, 0.8, 0.8) if i == 0 else (0.9, 0.9, 0.9)
+            page.draw_rect((x, y, x + 120, y + 25), color=None, fill=color)
+            page.insert_text((x + 8, y + 18), text, fontsize=11)
+    book = _save_layout(doc, "tabla-con-fondos")
+    from lnc.motor.convert.markup import BORDER_PRESETS, table_align
+
+    tables = [b for b in book.blocks if b.align.startswith("table")]
+    assert [b.html for b in tables] == ["Zona | Clima", "Norte | Frio", "Sur | Calido"]
+    assert tables[0].align == table_align(True, (*BORDER_PRESETS["Ninguno"], "fondos-cccccc-cccccc"))
+
+
+def test_pdf_borderless_table_between_prose_paragraphs():
+    from lnc.motor.convert.markup import BORDER_PRESETS, TABLE_NEW, table_align
+
+    doc = pymupdf.open()
+    add_page(doc, 1, [(72, 115, line("Antes, el viajero escribio un inventario ", 60) + ".", 11, "cour"),
+                      *[(x, 170 + 20 * i, text, 11, "cour")
+                        for i, name in enumerate(("Madera", "Piedra", "Acero", "Crin"))
+                        for x, text in ((75 + i % 2 * 2, name), (245 - i % 2, str(i + 1)))],
+                      (72, 285, line("Despues, el viajero siguio su camino ", 60) + ".", 11, "cour")])
+    book = _save_layout(doc, "tabla-sin-bordes")
+    rows = [b for b in book.blocks if b.align.startswith("table")]
+    assert [b.html for b in rows] == ["Madera | 1", "Piedra | 2", "Acero | 3", "Crin | 4"]
+    borders = BORDER_PRESETS["Ninguno"]
+    assert [b.align for b in rows] == [table_align(options=(*borders, TABLE_NEW))] + [table_align(options=borders)] * 3
+    first, last = book.blocks.index(rows[0]), book.blocks.index(rows[-1])
+    assert book.blocks[first - 1].html.startswith("Antes,") and book.blocks[last + 1].html.startswith("Despues,")
+
+
+def test_pdf_index_with_aligned_page_numbers_stays_an_index():
+    doc = pymupdf.open()
+    add_page(doc, 1, [(72, 100, "Contenido", 20, "hebo"),
+                      *[(x, 160 + 20 * i, text, 11, "cour") for i in range(4)
+                        for x, text in ((90, f"Capitulo {i + 1}"), (390, str(15 + 10 * i)))]])
+    add_page(doc, 2, [(72, 120, "Capitulo 1", 20, "hebo"), (72, 155, "Aqui empieza la historia.", 11, "cour")])
+    book = _save_layout(doc, "indice-alineado")
+    assert not any(b.page == 1 or b.align.startswith("table") for b in book.blocks)
+    assert any(page == 1 for page, _, _ in book.skipped)
+
+
+def test_pdf_large_gaps_in_two_prose_paragraphs_do_not_make_a_table():
+    doc = pymupdf.open()
+    add_page(doc, 1, [(72, 120, line("La historia comienza al pie de la montana ", 60) + ".", 11, "cour"),
+                      (72, 175, line("El viajero se alejo de la aldea sin despedirse", 32), 11, "cour"),
+                      (330, 175, "porque estaba a punto de anochecer.", 11, "cour"),
+                      (72, 225, line("El caballo siguio su camino por el bosque", 32), 11, "cour"),
+                      (330, 225, "sin detenerse junto al rio.", 11, "cour")])
+    book = _save_layout(doc, "huecos-en-prosa")
+    text = " ".join(plain(b.html) for b in book.blocks)
+    assert "porque estaba a punto de anochecer." in text and "sin detenerse junto al rio." in text
+    assert not any(b.align.startswith("table") for b in book.blocks)
+
+
 def test_analyze():
     book = convert.analyze(make_novel())
     texts = [plain(b.html) for b in book.blocks]

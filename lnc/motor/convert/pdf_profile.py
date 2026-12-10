@@ -140,6 +140,24 @@ def _document_profile(pages, body, inside_pages, toc_pages):
     return profiles, indent_style
 
 
+def _column_profile(rows, body, fallback):
+    """Calibra las fichas de Farming Life 2 con el margen de su propia columna."""
+    normal = [r for r in rows if not r.heading and abs(r.size - body) < 0.5] or rows
+    left = _margin(Counter(round(r.x0) for r in normal if not r.cap_inset), False)
+    right = _margin(Counter(round(r.x1) for r in normal), True)
+    gaps = [b.y - a.y if 0 < b.y - a.y < 3 * body else 0 for a, b in zip(rows, rows[1:])]
+    counts = _gap_counts(gaps)
+    # Farming Life 2: entre fichas (29 pt) se repite más que entre líneas (21), como en Re Zero 2, así que el paso
+    # de línea es el menor frecuente. El perfil de la página no sirve: sale de las dos columnas intercaladas.
+    top = max(counts.values(), default=0)
+    gap = min((g for g, c in counts.items() if c >= max(2, top * 0.25)), default=None)
+    split = gap * 1.3 if gap else fallback.split
+    gap = gap or body * 1.2
+    right = right if right is not None else max(r.x1 for r in rows)
+    return PageProfile(left if left is not None else min(r.x0 for r in rows), right, split,
+                       _wide_spacing(rows, gaps, gap, right, body))
+
+
 def _sentence_end(text):
     return bool(SENTENCE_END.search(text))
 

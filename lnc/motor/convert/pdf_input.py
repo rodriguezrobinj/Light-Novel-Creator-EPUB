@@ -22,12 +22,16 @@ from .pdf_layout import (
     HEADING_DECOR,
     KEYWORDS,
     LABEL_DECOR,
+    _Table,
     _attach_notes,
+    _borderless_tables,
     _caption,
+    _column_layout,
     _drawn,
     _first_group,
     _footnotes,
     _frames,
+    _grid_tables,
     _illustration,
     _image_coverage,
     _image_info,
@@ -53,7 +57,7 @@ from .pdf_layout import (
     _toc_match,
 )
 from .pdf_ocr import _image_lines, _image_title, _renumber
-from .pdf_profile import _document_profile, _paragraph_break, _sentence_end
+from .pdf_profile import _column_profile, _document_profile, _paragraph_break, _sentence_end
 from .sections import BARE_PART, LINKS, TOC_SKIPPED, _credits, is_subpart, link_sections
 
 
@@ -89,19 +93,33 @@ def analyze(pdf_path, progress=None):
             raise BookError(f"No se pudo abrir el {kind}: está dañado o incompleto (¿una descarga a medias?).")
         n = doc.page_count
         pages, page_infos, cap_spans = [], [], {}  # page_infos evita pedir dos veces los datos de imagen
+        fragments, tables, drawings, heights, widths = [], [], [], [], []
         for i, page in enumerate(doc):
             page_infos.append(page.get_image_info())
-            pages.append(_rows(page, page_infos[-1], cap_spans))
+            fragments.append({})
+            rows = _rows(page, page_infos[-1], cap_spans, fragments[-1])
+            drawings.append(page.get_drawings())
+            heights.append(page.rect.height)
+            widths.append(page.rect.width)
+            tables.append(_grid_tables(page, drawings[-1], rows) if rows else [])
+            if tables[-1]:
+                for r in rows:
+                    cap_spans.pop(id(r), None)
+                fragments[-1].clear()
+                rows = _rows(page, page_infos[-1], cap_spans, fragments[-1], exclude=[t.box for t in tables[-1]])
+            pages.append(rows)
             if progress:
                 progress(i + 1, 2 * n)
-        pages = _strip_margins(pages, [page.rect.height for page in doc])
-        if not any(pages):
+        pages = _strip_margins(pages, heights)
+        if not any(pages) and not any(tables):
             raise BookError(f"El {kind} no tiene texto (parece escaneado). Hace falta OCR, que no está soportado.")
 
         sizes = collections.Counter()  # tamaño de letra -> caracteres
         for rows in pages:
             for r in rows:
                 sizes[r.size] += len(r.text)
+        if not sizes:  # Un PDF puede tener solo texto dentro de celdas.
+            sizes.update(r.size for ts in tables for t in ts for row in t.rows for cell in row.cells for r in cell)
         body = sizes.most_common(1)[0][0]
         pages = [_join_drop_caps(rows, body, cap_spans) for rows in pages]
         # Títulos hechos imagen, por OCR. Con marcadores no: Mitsuha 7 ya los tiene y el OCR los leía peor
@@ -155,14 +173,16 @@ def analyze(pdf_path, progress=None):
                 key in toc_exact or (len(key) >= 10 and any(
                     len(key) <= len(tk) + 20 and (key.startswith(tk) or tk.startswith(key)) for tk in toc_long)))
 
+        columns, gutter = {}, None
         for i, rows in enumerate(pages):
+            layout = None if i in toc_pages else _column_layout(rows, fragments[i], widths[i], heights[i], gutter)
+            gutter = None
+            if layout:
+                gutter, columns[i] = layout
+
+        def mark_headings(i, rows, hits):
             normal = [r for r in rows if abs(r.size - body) < 0.5]
             left, right = min((r.x0 for r in normal), default=0), max((r.x1 for r in normal), default=0)
-            # Tres o más líneas del índice en una página son otra lista de capítulos (Eminence 7, pág. 7: la del
-            # original en inglés), no el principio de uno
-            hits = set() if i in toc_pages else {id(r) for r in rows if in_contents(r)}
-            if len(hits) >= 3:
-                hits = set()
             for r in rows:
                 if r.drop_cap or _initial(r.text):
                     continue
@@ -178,6 +198,16 @@ def analyze(pdf_path, progress=None):
                     or (r.bold and bool(BARE_PART.fullmatch(r.text.strip()))))  # apartado «2» (is_subpart)
                 r.starts = (len(key) >= 4 and any(mark.startswith(key) for mark in bookmarks[i])) or toc_hit
 
+        for i, rows in enumerate(pages):
+            # Eminence 7 repite el índice en inglés: tres coincidencias forman otra lista de capítulos.
+            hits = set() if i in toc_pages else {id(r) for r in rows if in_contents(r)}
+            mark_headings(i, rows, hits if len(hits) < 3 else set())
+            if i in columns:
+                groups = columns[i]
+                hits = {id(r) for group in groups for r in group if in_contents(r)}
+                for group in groups:
+                    mark_headings(i, group, hits if len(hits) < 3 else set())
+
         uses = _image_uses(doc)
         # Primera página con un capítulo: lo anterior son preliminares (portadilla, créditos, logos)
         first_chapter = next((i for i, rows in enumerate(pages) if rows and not _is_toc(rows) and any(
@@ -189,18 +219,29 @@ def analyze(pdf_path, progress=None):
         contents = []  # títulos del índice impreso
         repeated = ""  # título que la página anterior ya emitió junto a su ilustración
         follow = ""  # título de la portadilla anterior: la página siguiente lo repite antes del texto
-        drawings = [page.get_drawings() for page in doc]  # una vez por página: _frames y _drawn
-        frames = [_frames(page, d) for page, d in zip(doc, drawings)]
+        frames = [[b for b in _frames(page, d) if not any(t.box.intersects(b) for t in ts)]
+                  for page, d, ts in zip(doc, drawings, tables)]
         repeats = collections.Counter(tuple(round(v) for v in b) for page_frames in frames for b in page_frames)
         frames = [[b for b in page_frames if repeats[tuple(round(v) for v in b)] <= max(3, n // 5)]
                   for page_frames in frames]
+        for i, row_fragments in enumerate(fragments):
+            if i in toc_pages or i in columns or len(row_fragments) < 3:
+                continue
+            plain_tables, consumed = _borderless_tables(pages[i], row_fragments, widths[i], body, frames[i])
+            if plain_tables:
+                tables[i] = sorted(tables[i] + plain_tables, key=lambda t: t.box.y0)
+                pages[i] = [r for r in pages[i] if id(r) not in consumed]
         inside_pages = [{id(r): f for r in rows if not r.heading for f in page_frames
                          if pymupdf.Point((r.x0 + r.x1) / 2, r.y - r.size * 0.35) in f}
                         for rows, page_frames in zip(pages, frames)]
         profiles, indent_style = _document_profile(pages, body, inside_pages, toc_pages)
         digests, last_boxes = {}, []
+        previous_table, table_tail, table_header = None, None, None
         for i, (page, rows) in enumerate(zip(doc, pages)):
             num = i + 1
+            groups, page_tables = columns.get(i), tables[i]
+            if groups:
+                rows = [r for group in groups for r in group]
             if progress:
                 progress(n + num, 2 * n)
             pending, repeated = repeated, ""
@@ -210,11 +251,15 @@ def analyze(pdf_path, progress=None):
                 lost = sum(_letters(r.text) for r in rows[:lead] if _key(r.text) not in follow)  # lo ya dicho no avisa
                 if lost:
                     skipped.append((num, lost, "título repetido tras su portadilla, omitido"))
+                if groups:
+                    removed = {id(r) for r in rows[:lead]}
+                    groups = [[r for r in group if id(r) not in removed] for group in groups]
                 rows = rows[lead:]
             follow = ""
             # Eminence 7: portadilla con el nombre arriba, «Chapter 1» enorme abajo y la marca del libro en letra
             # diminuta. La marca se quita y la etiqueta se une al nombre: eran tres capítulos con la repetición
-            if any(r.heading for r in rows) and all(r.heading or r.size < body * 0.6 for r in rows):
+            if not (groups or page_tables) and any(r.heading for r in rows) and all(
+                    r.heading or r.size < body * 0.6 for r in rows):
                 rows = [r for r in rows if r.heading]
                 label = _label(rows[-1])
                 if len(rows) >= 2 and label and CHAPTER_LABEL.fullmatch(label) and not _label(rows[0]):
@@ -225,7 +270,10 @@ def analyze(pdf_path, progress=None):
                     follow = _key(text)
             headings = [r for r in rows if r.heading]
             infos = _image_info(page, digests, page_infos[i])
-            drawn = _drawn(page, drawings[i])
+            table_boxes = [t.box + (-3, -3, 3, 3) for t in page_tables]
+            page_drawings = drawings[i] if not table_boxes else [d for d in drawings[i] if not any(
+                box.contains(d["rect"]) for box in table_boxes)]
+            drawn = _drawn(page, page_drawings)
             before, last_boxes = last_boxes, [info["bbox"] for info in infos + drawn]  # las de la anterior: cabeceras
             images = _images(page, infos, uses)
             short = sum(len(r.text) for r in rows) < 200
@@ -234,20 +282,20 @@ def analyze(pdf_path, progress=None):
             coverage = _image_coverage(page, boxes) if short else 0
             covered = coverage > 0.5
             outside = covered and any(not any(box.y0 <= r.y <= box.y1 for box in boxes) for r in rows)
-            if covered and not headings and (coverage >= 0.85 or not outside):
+            if covered and not page_tables and not headings and (coverage >= 0.85 or not outside):
                 blocks.append(Block("image", num, image=_render(page, crop=True, images=images)))
                 para = None
                 continue
             # Se guarda la portadilla si el título se repite o anuncia una lámina (Strongest Exorcist 1–6).
             repeat_title = covered and i + 1 < n and _title(rows) == _title(pages[i + 1])
             plate = coverage >= 0.85 and len(rows) == 1 and ART_SECTION.fullmatch(rows[0].text.strip())
-            if covered and len(headings) == len(rows) and (repeat_title or plate):
+            if covered and rows and not page_tables and len(headings) == len(rows) and (repeat_title or plate):
                 group = _first_group(rows)
                 blocks.append(Block("heading", num, html.escape(" ".join(r.text for r in group)), rect=_rect(group)))
                 blocks.append(Block("image", num, image=_render(page, crop=True, images=images)))
                 para, repeated = None, _title(rows) if repeat_title else ""
                 continue
-            if not rows:
+            if not rows and not page_tables:
                 art = pymupdf.Rect()
                 for picture in images:
                     if not picture.repeated:
@@ -263,19 +311,28 @@ def analyze(pdf_path, progress=None):
                 continue
             # Página de diseño de los preliminares (portadilla con logo y créditos): poco texto y alguna
             # imagen propia. Se conserva entera, como imagen, para no perder su composición.
-            if i < first_chapter and short and any(
+            if i < first_chapter and short and not page_tables and any(
                     picture.xrefs and picture.share >= 0.02 and not picture.repeated for picture in images):
                 blocks.append(Block("image", num, image=_render(page)))
                 para = None
                 continue
-            heading_only = len(headings) == len(rows)
+            heading_only = bool(rows) and not (groups or page_tables) and len(headings) == len(rows)
             if heading_only:
                 kept = _first_group(rows)
                 dropped = sum(_letters(r.text) for r in rows[len(kept):])
                 if dropped:
                     skipped.append((num, dropped, "títulos repetidos de una página de título, omitidos"))
                 rows = kept
-            rows = _join_labels(rows)
+            profile = profiles[i]
+            column_profiles = {}
+            if groups:
+                joined = [_join_labels(group) for group in groups]
+                for k, group in enumerate(joined):
+                    local = _column_profile(group, body, profile) if k in (1, 2) and group else profile
+                    column_profiles.update((id(r), (k, local)) for r in group)
+                rows = [r for group in joined for r in group]
+            else:
+                rows = _join_labels(rows)
             rows, notes = _footnotes(rows, body, page.rect.height)
             start = len(blocks)
             inside = inside_pages[i]
@@ -287,17 +344,33 @@ def analyze(pdf_path, progress=None):
                     lo, hi = edges.get(key, (r.x0, r.x1))
                     edges[key] = (min(lo, r.x0), max(hi, r.x1))
             figures, overlay = _illustration(page, images, rows) if not heading_only else ([], None)
-            profile = profiles[i]
             prev = None
+            column = None
             ornaments = _ornaments(page, rows, infos + drawn, before)
             # Solo el primer adorno al pie abre escena en la página siguiente (Eminence 7, pág. 58).
-            end = next((j + 1 for j, (y, _) in enumerate(ornaments) if y >= rows[-1].y), len(ornaments))
-            items = collections.deque(sorted(ornaments[:end] + [(p.box.y1, p) for p in figures], key=lambda item: item[0]))
+            bottom = max((r.y for r in rows), default=0) if groups or page_tables else rows[-1].y
+            end = next((j + 1 for j, (y, _) in enumerate(ornaments) if y >= bottom), len(ornaments))
+            items = collections.deque(sorted(ornaments[:end] + [(p.box.y1, p) for p in figures]
+                                             + [(t.box.y0, t) for t in page_tables], key=lambda item: item[0]))
             for r in [*rows, None]:
                 figure = None
+                if r is not None and groups:
+                    k, profile = column_profiles[id(r)]
+                    if k != column:
+                        prev, para, column = None, None, k
                 while items and (r is None or items[0][0] < r.y):
                     _, item = items.popleft()
-                    if isinstance(item, dict):  # conserva el original del adorno para el editor
+                    if isinstance(item, _Table):
+                        continues = (previous_table is not None and blocks and blocks[-1] is table_tail
+                                     and table_tail.page == num - 1
+                                     and item.follows(previous_table, heights[i - 1], heights[i]))
+                        repeated_header = continues and table_header == item.rows[0].signature()
+                        blocks.extend(item.blocks(num, first=not continues, repeated=repeated_header))
+                        if not continues:
+                            table_header = item.rows[0].signature() if item.head else None
+                        previous_table, table_tail = item, blocks[-1]
+                        prev, figure = None, None
+                    elif isinstance(item, dict):  # conserva el original del adorno para el editor
                         if blocks and blocks[-1].kind != "break":
                             blocks.append(Block("break", num, image=_ornament_image(doc, page, item),
                                                 rect=tuple(item["bbox"])))
@@ -373,6 +446,8 @@ def analyze(pdf_path, progress=None):
                     last_room = hi - r.x1
                     last_text = r.text
                 prev = r
+            if groups:
+                para = None
             # Desde el párrafo que venía abierto de la página anterior: también puede llevar llamadas de esta
             lost = _attach_notes(blocks[max(start - 1, 0):], notes)
             if lost:
