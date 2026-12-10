@@ -440,7 +440,7 @@ def analyze(pdf_path, progress=None):
                 if r is not None and groups:
                     k, profile = column_profiles[id(r)]
                     if k != column:
-                        prev, para, column = None, None, k
+                        prev, para, column, figure = None, None, k, None
                 while items and (r is None or items[0][0] < order(r)):
                     _, item = items.popleft()
                     if isinstance(item, _Table):
@@ -465,14 +465,15 @@ def analyze(pdf_path, progress=None):
                     para = None
                 if r is None:
                     break
-                # Un separador o un título bajo el pie no lo continúan
-                if figure is not None and (
-                        caption_box is figure.box or not (r.heading or SCENE_BREAK.fullmatch(r.text))) and (
+                # Un separador o un título bajo la ilustración no son su pie; con aire de párrafo, el pie ya acabó
+                first_line = figure is not None and caption_box is figure.box
+                if figure is not None and not (r.heading or SCENE_BREAK.fullmatch(r.text)) and (
+                        first_line or r.y - caption_box.y1 <= profile.split) and (
                         align := _caption(r, caption_box, profile.right)) is not None:
-                    if caption_box is figure.box:
+                    if first_line:
                         blocks.append(Block("p", num, r.html, align=align, rect=_rect([r])))
-                    else:  # la línea siguiente del mismo pie
-                        blocks[-1].html += " " + r.html
+                    else:  # la línea siguiente del mismo pie, con la palabra partida por guion unida
+                        blocks[-1].html = _join(blocks[-1].html, r.html)
                         blocks[-1].rect = _rect([blocks[-1], r])
                     caption_box = pymupdf.Rect(figure.box.x0, figure.box.y0, figure.box.x1, r.y)
                     prev = None
