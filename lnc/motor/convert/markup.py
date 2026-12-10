@@ -253,6 +253,14 @@ _TABLE_BORDER_CSS = {"borde-doble": "double", "borde-punteado": "dotted", "borde
 TABLE_POS = {"pos-centro": "Centrada", "pos-derecha": "Derecha"}
 TABLE_WIDTH = re.compile(r"ancho-(\d{2,3})")
 CELL_BGS = re.compile(r"fondos(?:-(?:[0-9a-f]{6}|_))+")
+BORDER_SIDES = ("top", "bottom", "left", "right")
+_BORDER_SIDE_CODE = {"top": "t", "bottom": "b", "left": "l", "right": "r"}
+_CODE_BORDER_SIDE = {v: k for k, v in _BORDER_SIDE_CODE.items()}
+_BORDER_STYLE_CODE = {"none": "0", "solid": "s", "double": "d", "dotted": "p", "dashed": "g", "": "k"}
+_CODE_BORDER_STYLE = {v: k for k, v in _BORDER_STYLE_CODE.items()}
+_SIDE_BORDER_RE = re.compile(r"([tblr])(?:(0)|([sdpgk])([1-4])?([0-9a-f]{6})?)")
+_SIDE_BORDER_TOKEN = r"[tblr](?:0|[sdpgk][1-4]?(?:[0-9a-f]{6})?)"
+CELL_BORDERS = re.compile(rf"bordes(?:-(?:_|{_SIDE_BORDER_TOKEN}(?:_{_SIDE_BORDER_TOKEN})*))+")
 TABLE_OPTIONS = (*TABLE_ALIGNS, *TABLE_BORDERS, *TABLE_STYLES, *TABLE_BORDER_STYLES, *TABLE_POS)
 COL_WIDTHS = re.compile(r"anchos(?:-\d{1,3})+")  # ancho de cada columna en %, arrastrando su borde: «anchos-30-70»
 # Alineación vertical de cada celda, una letra por celda («vertical-ma»: la primera en medio); sin ella, arriba
@@ -266,7 +274,7 @@ TABLE_NEW = "nueva"
 TABLE_PREFIX = re.compile(
     r"<tabla((?: (?:cabecera|nueva|alinear-[icdj]+|vertical-[amb]+|unir(?:-\d{1,2})+|"
     + CELL_ROWSPANS.pattern + r"|anchos(?:-\d{1,3})+|" + TABLE_WIDTH.pattern + r"|" + CELL_BGS.pattern
-    + r"|" + FRAME_COLOR.pattern + r"|" + NO_GLOW + r"|" + "|".join(TABLE_OPTIONS) + r"))*)>"
+    + r"|" + CELL_BORDERS.pattern + r"|" + FRAME_COLOR.pattern + r"|" + NO_GLOW + r"|" + "|".join(TABLE_OPTIONS) + r"))*)>"
 )
 
 
@@ -286,6 +294,7 @@ def table_align(head=False, options=()):
               + [o for o in options if CELL_VALIGN.fullmatch(o)][:1] + [o for o in options if CELL_SPANS.fullmatch(o)][:1]
               + [o for o in options if CELL_ROWSPANS.fullmatch(o)][:1]
               + [o for o in options if CELL_BGS.fullmatch(o)][:1]
+              + [o for o in options if CELL_BORDERS.fullmatch(o)][:1]
               + [o for o in TABLE_BORDERS if o in options] + [o for o in options if COL_WIDTHS.fullmatch(o)][:1]
               + [o for o in options if o in TABLE_STYLES][:1]
               + [o for o in options if o in TABLE_BORDER_STYLES][:1]
@@ -342,6 +351,169 @@ def cell_bgs_options(colors):
     while clean and clean[-1] == "_":
         clean.pop()
     return ["fondos-" + "-".join(clean)] if clean else []
+
+
+def parse_cell_border_token(token):
+    """Token de bordes propios de una celda ('_' o 't0_bd3ffd700') -> {lado: {style, width, color}}."""
+    if not token or token == "_":
+        return {}
+    out = {}
+    for part in token.split("_"):
+        if m := _SIDE_BORDER_RE.fullmatch(part):
+            side = _CODE_BORDER_SIDE[m[1]]
+            if m[2] == "0":
+                out[side] = {"style": "none", "width": 0, "color": ""}
+            else:
+                st = _CODE_BORDER_STYLE[m[3]]
+                w = int(m[4]) if m[4] else 0
+                col = "#" + m[5] if m[5] else ""
+                if st or w or col:
+                    out[side] = {"style": st, "width": w, "color": col}
+    return out
+
+
+def encode_cell_border(spec):
+    """{lado: {style, width, color}} de una celda -> token canónico ('_' si no lleva bordes propios)."""
+    if not isinstance(spec, dict) or not spec:
+        return "_"
+    parts = []
+    for side in BORDER_SIDES:
+        entry = spec.get(side)
+        if not isinstance(entry, dict):
+            continue
+        code = _BORDER_SIDE_CODE[side]
+        st = (entry.get("style") or "").lower()
+        if st == "none":
+            parts.append(f"{code}0")
+            continue
+        if st not in _BORDER_STYLE_CODE:
+            st = ""
+        try:
+            w = int(entry.get("width") or 0)
+        except (TypeError, ValueError):
+            w = 0
+        w = w if 1 <= w <= 4 else 0
+        raw_col = (entry.get("color") or "").lstrip("#").lower()
+        col = raw_col if len(raw_col) == 6 and all(ch in "0123456789abcdef" for ch in raw_col) else ""
+        if st or w or col:
+            parts.append(f"{code}{_BORDER_STYLE_CODE[st]}{str(w) if w else ''}{col}")
+    return "_".join(parts) if parts else "_"
+
+
+def cell_borders(options, count):
+    """[{lado: {style, width, color}}, …] de las count celdas de una fila según su «bordes-…»."""
+    raw = next((o.split("-")[1:] for o in options if CELL_BORDERS.fullmatch(o)), [])
+    return [parse_cell_border_token(v) for v in (raw + ["_"] * count)[:count]]
+
+
+def cell_borders_options(borders):
+    """Opción «bordes-…» para una fila con esos bordes propios por celda."""
+    clean = [encode_cell_border(spec) for spec in (borders or ())]
+    while clean and clean[-1] == "_":
+        clean.pop()
+    return ["bordes-" + "-".join(clean)] if clean else []
+
+
+def effective_cell_border(options, side, first, last, left, right, override=None, colors=None, style=""):
+    """(ancho_px, estilo_css, color_hex) efectivo de un lado de celda, combinando el borde global y el propio."""
+    colors = table_colors(options) if colors is None else colors
+    t_style = style or next((o for o in options if o in TABLE_STYLES), "")
+    base_style = _TABLE_BORDER_CSS.get(table_border_style(options), "solid")
+    base_width = 3 if base_style == "double" else 1
+    base_color = colors.get("borde") or ("#00219b" if t_style == "juego" else "#888888")
+    if isinstance(override, dict) and override:
+        ov_style = (override.get("style") or "").lower()
+        if ov_style == "none":
+            return 0, "none", ""
+        eff_style = ov_style if ov_style in ("solid", "double", "dotted", "dashed") else base_style
+        eff_width = int(override.get("width") or 0) or (3 if eff_style == "double" else 1)
+        if eff_style == "double" and eff_width < 3:
+            eff_width = 3
+        eff_color = override.get("color") or base_color
+        return eff_width, eff_style, eff_color
+    gone = {
+        "top": ("sin-arriba" if first else "sin-horizontales") in options,
+        "bottom": ("sin-abajo" if last else "sin-horizontales") in options,
+        "left": ("sin-izquierda" if left else "sin-verticales") in options,
+        "right": ("sin-derecha" if right else "sin-verticales") in options,
+    }[side]
+    if gone:
+        return 0, "none", ""
+    return base_width, base_style, base_color
+
+
+_OPP_SIDE = {"top": "bottom", "bottom": "top", "left": "right", "right": "left"}
+
+
+def apply_selection_borders(rects, borders_map, selected, edge, spec=None):
+    """Aplica spec ({style, width, color} o None para heredar) a los bordes edge ('top'|'bottom'|'left'|'right'|
+    'outer'|'inner_h'|'inner_v'|'all'|'reset') de las celdas selected (conjunto de (r, c)) y sincroniza el lado
+    compartido de las celdas vecinas para que border-collapse pinte el trazo pedido en Qt y en cualquier lector."""
+    if not selected:
+        return borders_map
+    if edge == "reset":
+        for rc in selected:
+            borders_map[rc] = {}
+        return borders_map
+    occ = {}
+    for r, c, rs, cs in rects:
+        for rr in range(r, r + rs):
+            for cc in range(c, c + cs):
+                occ[rr, cc] = (r, c, rs, cs)
+
+    def neighbors_of(r, c, rs, cs, side):
+        if side == "top":
+            return {occ[r - 1, cc] for cc in range(c, c + cs) if (r - 1, cc) in occ}
+        if side == "bottom":
+            return {occ[r + rs, cc] for cc in range(c, c + cs) if (r + rs, cc) in occ}
+        if side == "left":
+            return {occ[rr, c - 1] for rr in range(r, r + rs) if (rr, c - 1) in occ}
+        return {occ[rr, c + cs] for rr in range(r, r + rs) if (rr, c + cs) in occ}
+
+    def put(rc, side, value):
+        cell_d = dict(borders_map.get(rc) or {})
+        if value is None:
+            cell_d.pop(side, None)
+        else:
+            cell_d[side] = dict(value)
+        borders_map[rc] = cell_d
+
+    for r, c, rs, cs in rects:
+        if (r, c) not in selected:
+            continue
+        for side in BORDER_SIDES:
+            nbs = neighbors_of(r, c, rs, cs, side)
+            has_in = any((nr, nc) in selected for nr, nc, _, _ in nbs)
+            has_out = not nbs or any((nr, nc) not in selected for nr, nc, _, _ in nbs)
+            want = (
+                edge == "all"
+                or (edge == side and has_out)
+                or (edge == "outer" and has_out)
+                or (edge == "inner_h" and side in ("top", "bottom") and has_in)
+                or (edge == "inner_v" and side in ("left", "right") and has_in)
+            )
+            if not want:
+                continue
+            put((r, c), side, spec)
+            opp = _OPP_SIDE[side]
+            for nr, nc, nrs, ncs in nbs:
+                if (nr, nc) in selected:
+                    continue
+                # Si la celda vecina no sobrepasa nuestra selección en ese eje, reflejamos exactamente el mismo borde;
+                # si es una celda unida más ancha/alta, suprimimos su lado para no pisar el nuestro.
+                if side in ("top", "bottom"):
+                    boundary_row = r if side == "top" else r + rs - 1
+                    fits = all((boundary_row, cc) in occ and occ[boundary_row, cc][:2] in selected
+                               for cc in range(nc, nc + ncs))
+                else:
+                    boundary_col = c if side == "left" else c + cs - 1
+                    fits = all((rr, boundary_col) in occ and occ[rr, boundary_col][:2] in selected
+                               for rr in range(nr, nr + nrs))
+                if fits:
+                    put((nr, nc), opp, spec)
+                elif spec is not None:
+                    put((nr, nc), opp, {"style": "none", "width": 0, "color": ""})
+    return borders_map
 
 
 def table_css(options, style=""):
@@ -580,13 +752,16 @@ def table_parts(rows, marks=None, *, epub2=False):
         tag = "th" if head and first else "td"
         codes, vcodes = cell_aligns(row_options, len(cells)), cell_valigns(row_options, len(cells))
         bgs = cell_bgs(row_options, len(cells))
+        cborders = cell_borders(row_options, len(cells))
         rendered = []
         for n, col, span, height in placed:
-            cell, code, vcode, cbg = (cells[n], codes[n], vcodes[n], bgs[n]) if n is not None else ("", "i", "a", "")
+            cell, code, vcode, cbg, cb = (
+                (cells[n], codes[n], vcodes[n], bgs[n], cborders[n]) if n is not None else ("", "i", "a", "", {})
+            )
             colspan = f' colspan="{span}"' if span > 1 else ""
             rowspan = f' rowspan="{height}"' if height > 1 else ""
             css = _cell_style(options, first, r + height == len(rows), col == 0, col + span == cols, code, vcode, cbg,
-                              colors)
+                              colors, cb, style)
             mark = anchors.get((r, col), "")
             rendered.append(f"<{tag}{colspan}{rowspan}{css}>{mark}{cell}</{tag}>")
         body_number = r if head else r + 1
@@ -615,9 +790,9 @@ def table_cells(body):
     return cells
 
 
-def _cell_style(options, first, last, left, right, code, vcode, bg="", colors=None):
-    """Quita ambos lados de cada borde interior oculto y aplica color/estilo de borde, texto y fondo de celda.
-    colors: table_colors(options), calculado una vez por tabla."""
+def _cell_style(options, first, last, left, right, code, vcode, bg="", colors=None, borders=None, style=""):
+    """Quita ambos lados de cada borde interior oculto y aplica color/estilo de borde, texto, fondo y bordes propios
+    de celda. colors: table_colors(options), calculado una vez por tabla."""
     rules = ([f"text-align: {CELL_ALIGNS[code]}"] if code != "i" else []) + (
         [f"vertical-align: {CELL_VALIGNS[vcode]}"] if vcode != "a" else [])
     colors = table_colors(options) if colors is None else colors
@@ -636,7 +811,13 @@ def _cell_style(options, first, last, left, right, code, vcode, bg="", colors=No
             "bottom": ("sin-abajo" if last else "sin-horizontales") in options,
             "left": ("sin-izquierda" if left else "sin-verticales") in options,
             "right": ("sin-derecha" if right else "sin-verticales") in options}
-    rules += [f"border-{side}: 0" for side, off in gone.items() if off]
+    borders = borders or {}
+    for side in BORDER_SIDES:
+        if side in borders:
+            bw, bs, bc = effective_cell_border(options, side, first, last, left, right, borders[side], colors, style)
+            rules.append(f"border-{side}: 0" if bw <= 0 or bs == "none" else f"border-{side}: {bw}px {bs} {bc}")
+        elif gone[side]:
+            rules.append(f"border-{side}: 0")
     return f' style="{"; ".join(rules)}"' if rules else ""
 
 

@@ -14,7 +14,7 @@ from PySide6.QtGui import (QBrush, QColor, QTextBlockFormat, QTextCharFormat, QT
 from lnc.motor import convert
 
 from .document import _insert_marked, _plain_lines, source_of
-from .formats import CANON, CELL_BG, ORIGINAL, SOURCE, SPACE, TABLE_PAD, TABLE_ROW
+from .formats import (CANON, CELL_BG, CELL_BORDER, FRAMED, FRAME_PAD, ORIGINAL, SOURCE, SPACE, TABLE_PAD, TABLE_ROW)
 
 BORDER = QColor("#888888")
 HEAD_TINT = QColor(128, 128, 128, 40)  # la cabecera, como el gris de table.tabla th, en los dos temas
@@ -28,6 +28,14 @@ ALIGN_FLAGS = {"i": Qt.AlignmentFlag.AlignLeft, "c": Qt.AlignmentFlag.AlignHCent
 _V = QTextCharFormat.VerticalAlignment
 VALIGN_FLAGS = {"a": _V.AlignTop, "m": _V.AlignMiddle, "b": _V.AlignBottom}  # letra de convert.CELL_VALIGNS
 _SIDES = ("Top", "Bottom", "Left", "Right")
+_SIDE_PAIRS = (("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right"))
+_QT_BSTYLE = {
+    "none": QTextFrameFormat.BorderStyle.BorderStyle_None,
+    "solid": QTextFrameFormat.BorderStyle.BorderStyle_Solid,
+    "double": QTextFrameFormat.BorderStyle.BorderStyle_Double,
+    "dotted": QTextFrameFormat.BorderStyle.BorderStyle_Dotted,
+    "dashed": QTextFrameFormat.BorderStyle.BorderStyle_Dashed,
+}
 EDGE_GRIP = 4  # píxeles a cada lado del borde entre dos columnas que lo cogen para ensanchar
 MIN_COLUMN_PX = 24  # una columna no se estrecha más que esto al arrastrar
 COVERED_SOURCES = QTextFormat.Property.UserProperty.value + 21  # filas sin párrafo propio
@@ -206,13 +214,37 @@ def table_cell_bgs(table):
     return [[cell_bg(cell) for cell in row_cells(table, r)] for r in range(table.rows())]
 
 
+def cell_border(cell):
+    """Bordes propios de una celda de tabla nativa ({lado: {style, width, color}} o {})."""
+    return convert.parse_cell_border_token(cell.format().property(CELL_BORDER) or "")
+
+
+def set_cell_border(cell, spec):
+    """Fija o borra los bordes propios por lado de una celda de tabla nativa."""
+    f = cell.format().toTableCellFormat()
+    token = convert.encode_cell_border(spec)
+    if token != "_":
+        f.setProperty(CELL_BORDER, token)
+    else:
+        f.clearProperty(CELL_BORDER)
+    cell.setFormat(f)
+
+
+def table_cell_borders(table):
+    """[[{lado: {style, width, color}} de cada celda]] de todas las filas (nativa o HTML preservada)."""
+    from .raw_table import is_raw_table, raw_table_cell_borders
+    if is_raw_table(table):
+        return raw_table_cell_borders(table)
+    return [[cell_border(cell) for cell in row_cells(table, r)] for r in range(table.rows())]
+
+
 def row_line(table, r, *, head=None):
-    """Línea de section_text de la fila r: su prefijo (cabecera, alineación de cada celda, celdas unidas, colores y
-    bordes) y sus celdas."""
+    """Línea de section_text de la fila r: su prefijo (cabecera, alineación de cada celda, celdas unidas, colores,
+    bordes por celda y bordes de tabla) y sus celdas."""
     editor_head, borders = table_options(table)
     if head is None:
         head = editor_head
-    cells, codes, vcodes, spans, heights, bgs = [], "", "", [], [], []
+    cells, codes, vcodes, spans, heights, bgs, cborders = [], "", "", [], [], [], []
     for cell in row_cells(table, r):
         text = "<br/>".join(t for t in (" ".join(_plain_lines(b, bare=True)) for b in cell_blocks(cell)) if t)
         cells.append(cell_text(text))
@@ -221,10 +253,11 @@ def row_line(table, r, *, head=None):
         spans.append(cell.columnSpan())
         heights.append(cell.rowSpan())
         bgs.append(cell_bg(cell))
+        cborders.append(cell_border(cell))
     fresh = [convert.TABLE_NEW] if r == 0 and not head and follows_table(table) else []
     chosen = (fresh + borders + convert.align_options(codes) + convert.valign_options(vcodes)
               + convert.spans_options(spans) + convert.rowspans_options(heights)
-              + convert.cell_bgs_options(bgs))
+              + convert.cell_bgs_options(bgs) + convert.cell_borders_options(cborders))
     return convert.align_prefix(convert.table_align(head and r == 0, chosen)) + " | ".join(cells)
 
 
@@ -298,6 +331,31 @@ def table_blocks(table):
     return [b for r in range(table.rows()) for cell in row_cells(table, r) for b in cell_blocks(cell)]
 
 
+def table_margins(table):
+    """Márgenes superior e inferior de la tabla en la hoja: Qt ignora el margen de un párrafo en recuadro pegado a
+    una tabla, así que si delante o detrás hay un recuadro la propia tabla deja el hueco del borde y la separación."""
+    doc = table.document()
+    before = doc.findBlock(table.firstPosition() - 1) if table.firstPosition() > 0 else None
+    after = doc.findBlock(table.lastPosition() + 1)
+    top = FRAME_PAD + SPACE if before is not None and before.isValid() and before.blockFormat().property(FRAMED) else SPACE / 2
+    bottom = FRAME_PAD + SPACE if after.isValid() and after.blockFormat().property(FRAMED) else SPACE
+    return top, bottom
+
+
+def sync_table_margins(table):
+    """Actualiza solo los márgenes de table respecto a recuadros vecinos (vale para tablas nativas y RAW_TABLE)."""
+    if table is None:
+        return False
+    top, bottom = table_margins(table)
+    fmt = table.format()
+    if fmt.topMargin() == top and fmt.bottomMargin() == bottom:
+        return False
+    fmt.setTopMargin(top)
+    fmt.setBottomMargin(bottom)
+    table.setFormat(fmt)
+    return True
+
+
 def style_table(table):
     """Aspecto de la tabla como en el EPUB (table.tabla de BASE_CSS): ancho, posición, colores, estilo de borde,
     cabecera, estilo (compacta, cebra, juego), colores por celda y solo los bordes activos."""
@@ -321,8 +379,9 @@ def style_table(table):
     fmt.setCellSpacing(0)
     fmt.setCellPadding(TABLE_PAD / 4 if compact else TABLE_PAD / 2)
     fmt.setMargin(0)
-    fmt.setTopMargin(SPACE / 2)  # pegada al párrafo de arriba parecía parte de él
-    fmt.setBottomMargin(SPACE)
+    top_m, bottom_m = table_margins(table)
+    fmt.setTopMargin(top_m)  # pegada al párrafo o recuadro de arriba parecía parte de él
+    fmt.setBottomMargin(bottom_m)
     fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, w_pct))
     if w_pct < 100 and pos == "pos-centro":
         fmt.setAlignment(Qt.AlignmentFlag.AlignHCenter)
@@ -343,16 +402,18 @@ def style_table(table):
             cell = table.cellAt(r, c)
             if cell.row() != r or cell.column() != c:  # celda unida (pegada de fuera): la cuenta su primera
                 continue
-            gone = {"Top": ("sin-arriba" if r == 0 else "sin-horizontales") in borders,
-                    "Bottom": ("sin-abajo" if r + cell.rowSpan() == rows else "sin-horizontales") in borders,
-                    "Left": ("sin-izquierda" if c == 0 else "sin-verticales") in borders,
-                    "Right": ("sin-derecha" if c + cell.columnSpan() == cols else "sin-verticales") in borders}
+            own_borders = cell_border(cell)
             cf = cell.format().toTableCellFormat()
-            for side in _SIDES:
-                getattr(cf, f"set{side}Border")(0 if gone[side] else bwidth)
-                getattr(cf, f"set{side}BorderStyle")(QTextFrameFormat.BorderStyle.BorderStyle_None if gone[side]
-                                                     else qt_bstyle)
-                getattr(cf, f"set{side}BorderBrush")(border_brush)
+            first_r, last_r = r == 0, r + cell.rowSpan() == rows
+            first_c, last_c = c == 0, c + cell.columnSpan() == cols
+            for css_side, qt_side in _SIDE_PAIRS:
+                bw, bs, bc = convert.effective_cell_border(
+                    borders, css_side, first_r, last_r, first_c, last_c, own_borders.get(css_side), tcolors, style
+                )
+                off = bw <= 0 or bs == "none"
+                getattr(cf, f"set{qt_side}Border")(0 if off else bw)
+                getattr(cf, f"set{qt_side}BorderStyle")(_QT_BSTYLE["none"] if off else _QT_BSTYLE.get(bs, qt_bstyle))
+                getattr(cf, f"set{qt_side}BorderBrush")(QBrush(QColor(bc)) if bc else border_brush)
             own_bg = cell_bg(cell)
             if custom_fg is not None:
                 cf.setForeground(QBrush(custom_fg))
@@ -419,12 +480,16 @@ def _fill_row(table, r, row, placed, color):
     _, options, (cells, _, _) = row
     codes, vcodes = convert.cell_aligns(options, len(cells)), convert.cell_valigns(options, len(cells))
     bgs = convert.cell_bgs(options, len(cells))
+    cborders = convert.cell_borders(options, len(cells))
     for n, c, span, height in placed:
         if span > 1 or height > 1:
             table.mergeCells(r, c, height, span)
-        text, code, vcode, bg = (cells[n], codes[n], vcodes[n], bgs[n]) if n is not None else ("", "i", "a", "")
+        text, code, vcode, bg, cb = (
+            (cells[n], codes[n], vcodes[n], bgs[n], cborders[n]) if n is not None else ("", "i", "a", "", {})
+        )
         cell = table.cellAt(r, c)
         set_cell_bg(cell, bg)
+        set_cell_border(cell, cb)
         _fill_cell(cell, text, code, color, vcode)
 
 

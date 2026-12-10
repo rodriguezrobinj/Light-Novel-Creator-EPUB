@@ -27,7 +27,7 @@ from .formats import (
     SPACE,
     _plain_format,
 )
-from .table_doc import row_sources, set_row_sources, shield_tags, table_of
+from .table_doc import row_sources, set_row_sources, shield_tags, table_margins, table_of
 
 
 def _frame_key(block):
@@ -79,11 +79,15 @@ class FrameMixin:
         sus vecinos, según con quién comparten recuadro ahora. Lo que cambia uno (Intro, quitar o poner un recuadro,
         un título, una lista) cambia el principio o el final del de al lado: sin esto el borde se pegaba al párrafo
         siguiente o quedaba un hueco dentro. join=True lo suma al último paso de deshacer (tras una tecla)."""
-        near = {}
+        near, tables, seen_tables = {}, [], set()
         for b in blocks:
             for nb in (b.previous(), b, b.next()):
                 if nb.isValid():
                     near[nb.blockNumber()] = nb
+                    tbl = table_of(nb)
+                    if tbl is not None and tbl.firstPosition() not in seen_tables:
+                        seen_tables.add(tbl.firstPosition())
+                        tables.append(tbl)
         changes = []
         for b in near.values():
             key = _frame_key(b)
@@ -93,7 +97,15 @@ class FrameMixin:
                              _frame_key(b.next()) != key, sub=b.blockFormat().leftMargin() > FRAME_PAD)
             if f != b.blockFormat():
                 changes.append((b, f))
-        if not changes:
+        table_changes = []
+        for tbl in tables:
+            top_m, bottom_m = table_margins(tbl)
+            tf = tbl.format()
+            if tf.topMargin() != top_m or tf.bottomMargin() != bottom_m:
+                tf.setTopMargin(top_m)
+                tf.setBottomMargin(bottom_m)
+                table_changes.append((tbl, tf))
+        if not changes and not table_changes:
             return
         cursor = QTextCursor(self.document())
         if join:
@@ -103,6 +115,8 @@ class FrameMixin:
         for b, f in changes:
             cursor.setPosition(b.position())
             cursor.setBlockFormat(f)
+        for tbl, tf in table_changes:
+            tbl.setFormat(tf)
         cursor.endEditBlock()
         for b, _ in changes:
             self.look.rehighlightBlock(b)

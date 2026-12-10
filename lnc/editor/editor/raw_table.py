@@ -342,7 +342,11 @@ def build_raw_table(cursor, k, line, color=None, remember=False):
                 "multi_p": multi_p, "init": _dump_cell(cell, multi_p),
             })
 
+    from .table_doc import table_margins
     fmt = table.format()
+    top_m, bottom_m = table_margins(table)
+    fmt.setTopMargin(top_m)
+    fmt.setBottomMargin(bottom_m)
     fmt.setProperty(RAW_CELLS, json.dumps(cell_records, ensure_ascii=False))
     table.setFormat(fmt)
 
@@ -573,6 +577,46 @@ def raw_table_info(table):
         heights.append(r_h)
         cell_bgs.append(r_bg)
     return rows_text, model["has_head"], options, aligns, valigns, spans, heights, cell_bgs
+
+
+def raw_table_cell_borders(table):
+    """[[{lado: {style, width, color}} de cada celda]] que difieren del borde global detectado en una RAW_TABLE."""
+    from .table_doc import BORDER
+    model = parse_raw_table(raw_table_line(table))
+    rows = model["rows"]
+    num_cols, placed, _ = _grid_layout(rows)
+    _, _, options, *_ = raw_table_info(table)
+    tcolors = convert.table_colors(options)
+    out = []
+    for r, prow in enumerate(placed):
+        row_out = []
+        for col, cs, rs, cell in prow:
+            st = cell["style"]
+            first_r, last_r = r == 0, r + rs >= len(rows)
+            first_c, last_c = col == 0, col + cs >= num_cols
+            overrides = {}
+            for side in convert.BORDER_SIDES:
+                bw, bs, bc = _cell_border_side(st, side)
+                ebw, ebs, ebc = convert.effective_cell_border(
+                    options, side, first_r, last_r, first_c, last_c, None, tcolors
+                )
+                act_off = bw <= 0 or bs == "none"
+                exp_off = ebw <= 0 or ebs == "none"
+                if act_off and exp_off:
+                    continue
+                if act_off and not exp_off:
+                    overrides[side] = {"style": "none", "width": 0, "color": ""}
+                    continue
+                norm_bc = bc.lower() if bc else BORDER.name().lower()
+                if exp_off or bs != ebs or bw != ebw or norm_bc != ebc.lower():
+                    overrides[side] = {
+                        "style": bs if bs in ("solid", "double", "dotted", "dashed") else "solid",
+                        "width": bw if 1 <= bw <= 4 else 1,
+                        "color": norm_bc if QColor(norm_bc).isValid() else "",
+                    }
+            row_out.append(overrides)
+        out.append(row_out)
+    return out
 
 
 def _clone_cell_style(ref_cell):
@@ -896,7 +940,91 @@ def mutate_table_style(line, *, colors=None, width=None, pos=None, col_widths=No
     return serialize_raw_table(model)
 
 
-def mutate_from_dialog(line, rows_data, head, options, aligns, valigns, spans, heights, cell_bgs):
+def _collapse_cell_border_style(st):
+    vals = [st[f"border-{s}"] for s in ("top", "bottom", "left", "right") if f"border-{s}" in st]
+    if len(vals) == 4 and len(set(vals)) == 1:
+        for s in ("top", "bottom", "left", "right"):
+            st.pop(f"border-{s}", None)
+        st["border"] = vals[0]
+
+
+def _apply_individual_cell_borders(model, options, cell_borders):
+    """Aplica los bordes individuales (cell_borders[r][i]) encima de los bordes ya puestos en model."""
+    from .table_doc import BORDER
+    rows = model["rows"]
+    num_cols, placed, _ = _grid_layout(rows)
+    tcolors = convert.table_colors(options)
+    for r, prow in enumerate(placed):
+        row_cb = cell_borders[r] if r < len(cell_borders) else []
+        for idx, (col, cs, rs, cell) in enumerate(prow):
+            cb = row_cb[idx] if idx < len(row_cb) else {}
+            if not cb:
+                continue
+            st = cell["style"]
+            sides = {s: _cell_border_side(st, s) for s in convert.BORDER_SIDES}
+            st.pop("border", None)
+            first_r, last_r = r == 0, r + rs >= len(rows)
+            first_c, last_c = col == 0, col + cs >= num_cols
+            for s in convert.BORDER_SIDES:
+                if s in cb:
+                    bw, bs, bc = convert.effective_cell_border(
+                        options, s, first_r, last_r, first_c, last_c, cb[s], tcolors
+                    )
+                    st[f"border-{s}"] = "0" if (bw <= 0 or bs == "none") else f"{bw}px {bs} {bc or BORDER.name()}"
+                else:
+                    bw, bs, bc = sides[s]
+                    st[f"border-{s}"] = "0" if (bw <= 0 or bs == "none") else f"{bw}px {bs} {bc or BORDER.name()}"
+            _collapse_cell_border_style(st)
+
+
+def mutate_cells_borders(line, coords, edge, spec=None):
+    """Cambia o restablece bordes individuales de las celdas coords=[(r, c), ...] en una RAW_TABLE."""
+    from .table_doc import BORDER
+    model = parse_raw_table(line)
+    rows = model["rows"]
+    num_cols, placed, occupied = _grid_layout(rows)
+    rects, cell_by_rc, bmap = [], {}, {}
+    for r, prow in enumerate(placed):
+        for col, cs, rs, cell in prow:
+            rects.append((r, col, rs, cs))
+            cell_by_rc[(r, col)] = cell
+            bmap[(r, col)] = {}
+    selected = {occupied[rc][:2] for rc in coords if rc in occupied}
+    if not selected:
+        return line
+    if edge == "reset":
+        # Restablecer a 1px solid del color dominante
+        reset_spec = {"style": "solid", "width": 1, "color": BORDER.name()}
+        convert.apply_selection_borders(rects, bmap, selected, "all", reset_spec)
+    else:
+        convert.apply_selection_borders(rects, bmap, selected, edge, spec)
+    for rc, ov in bmap.items():
+        if not ov:
+            continue
+        cell = cell_by_rc[rc]
+        st = cell["style"]
+        sides = {s: _cell_border_side(st, s) for s in convert.BORDER_SIDES}
+        st.pop("border", None)
+        for s in convert.BORDER_SIDES:
+            if s in ov:
+                entry = ov[s]
+                bs = (entry.get("style") or "solid").lower()
+                if bs == "none":
+                    st[f"border-{s}"] = "0"
+                else:
+                    bw = int(entry.get("width") or 0) or (3 if bs == "double" else 1)
+                    if bs == "double" and bw < 3:
+                        bw = 3
+                    bc = entry.get("color") or sides[s][2] or BORDER.name()
+                    st[f"border-{s}"] = f"{bw}px {bs} {bc}"
+            else:
+                bw, bs, bc = sides[s]
+                st[f"border-{s}"] = "0" if (bw <= 0 or bs == "none") else f"{bw}px {bs} {bc or BORDER.name()}"
+        _collapse_cell_border_style(st)
+    return serialize_raw_table(model)
+
+
+def mutate_from_dialog(line, rows_data, head, options, aligns, valigns, spans, heights, cell_bgs, cell_borders=None):
     """Aplica los cambios del diálogo «Editar tabla…» sobre una RAW_TABLE conservando su estructura HTML/CSS."""
     from .table_doc import BORDER
     old = parse_raw_table(line)
@@ -975,4 +1103,6 @@ def mutate_from_dialog(line, rows_data, head, options, aligns, valigns, spans, h
     bstyle_opt = convert.table_border_style(options)
     css_bs = _OPT_TO_BSTYLE.get(bstyle_opt, "solid")
     _apply_border_changes(model, hidden=hidden, bstyle=css_bs, bcolor=tcolors.get("borde"))
+    if cell_borders:
+        _apply_individual_cell_borders(model, options, cell_borders)
     return serialize_raw_table(model)

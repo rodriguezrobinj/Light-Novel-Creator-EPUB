@@ -159,20 +159,23 @@ def test_frame_dialog_create_edit_remove_templates_and_italic():
             dlg.parts["template"].setCurrentText("Pantalla de estado")
             assert dlg.parts["kind"].currentData() == "juego"
             assert "Nombre: Kaito" in dlg.parts["text"].toPlainText()
-            assert "<i>Espada de luz</i>" in dlg.parts["text"].toPlainText()
+            assert "Espada de luz" in dlg.parts["text"].toPlainText()
+            assert "<i>" not in dlg.parts["text"].toPlainText()
+            assert "Habilidad: <i>Espada de luz</i>" in dlg.parts["read"]()
             dlg.parts["template"].setCurrentText("Carta o mensaje")
             assert dlg.parts["kind"].currentData() == "carta"
             assert "Querido amigo:" in dlg.parts["text"].toPlainText()
             dlg.parts["template"].setCurrentText("Pantalla de estado")
             dlg.parts["border"].setCurrentText("Redondeado")
-            # Botón de negrita envuelve y vuelve a quitar en la primera línea
+            # Botón de negrita da formato visual (sin enseñar <b>) y otra vez lo quita en la primera línea
             cur = dlg.parts["text"].textCursor()
             cur.setPosition(0)
             dlg.parts["text"].setTextCursor(cur)
             dlg.parts["bold"]()
-            assert dlg.parts["text"].toPlainText().startswith("<b>Nombre: Kaito</b>")
+            assert "<b>" not in dlg.parts["text"].toPlainText()
+            assert dlg.parts["read"]()[0] == "<b>Nombre: Kaito</b>"
             dlg.parts["bold"]()
-            assert dlg.parts["text"].toPlainText().startswith("Nombre: Kaito")
+            assert dlg.parts["read"]()[0] == "Nombre: Kaito"
             dlg.parts["render"]()
             dlg.parts["ok"].click()
 
@@ -201,11 +204,13 @@ def test_frame_dialog_create_edit_remove_templates_and_italic():
             assert dlg.parts["ok"].text() == "Aplicar"
             assert dlg.parts["kind"].currentData() == "juego"
             assert dlg.parts["border"].currentData() == "redondeado"
-            assert "<i>Espada de luz</i>" in dlg.parts["text"].toPlainText()
+            assert "Espada de luz" in dlg.parts["text"].toPlainText()
+            assert "<i>" not in dlg.parts["text"].toPlainText()
+            assert "Habilidad: <i>Espada de luz</i>" in dlg.parts["read"]()
             dlg.parts["kind"].setCurrentText("Carta o mensaje")
             dlg.parts["border"].setCurrentText("Simple")
             dlg.parts["aligns"].button(1).click()  # Centro
-            dlg.parts["text"].setPlainText("Hola <i>mundo</i>\nSegunda línea")
+            dlg.parts["text"].set_markup_lines(["Hola <i>mundo</i>", "Segunda línea"])
             dlg.parts["ok"].click()
 
         QTimer.singleShot(0, drive_edit)
@@ -448,10 +453,11 @@ def test_frame_dialog_bold_lines_unchanged_apply_and_menu_on_clicked_frame():
             text.setPlainText("Uno\nDos")
             text.selectAll()
             dlg.parts["bold"]()
-            assert text.toPlainText() == "<b>Uno</b>\n<b>Dos</b>", text.toPlainText()
+            assert text.toPlainText() == "Uno\nDos", text.toPlainText()
+            assert dlg.parts["read"]() == ["<b>Uno</b>", "<b>Dos</b>"], dlg.parts["read"]()
             text.selectAll()
             dlg.parts["bold"]()
-            assert text.toPlainText() == "Uno\nDos", text.toPlainText()
+            assert dlg.parts["read"]() == ["Uno", "Dos"], dlg.parts["read"]()
             text.setPlainText("Querida Ana:")
             dlg.parts["ok"].click()
 
@@ -588,6 +594,68 @@ def test_frame_dialog_wraps_selection_colors_and_global_palette():
         QTimer.singleShot(0, drive_edit)
         ed.frame_dialog()
         assert ed.sheet.content() == wrapped
+    finally:
+        ed.win.done(0)
+        window.close()
+
+
+def test_frame_dialog_rich_editor_hides_html_preserves_colors_and_breaks():
+    """«Editar recuadro» nunca enseña etiquetas HTML (<span, <i>, <b>, <br/>) en el cuadro de contenido, conserva
+    colores/cursiva/negrita/saltos al editar y asegura contraste legible en tema oscuro."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QColor, QTextCursor
+
+    from lnc.editor.texteditor import rich_inline
+
+    B = convert.Block
+    letter = (
+        '<span style="color: #3a3226"><i>Estimado archivista:</i></span><br/>'
+        '<span style="color: #3a3226"><i>Guarda el sello de plata.</i></span><br/>'
+        '<span style="color: #5c4426"><i><b>— Elena de Valdoria</b></i></span>'
+    )
+    root, window, ed = editor_on([
+        B("heading", 1, "Capítulo 1"),
+        B("p", 1, letter, align="frame-right"),
+    ], [0], dark=True)
+    try:
+        ed.sheet.setTextCursor(QTextCursor(_block_with(ed.sheet.document(), "Estimado")))
+        root.update()
+        seen = {}
+
+        def drive():
+            dlg = ed.frame_window
+            try:
+                te = dlg.parts["text"]
+                plain = te.toPlainText()
+                seen["plain"] = plain
+                # Sin código HTML visible en el cuadro de edición
+                for tag in ("<span", "<i>", "</i>", "<b>", "</b>", "<br"):
+                    assert tag not in plain, plain
+                assert "Estimado archivista:" in plain and "— Elena de Valdoria" in plain, plain
+                # En tema oscuro, el texto oscuro (#3a3226) se aclara visualmente para leerse bien
+                first_cf = te.document().firstBlock().begin().fragment().charFormat()
+                bg_c = QColor(theme.colors(True)["base"])
+                seen["contrast"] = rich_inline._contrast_ratio(first_cf.foreground().color(), bg_c)
+                assert seen["contrast"] >= 3.0, seen["contrast"]
+                # Editar texto dentro del bloque conserva color, cursiva, negrita y <br/>
+                cur = te.textCursor()
+                pos = plain.index("plata")
+                cur.setPosition(pos)
+                cur.setPosition(pos + len("plata"), QTextCursor.MoveMode.KeepAnchor)
+                cur.insertText("oro")
+                dlg.parts["ok"].click()
+            except Exception as exc:
+                seen["err"] = exc
+                dlg.reject()
+
+        QTimer.singleShot(0, drive)
+        ed.frame_dialog()
+        assert "err" not in seen, seen.get("err")
+        out_line = ed.sheet.content().split("\n\n")[1]
+        assert out_line.startswith("<marco derecha>"), out_line
+        assert 'color: #3a3226' in out_line and 'color: #5c4426' in out_line, out_line
+        assert "<i>Guarda el sello de oro.</i>" in out_line, out_line
+        assert "<br/>" in out_line and "<b>— Elena de Valdoria</b>" in out_line, out_line
     finally:
         ed.win.done(0)
         window.close()

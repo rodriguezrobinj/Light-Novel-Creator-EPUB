@@ -47,6 +47,7 @@ def _cells(line, code, layout=None):
     n = len(parts)
     letters, vletters = convert.cell_aligns(options, n), convert.cell_valigns(options, n)
     bgs = convert.cell_bgs(options, n)
+    cborders = convert.cell_borders(options, n)
     t_opts = layout[2] if layout is not None else options
     t_style = next((o for o in t_opts if o in convert.TABLE_STYLES), "")
     t_css_parts = []
@@ -79,13 +80,20 @@ def _cells(line, code, layout=None):
             continue
         if i:
             cells.append(f'<span class="lnc-bar" contenteditable="false">{separators[i - 1]}</span>')
-        letter, vletter, bg = letters[i], vletters[i], bgs[i]
+        letter, vletter, bg, cb = letters[i], vletters[i], bgs[i], cborders[i]
+        cb_rules = []
+        for side in convert.BORDER_SIDES:
+            if side in cb:
+                bw, bs, bc = convert.effective_cell_border(
+                    t_opts, side, False, False, i == 0, i == n - 1, cb[side], t_colors, t_style
+                )
+                cb_rules.append(f"border-{side}: 0" if bw <= 0 or bs == "none" else f"border-{side}: {bw}px {bs} {bc}")
         rules = ([sizing] if sizing else []) + (
             [f"text-align: {convert.CELL_ALIGNS[letter]}"] if letter != "i" else []) + (
             [f"align-content: {'center' if vletter == 'm' else 'end'}"] if vletter != "a" else []) + (
             [f"background-color: {bg}"] if bg else []) + (
-            [f"border-left-color: {t_colors['borde']}"] if i and "borde" in t_colors else []) + (
-            [f"border-left-style: {b_style}"] if i and b_style else [])
+            [f"border-left-color: {t_colors['borde']}"] if i and "borde" in t_colors and "left" not in cb else []) + (
+            [f"border-left-style: {b_style}"] if i and b_style and "left" not in cb else []) + cb_rules
         style = f' style="{"; ".join(rules)}"' if rules else ""
         cells.append(f'<span class="lnc-cell"{style}>{parts[i]}</span>')
     return opening + "".join(cells) + "</p>"

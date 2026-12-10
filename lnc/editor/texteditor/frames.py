@@ -2,7 +2,7 @@
 
 import shiboken6
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap, QTextCursor
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QColorDialog,
@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QToolButton,
     QWidgetAction,
-    QPlainTextEdit,
     QPushButton,
     QSplitter,
     QVBoxLayout,
@@ -26,6 +25,7 @@ from lnc.motor import convert
 from lnc.qt import theme
 from lnc.qt.qtk import Dialog, after
 from lnc.qt.qtk import button as _button, label as _label, row as _row
+from . import rich_inline
 
 # Plantilla -> (tipo de convert.BOX_KINDS, [líneas de ejemplo en español])
 TEMPLATES = {
@@ -116,11 +116,17 @@ def show(ed, found=None):
         idx = next(n for n, (_, code) in enumerate(ALIGNS) if code == state["side"])
         aligns.button(idx).setChecked(True)
 
-    text_edit = QPlainTextEdit()
+    text_edit = rich_inline.RichInlineEdit(single_cell=False, icon_color=colors["ink"], bg_color=colors["base"])
+    text_edit.setStyleSheet(
+        f"QTextEdit {{ border: 1px solid {colors['edge']}; border-radius: 5px; background: {colors['base']}; "
+        f"color: {colors['ink']}; padding: 4px 6px; selection-background-color: {colors['acc']}; "
+        f"selection-color: {colors['acc_ink']}; }}"
+        f"QTextEdit:focus {{ border: 1px solid {colors['acc']}; }}"
+    )
     text_edit.setPlaceholderText("Escribe aquí el texto del recuadro…")
-    text_edit.setPlainText("\n".join(init_lines))
+    text_edit.set_markup_lines(init_lines)
 
-    sample_texts = {"\n".join(sample) for item in TEMPLATES.values() if item for sample in (item[1],)}
+    sample_texts = {tuple(sample) for item in TEMPLATES.values() if item for sample in (item[1],)}
 
     def cur_kind():
         return kind_box.currentData() or ""
@@ -130,37 +136,20 @@ def show(ed, found=None):
         return convert.with_colors(border_box.currentData() or "", chosen)
 
     def read_lines():
-        return [line.strip() for line in text_edit.toPlainText().splitlines() if line.strip()]
+        return text_edit.markup_lines(keep_empty=False)
 
     def read_sides():
         if state["side"] is not None:
             return state["side"]
-        lines = text_edit.toPlainText().splitlines()
-        return [init_sides[i] if i < len(init_sides) else "" for i, line in enumerate(lines) if line.strip()]
+        raw = text_edit.markup_lines(keep_empty=True)
+        return [init_sides[i] if i < len(init_sides) else "" for i, line in enumerate(raw) if line]
 
     def wrap_text(tag):
-        """Negrita o cursiva en la selección (o en la línea del cursor); si ya la lleva, la quita."""
-        opening, closing = f"<{tag}>", f"</{tag}>"
-        cur = text_edit.textCursor()
-        if not cur.hasSelection():
-            cur.select(QTextCursor.SelectionType.LineUnderCursor)
-        sel = cur.selectedText().replace("\u2029", "\n")
-        if not sel:
-            cur.insertText(opening + closing)
-            cur.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.MoveAnchor, len(closing))
-            text_edit.setTextCursor(cur)
-            return
-        # cada línea es un párrafo: la etiqueta abre y cierra en cada una (sobre dos, «Dos</b>» salía como texto)
-        lines = sel.split("\n")
-        wrapped = all(not line.strip() or (line.startswith(opening) and line.endswith(closing)
-                                           and len(line) >= len(opening) + len(closing)) for line in lines)
-        new_text = "\n".join(line if not line.strip() else line[len(opening):-len(closing)] if wrapped
-                             else opening + line + closing for line in lines)
-        start = cur.selectionStart()
-        cur.insertText(new_text)
-        cur.setPosition(start)
-        cur.setPosition(start + len(new_text), QTextCursor.MoveMode.KeepAnchor)
-        text_edit.setTextCursor(cur)
+        """Negrita o cursiva visual en la selección (o en el párrafo del cursor); si ya la lleva, la quita."""
+        if tag == "b":
+            text_edit.toggle_bold(line_fallback=True)
+        elif tag == "i":
+            text_edit.toggle_italic(line_fallback=True)
 
     def apply_template(name):
         chosen = TEMPLATES.get(name)
@@ -168,9 +157,9 @@ def show(ed, found=None):
             return
         kind_code, sample = chosen
         kind_box.setCurrentIndex(max(0, kind_box.findData(kind_code)))
-        current = text_edit.toPlainText().strip()
+        current = tuple(read_lines())
         if not current or current in sample_texts:
-            text_edit.setPlainText("\n".join(sample))
+            text_edit.set_markup_lines(sample)
 
     def align_clicked(n):
         state["side"] = ALIGNS[n][1]
@@ -317,6 +306,8 @@ def show(ed, found=None):
     bold_btn, italic_btn = _button("N", lambda: wrap_text("b")), _button("C", lambda: wrap_text("i"))
     bold_btn.setStyleSheet("font-weight: bold; padding: 0;")
     italic_btn.setStyleSheet("font-style: italic; padding: 0;")
+    bold_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    italic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     bold_btn.setFixedSize(28, 28)
     italic_btn.setFixedSize(28, 28)
     bold_btn.setToolTip("Negrita en la selección o línea actual (otra vez la quita)")
@@ -367,7 +358,7 @@ def show(ed, found=None):
     left.setSpacing(8)
     left.addLayout(_row(_label("Contenido", "section"), 1, bold_btn, italic_btn, spacing=6))
     left.addWidget(text_edit, 1)
-    tip = _label("Cada línea es un párrafo. Admite <i>cursiva</i> y <b>negrita</b>.", "muted")
+    tip = _label("Cada párrafo es una línea (Mayús+Intro: salto dentro). Usa N/C o Ctrl+B/Ctrl+I para dar formato.", "muted")
     tip.setTextFormat(Qt.TextFormat.PlainText)
     tip.setWordWrap(True)
     left.addWidget(tip)
@@ -435,7 +426,7 @@ def show(ed, found=None):
 
     win.parts = {
         "template": template, "kind": kind_box, "border": border_box, "aligns": aligns,
-        "text": text_edit, "bold": lambda: wrap_text("b"), "italic": lambda: wrap_text("i"),
+        "text": text_edit, "read": read_lines, "bold": lambda: wrap_text("b"), "italic": lambda: wrap_text("i"),
         "preview": preview, "render": render, "ok": ok, "cancel": cancel, "remove": drop_btn,
         "colors": color_buttons, "pick": pick, "color_menu": color_menu,
     }

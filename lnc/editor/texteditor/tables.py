@@ -6,10 +6,12 @@ import math
 import re
 
 import shiboken6
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAbstractTextDocumentLayout, QBrush, QColor, QFont, QPalette, QTextDocument, QTextLength, QTextOption, QTextTable
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QAbstractTextDocumentLayout, QBrush, QColor, QFont, QPalette, QTextBlockFormat, QTextCursor, QTextDocument, QTextLength, QTextOption, QTextTable
 from PySide6.QtWidgets import (
+    QAbstractItemDelegate,
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QColorDialog,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -41,7 +44,7 @@ from lnc.motor import convert
 from lnc.qt import theme
 from lnc.qt.qtk import Dialog, after
 from lnc.qt.qtk import button as _button, label as _label, row as _row
-from . import frames
+from . import frames, rich_inline, table_borders
 
 # plantilla -> (cabecera, filas, opciones de convert.TABLE_OPTIONS)
 TEMPLATES = {
@@ -64,18 +67,54 @@ BORDER_PRESETS = convert.BORDER_PRESETS
 
 
 class RichCell(QStyledItemDelegate):
-    """Pinta cada casilla con su cursiva, negrita y saltos de línea, y calcula su altura real para no cortar texto."""
+    """Pinta cada casilla con su formato enriquecido, calcula su altura real sin recortar texto y abre un editor
+    enriquecido (sin mostrar código HTML) al editar."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._active = None
+
+    def active_editor(self):
+        return self._active if self._active is not None and shiboken6.isValid(self._active) else None
 
     @staticmethod
-    def _build_doc(text, font, alignment, width):
+    def _text_insets(option):
+        """Relleno horizontal y vertical efectivo (QSS de QTableWidget::item + margen de foco) que aplica paint()."""
+        widget = option.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        probe = QStyleOptionViewItem(option)
+        probe.text = ""
+        probe.rect = QRect(0, 0, 400, 400)
+        sub = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, probe, widget)
+        margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, widget) + 1
+        h_inset = max(0, 400 - sub.width()) + 2 * margin
+        v_inset = max(0, 400 - sub.height()) + 6  # los +3/-3 de box.adjust en paint()
+        return h_inset, v_inset
+
+    @staticmethod
+    def _cell_bg_and_ink(option, index, selected=False):
+        """Color de fondo real de la casilla y tinta de contraste adecuada."""
+        if selected:
+            return (option.palette.color(QPalette.ColorRole.Highlight),
+                    option.palette.color(QPalette.ColorRole.HighlightedText))
+        bg = index.data(Qt.ItemDataRole.BackgroundRole)
+        bg_c = bg.color() if isinstance(bg, QBrush) else (bg if isinstance(bg, QColor) else QColor())
+        if bg_c.isValid() and bg_c.alpha() > 0:
+            lum = 0.299 * bg_c.red() + 0.587 * bg_c.green() + 0.114 * bg_c.blue()
+            return bg_c, QColor("#1a1a1a") if lum >= 150 else QColor("#ececec")
+        alt = bool(option.features & QStyleOptionViewItem.ViewItemFeature.Alternate)
+        role = QPalette.ColorRole.AlternateBase if alt else QPalette.ColorRole.Base
+        return option.palette.color(role), option.palette.color(QPalette.ColorRole.Text)
+
+    @staticmethod
+    def _build_doc(text, font, alignment, width, bg_color=None):
         doc = QTextDocument()
         doc.setDefaultFont(font)
         doc.setDocumentMargin(0)
-        doc.setDefaultTextOption(QTextOption(alignment & Qt.AlignmentFlag.AlignHorizontal_Mask))
-        if "<" in text or "&" in text:
-            doc.setHtml(convert._inline(text))  # «<Habilidad>» o «HP < 50»: texto, no una etiqueta
-        else:
-            doc.setPlainText(text)
+        text_opt = QTextOption(alignment & Qt.AlignmentFlag.AlignHorizontal_Mask)
+        text_opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        doc.setDefaultTextOption(text_opt)
+        rich_inline.load_markup_doc(doc, [text], bg_color=bg_color)
         doc.setTextWidth(max(40, width))
         return doc
 
@@ -91,12 +130,13 @@ class RichCell(QStyledItemDelegate):
             width = sum(widget.columnWidth(cc) for cc in range(c, min(c + span, widget.columnCount())))
         if width <= 0:
             width = 160
-        doc = self._build_doc(text, option.font, option.displayAlignment, width - 10)
-        return QSize(int(doc.idealWidth()) + 12, max(28, math.ceil(doc.size().height()) + 10))
+        h_inset, v_inset = self._text_insets(option)
+        doc = self._build_doc(text, option.font, option.displayAlignment, max(40, width - h_inset))
+        return QSize(int(doc.idealWidth()) + h_inset + 2, max(28, math.ceil(doc.size().height()) + v_inset + 4))
 
     def paint(self, painter, option, index):
         text = index.data() or ""
-        if "<" not in text and "&" not in text:
+        if not text:
             return super().paint(painter, option, index)
         option = QStyleOptionViewItem(option)
         self.initStyleOption(option, index)
@@ -106,22 +146,13 @@ class RichCell(QStyledItemDelegate):
         box = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, option.widget)
         margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, option.widget) + 1  # el de Qt
         box.adjust(margin, 3, -margin, -3)
-        doc = self._build_doc(text, option.font, option.displayAlignment, box.width())
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        bg_c, ink = self._cell_bg_and_ink(option, index, selected=selected)
+        doc = self._build_doc(text, option.font, option.displayAlignment, box.width(), bg_color=bg_c)
         v = option.displayAlignment & Qt.AlignmentFlag.AlignVertical_Mask
         top = box.top() + {Qt.AlignmentFlag.AlignVCenter: (box.height() - doc.size().height()) / 2,
                            Qt.AlignmentFlag.AlignBottom: box.height() - doc.size().height()}.get(v, 0)
         context = QAbstractTextDocumentLayout.PaintContext()
-        selected = option.state & QStyle.StateFlag.State_Selected
-        if selected:
-            ink = option.palette.color(QPalette.ColorRole.HighlightedText)
-        else:
-            bg = index.data(Qt.ItemDataRole.BackgroundRole)
-            bg_c = bg.color() if isinstance(bg, QBrush) else (bg if isinstance(bg, QColor) else QColor())
-            if bg_c.isValid() and bg_c.alpha() > 0:
-                lum = 0.299 * bg_c.red() + 0.587 * bg_c.green() + 0.114 * bg_c.blue()
-                ink = QColor("#1a1a1a") if lum >= 150 else QColor("#ececec")
-            else:
-                ink = option.palette.color(QPalette.ColorRole.Text)
         context.palette.setColor(QPalette.ColorRole.Text, ink)
         painter.save()
         painter.translate(box.left(), max(top, box.top()))
@@ -129,12 +160,93 @@ class RichCell(QStyledItemDelegate):
         doc.documentLayout().draw(painter, context)
         painter.restore()
 
+    def _finish_editor(self, ed, action):
+        if not shiboken6.isValid(ed) or getattr(ed, "_finished", False):
+            return
+        ed._finished = True
+        if action == "cancel":
+            self.closeEditor.emit(ed, QAbstractItemDelegate.EndEditHint.RevertModelCache)
+            return
+        self.commitData.emit(ed)
+        hint = {
+            "next": QAbstractItemDelegate.EndEditHint.EditNextItem,
+            "prev": QAbstractItemDelegate.EndEditHint.EditPreviousItem,
+        }.get(action, QAbstractItemDelegate.EndEditHint.NoHint)
+        self.closeEditor.emit(ed, hint)
 
-def show(ed, found=None):
+    def createEditor(self, parent, option, index):
+        option = QStyleOptionViewItem(option)
+        self.initStyleOption(option, index)
+        bg_c, ink = self._cell_bg_and_ink(option, index, selected=False)
+        acc = option.palette.color(QPalette.ColorRole.Highlight).name()
+        sel_ink = option.palette.color(QPalette.ColorRole.HighlightedText).name()
+        ed = rich_inline.RichInlineEdit(parent, single_cell=True, bg_color=bg_c)
+        ed.setFont(option.font)
+        ed.setStyleSheet(
+            f"QTextEdit {{ background: {bg_c.name()}; color: {ink.name()}; border: 1px solid {acc}; "
+            f"padding: 3px 6px; selection-background-color: {acc}; selection-color: {sel_ink}; }}"
+        )
+        ed._cell_pos = (index.row(), index.column())
+        ed._h_align = option.displayAlignment & Qt.AlignmentFlag.AlignHorizontal_Mask
+        ed._v_inset = self._text_insets(option)[1]
+        self._active = ed
+        ed.destroyed.connect(lambda *_: setattr(self, "_active", None) if self._active is ed else None)
+        ed.commit_requested.connect(lambda action, w=ed: self._finish_editor(w, action))
+
+        def grow():
+            table = self.parent()
+            if not isinstance(table, QTableWidget) or not shiboken6.isValid(ed) or not shiboken6.isValid(table):
+                return
+            r, c = ed._cell_pos
+            if r >= table.rowCount() or c >= table.columnCount():
+                return
+            ed.document().setTextWidth(max(40, ed.viewport().width()))
+            needed = max(28, math.ceil(ed.document().size().height()) + ed._v_inset + 4)
+            rs = max(1, table.rowSpan(r, c))
+            cur_sum = sum(table.rowHeight(rr) for rr in range(r, min(r + rs, table.rowCount())))
+            if needed > cur_sum:
+                extra = math.ceil((needed - cur_sum) / rs)
+                for rr in range(r, min(r + rs, table.rowCount())):
+                    table.setRowHeight(rr, table.rowHeight(rr) + extra)
+                rect = table.visualRect(table.model().index(r, c))
+                if rect.isValid():
+                    ed.setGeometry(rect)
+
+        ed.document().contentsChanged.connect(grow)
+        return ed
+
+    def setEditorData(self, editor_widget, index):
+        if not isinstance(editor_widget, rich_inline.RichInlineEdit):
+            return super().setEditorData(editor_widget, index)
+        text = index.data() or ""
+        editor_widget.set_markup(text)
+        h_align = getattr(editor_widget, "_h_align", Qt.AlignmentFlag.AlignLeft)
+        bf = QTextBlockFormat()
+        bf.setAlignment(h_align)
+        cur = QTextCursor(editor_widget.document())
+        cur.select(QTextCursor.SelectionType.Document)
+        cur.mergeBlockFormat(bf)
+        editor_widget.selectAll()
+
+    def setModelData(self, editor_widget, model, index):
+        if not isinstance(editor_widget, rich_inline.RichInlineEdit):
+            return super().setModelData(editor_widget, model, index)
+        model.setData(index, editor_widget.markup(), Qt.ItemDataRole.EditRole)
+
+    def updateEditorGeometry(self, editor_widget, option, index):
+        editor_widget.setGeometry(option.rect)
+
+    def eventFilter(self, editor_widget, event):
+        if isinstance(editor_widget, rich_inline.RichInlineEdit) and event.type() == QEvent.Type.KeyPress:
+            return False  # RichInlineEdit gestiona Intro, Mayús+Intro, Tab, Esc y Ctrl+B/I directamente
+        return super().eventFilter(editor_widget, event)
+
+
+def show(ed, found=None, start_tab=0, start_border_scope=0):
     """Crea una tabla tras el párrafo del cursor o, con found (Sheet.table_at), cambia o quita esa. Un deshacer."""
     win = Dialog(ed.win)
     win.setWindowTitle("Editar tabla" if found else "Tabla")
-    win.resize(1060, 660)
+    win.resize(1060, 680)
     colors = theme.colors(ed.app.dark)
     init_rows = found[2] if found else [["Columna 1", "Columna 2"], ["Celda 1", "Celda 2"], ["Celda 1", "Celda 2"]]
     init_head = found[3] if found else True
@@ -145,6 +257,7 @@ def show(ed, found=None):
     init_heights = found[8] if found else None
     init_table = editor.table_of(found[0]) if found else None
     init_bgs = editor.table_cell_bgs(init_table) if init_table is not None else []
+    init_cell_borders = editor.table_cell_borders(init_table) if init_table is not None else []
     chosen_colors = convert.table_colors(init_options)  # {fondo/borde/texto/brillo: '#rrggbb'|'none'}
     columns, rows = QSpinBox(), QSpinBox()
     columns.setRange(1, 8)
@@ -294,6 +407,14 @@ def show(ed, found=None):
             if bounds is None:
                 continue
             top, left, height, width = bounds
+            # Conservar los bordes propios de los lados exteriores del rectángulo unido
+            merged_cb = {}
+            tl_cb = (grid.item(top, left).data(table_borders.CELL_BORDER_ROLE) or {}) if grid.item(top, left) else {}
+            bl_cb = (grid.item(top + height - 1, left).data(table_borders.CELL_BORDER_ROLE) or {}) if grid.item(top + height - 1, left) else {}
+            tr_cb = (grid.item(top, left + width - 1).data(table_borders.CELL_BORDER_ROLE) or {}) if grid.item(top, left + width - 1) else {}
+            for side, src in (("top", tl_cb), ("left", tl_cb), ("bottom", bl_cb), ("right", tr_cb)):
+                if side in src:
+                    merged_cb[side] = dict(src[side])
             texts = []
             for r, c, h, w in cells:
                 if top <= r < top + height and left <= c < left + width:
@@ -301,10 +422,13 @@ def show(ed, found=None):
                     if text := item.text().strip():
                         texts.append(text)
                     item.setText("")
+                    item.setData(table_borders.CELL_BORDER_ROLE, None)
                     if h > 1 or w > 1:
                         grid.setSpan(r, c, 1, 1)
             grid.item(top, left).setText(("<br/>" if height > 1 else " ").join(texts))
+            grid.item(top, left).setData(table_borders.CELL_BORDER_ROLE, merged_cb or None)
             grid.setSpan(top, left, height, width)
+        refresh_border_panel()
         redraw.start()
 
     def split_chosen():
@@ -369,6 +493,38 @@ def show(ed, found=None):
         """[[color '#rrggbb' o '' de cada celda]] en orden de filas."""
         return [[(grid.item(r, c).data(Qt.ItemDataRole.UserRole) or "") if grid.item(r, c) else ""
                  for c in starts(r)] for r in range(grid.rowCount())]
+
+    def read_cell_borders():
+        """[[{lado: {style, width, color}} de cada celda]] en orden de filas."""
+        return [[dict(grid.item(r, c).data(table_borders.CELL_BORDER_ROLE) or {}) if grid.item(r, c) else {}
+                 for c in starts(r)] for r in range(grid.rowCount())]
+
+    def has_custom_borders():
+        return any(cb for row in read_cell_borders() for cb in row)
+
+    def clear_all_cell_borders():
+        for r in range(grid.rowCount()):
+            for c in range(grid.columnCount()):
+                if (it := grid.item(r, c)) is not None:
+                    it.setData(table_borders.CELL_BORDER_ROLE, None)
+        refresh_border_panel()
+        if shiboken6.isValid(redraw):
+            redraw.start()
+
+    def selected_origins():
+        """Conjunto de (r, c) origen de las celdas seleccionadas (o la del cursor)."""
+        rects = rectangles()
+        occ = {(rr, cc): (r, c) for r, c, h, w in rects for rr in range(r, r + h) for cc in range(c, c + w)}
+        picked = set()
+        for box in grid.selectedRanges():
+            for rr in range(box.topRow(), box.bottomRow() + 1):
+                for cc in range(box.leftColumn(), box.rightColumn() + 1):
+                    if (rr, cc) in occ:
+                        picked.add(occ[rr, cc])
+        if not picked and (cur := grid.currentItem()) is not None:
+            if (cur.row(), cur.column()) in occ:
+                picked.add(occ[cur.row(), cur.column()])
+        return picked
 
     def set_chosen_cell_bg(color):
         """Aplica o quita (None/'') el color de fondo de las celdas seleccionadas en la cuadrícula."""
@@ -485,23 +641,36 @@ def show(ed, found=None):
             set_options(chosen[2])
 
     def wrap_cells(tag):
-        """Negrita o cursiva en las celdas elegidas; si ya la tienen entera, se la quita."""
-        opening, closing = f"<{tag}>", f"</{tag}>"
+        """Negrita o cursiva en el editor activo (si se edita una celda) o en las celdas elegidas."""
+        if (active := delegate.active_editor()) is not None:
+            if tag == "b":
+                active.toggle_bold(line_fallback=True)
+            elif tag == "i":
+                active.toggle_italic(line_fallback=True)
+            return
         for item in grid.selectedItems() or [grid.currentItem()]:
             if item is None:
                 continue
-            text = item.text()
-            wrapped = text.startswith(opening) and text.endswith(closing)
-            item.setText(text[len(opening):-len(closing)] if wrapped else opening + text + closing)
+            item.setText(rich_inline.toggle_markup(item.text(), tag))
         style_cells()
+        if shiboken6.isValid(redraw):
+            redraw.start()
 
     def preset(name):
+        for r in range(grid.rowCount()):
+            for c in range(grid.columnCount()):
+                if (it := grid.item(r, c)) is not None:
+                    it.setData(table_borders.CELL_BORDER_ROLE, None)
         for option, box in borders.items():
             box.setChecked(option not in BORDER_PRESETS[name])
+        refresh_border_panel()
+        if shiboken6.isValid(redraw):
+            redraw.start()
 
     def style_changed(n):
         nonlocal table_style
         table_style = style_box.itemData(n) or ""
+        refresh_border_panel()
         if shiboken6.isValid(redraw):
             redraw.start()
 
@@ -519,6 +688,10 @@ def show(ed, found=None):
         for c, bg in zip(starts(r), row_bgs):
             if bg and (it := grid.item(r, c)) is not None:
                 it.setData(Qt.ItemDataRole.UserRole, bg)
+    for r, row_cbs in enumerate(init_cell_borders):
+        for c, cb in zip(starts(r), row_cbs):
+            if cb and (it := grid.item(r, c)) is not None:
+                it.setData(table_borders.CELL_BORDER_ROLE, dict(cb))
     style_cells()
     set_options(init_options)
     for r, (codes, vcodes) in enumerate(zip(init_aligns, init_valigns or [""] * len(init_aligns))):
@@ -546,6 +719,7 @@ def show(ed, found=None):
         else:
             chosen_colors.pop(name, None)
         paint_color_btn(name)
+        refresh_border_panel()
         if shiboken6.isValid(redraw):
             redraw.start()
 
@@ -620,6 +794,8 @@ def show(ed, found=None):
         icon_btn.setStyleSheet("padding: 0;")
     bold_btn.setStyleSheet("font-weight: bold; padding: 0;")
     italic_btn.setStyleSheet("font-style: italic; padding: 0;")
+    bold_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    italic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     merge_btn.setFixedHeight(28)
     split_btn.setFixedHeight(28)
     for btn, tip_text in ((add_r_btn, "Añadir una fila bajo la elegida"), (del_r_btn, "Quitar la fila elegida"),
@@ -675,10 +851,11 @@ def show(ed, found=None):
     def render():
         data, has_head, chosen = read_grid(), head.isChecked(), options()
         bgs_rows = read_cell_bgs()
+        cborders_rows = read_cell_borders()
         rows = [(" | ".join(re.sub(r"\s*\|\s*", " / ", c.replace("\n", " ").strip()) for c in row),
                  has_head and r == 0, chosen + convert.align_options(letters(r)) + convert.valign_options(vletters(r))
                  + convert.spans_options(row_spans(r)) + convert.rowspans_options(row_heights(r))
-                 + convert.cell_bgs_options(bgs_rows[r]))
+                 + convert.cell_bgs_options(bgs_rows[r]) + convert.cell_borders_options(cborders_rows[r]))
                 for r, row in enumerate(data)]
         cols = grid.columnCount()
         column_widths = convert.col_widths(chosen, cols) or [100 / cols] * cols
@@ -744,7 +921,7 @@ def show(ed, found=None):
         opt.font = grid.font()
         for r, c, rs, cs in rectangles():
             idx = grid.model().index(r, c)
-            h = min(260, delegate.sizeHint(opt, idx).height())
+            h = delegate.sizeHint(opt, idx).height()
             if rs == 1:
                 heights_px[r] = max(heights_px[r], h)
             else:
@@ -759,6 +936,14 @@ def show(ed, found=None):
             if grid.rowHeight(r) != h:
                 grid.setRowHeight(r, h)
 
+    class _GridResizeWatch(QObject):
+        def eventFilter(self, obj, ev):
+            if ev.type() in (QEvent.Type.Resize, QEvent.Type.Show) and shiboken6.isValid(redraw):
+                redraw.start()
+            return False
+
+    grid_watch = _GridResizeWatch(grid)
+    grid.viewport().installEventFilter(grid_watch)
     redraw.timeout.connect(lambda: (fit_rows(), render()))
     grid.horizontalHeader().sectionResized.connect(lambda *_: shiboken6.isValid(redraw) and redraw.start())
     model = grid.model()
@@ -797,7 +982,7 @@ def show(ed, found=None):
         spacing=6,
     ))
     left.addWidget(grid, 1)
-    tip = _label("Doble clic o Tab para editar las celdas. Admite <i>cursiva</i> y <b>negrita</b>.", "muted")
+    tip = _label("Doble clic o Tab para editar las celdas. Mayús+Intro: salto de línea; Ctrl+B/Ctrl+I o N/C: formato.", "muted")
     tip.setTextFormat(Qt.TextFormat.PlainText)
     tip.setWordWrap(True)
     left.addWidget(tip)
@@ -833,9 +1018,166 @@ def show(ed, found=None):
     design_grid.addLayout(color_row, 3, 1)
     design_grid.setColumnStretch(1, 1)
 
+    # Controles de bordes individuales por celda (pestaña «Bordes» -> «Celdas elegidas»)
+    border_scope = QButtonGroup(win)
+    scope_table_btn = QPushButton("Toda la tabla", objectName="chip", checkable=True)
+    scope_cells_btn = QPushButton("Celdas elegidas", objectName="chip", checkable=True)
+    scope_table_btn.setToolTip("Cambia los bordes por defecto de toda la tabla")
+    scope_cells_btn.setToolTip("Edita bordes concretos (arriba, abajo, izquierda, derecha, interior) solo en las celdas elegidas")
+    border_scope.addButton(scope_table_btn, 0)
+    border_scope.addButton(scope_cells_btn, 1)
+    border_sel_label = _label("", "muted")
+    clear_custom_btn = _button("Quitar bordes individuales", clear_all_cell_borders)
+    clear_custom_btn.setToolTip("Borra los bordes puestos celda por celda y deja los de toda la tabla")
+
+    cell_bstyle_box = QComboBox()
+    for lbl, code in table_borders.CELL_BORDER_STYLES:
+        cell_bstyle_box.addItem(lbl, code)
+    cell_bstyle_box.setMinimumWidth(112)
+    cell_bstyle_box.setToolTip("Tipo de trazo a aplicar al borde elegido")
+
+    cell_bwidth_box = QComboBox()
+    for w in (1, 2, 3):
+        cell_bwidth_box.addItem(f"{w} px", w)
+    cell_bwidth_box.setFixedWidth(68)
+    cell_bwidth_box.setToolTip("Grosor del borde individual (el doble usa al menos 3 px)")
+
+    cell_bcolor = {"val": ""}
+    cell_bcolor_btn = QToolButton(win)
+    cell_bcolor_btn.setText(" Color")
+    cell_bcolor_btn.setIcon(frames.swatch(None))
+    cell_bcolor_btn.setIconSize(QSize(14, 14))
+    cell_bcolor_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    cell_bcolor_btn.setFixedHeight(28)
+
+    def paint_cell_bcolor():
+        val = cell_bcolor["val"]
+        cell_bcolor_btn.setIcon(frames.swatch(val or None))
+        cell_bcolor_btn.setToolTip(f"Color del borde individual: {val or 'el de la tabla'}")
+
+    def pick_cell_bcolor(color):
+        clean = QColor(color).name() if color and QColor(color).isValid() else ""
+        if clean:
+            frames.remember_color(ed.app, clean)
+        cell_bcolor["val"] = clean
+        paint_cell_bcolor()
+
+    cell_bcolor_btn.clicked.connect(lambda: open_swatch_menu(
+        pick_cell_bcolor, title="Color del borde individual", current=cell_bcolor["val"] or None
+    ).exec(cell_bcolor_btn.mapToGlobal(cell_bcolor_btn.rect().bottomLeft())))
+    paint_cell_bcolor()
+
+    def sync_cell_bwidth():
+        st = cell_bstyle_box.currentData()
+        cell_bwidth_box.setEnabled(st != "none")
+        if st == "double" and cell_bwidth_box.currentData() < 3:
+            cell_bwidth_box.setCurrentIndex(cell_bwidth_box.findData(3))
+
+    cell_bstyle_box.currentIndexChanged.connect(lambda _: sync_cell_bwidth())
+
+    border_diagram = table_borders.BorderPreviewWidget(colors, win)
+    border_edge_btns = {}
+
+    def cell_border_brush():
+        st = cell_bstyle_box.currentData() or "solid"
+        if st == "none":
+            return {"style": "none", "width": 0, "color": ""}
+        w = int(cell_bwidth_box.currentData() or 1)
+        if st == "double" and w < 3:
+            w = 3
+        return {"style": st, "width": w, "color": cell_bcolor["val"]}
+
+    def _current_bmap(rects):
+        return {
+            (r, c): dict(grid.item(r, c).data(table_borders.CELL_BORDER_ROLE) or {}) if grid.item(r, c) else {}
+            for r, c, _, _ in rects
+        }
+
+    def refresh_border_panel():
+        if not shiboken6.isValid(grid) or not shiboken6.isValid(border_diagram):
+            return
+        rects = rectangles()
+        sel = selected_origins()
+        chosen_opts = options()
+        bmap = _current_bmap(rects)
+        states, has_ih, has_iv = table_borders.summarize_selection_edges(
+            rects, bmap, sel, chosen_opts, grid.rowCount(), grid.columnCount(), chosen_colors, table_style
+        )
+        border_diagram.set_state(states, has_ih, has_iv)
+        if "inner_h" in border_edge_btns:
+            border_edge_btns["inner_h"].setEnabled(has_ih)
+        if "inner_v" in border_edge_btns:
+            border_edge_btns["inner_v"].setEnabled(has_iv)
+        custom = any(bmap.values())
+        clear_custom_btn.setVisible(custom)
+        if len(sel) == 1:
+            r0, c0 = next(iter(sel))
+            sel_txt = f"Celda {r0 + 1},{c0 + 1}"
+        elif sel:
+            sel_txt = f"{len(sel)} celdas"
+        else:
+            sel_txt = ""
+        border_sel_label.setText(sel_txt if border_scope.checkedId() == 1 else ("Con bordes individuales" if custom else ""))
+
+    def apply_cell_border(edge, spec=None, *, toggle=False):
+        """Aplica spec (o el trazo/grosor/color elegido) al borde edge de las celdas seleccionadas."""
+        rects = rectangles()
+        sel = selected_origins()
+        if not sel:
+            return
+        bmap = _current_bmap(rects)
+        if edge == "reset":
+            convert.apply_selection_borders(rects, bmap, sel, "reset")
+        else:
+            use_spec = dict(spec) if spec is not None else cell_border_brush()
+            if toggle and use_spec.get("style") != "none":
+                chosen_opts = options()
+                states, _, _ = table_borders.summarize_selection_edges(
+                    rects, bmap, sel, chosen_opts, grid.rowCount(), grid.columnCount(), chosen_colors, table_style
+                )
+                if table_borders.edge_matches_spec(states, edge, use_spec, chosen_opts, chosen_colors, table_style):
+                    use_spec = {"style": "none", "width": 0, "color": ""}
+            convert.apply_selection_borders(rects, bmap, sel, edge, use_spec)
+        for (r, c), val in bmap.items():
+            if (it := grid.item(r, c)) is not None:
+                it.setData(table_borders.CELL_BORDER_ROLE, val or None)
+        refresh_border_panel()
+        if shiboken6.isValid(redraw):
+            redraw.start()
+
+    border_diagram.edge_clicked.connect(lambda edge: apply_cell_border(edge, toggle=True))
+    for edge_key, edge_lbl, edge_tip in (
+        ("top", "Arriba", "Aplicar o quitar el borde superior de la selección"),
+        ("bottom", "Abajo", "Aplicar o quitar el borde inferior de la selección"),
+        ("left", "Izquierda", "Aplicar o quitar el borde izquierdo de la selección"),
+        ("right", "Derecha", "Aplicar o quitar el borde derecho de la selección"),
+        ("outer", "Exterior", "Aplicar o quitar los cuatro bordes exteriores de la selección"),
+        ("inner_h", "Filas int.", "Aplicar o quitar los bordes horizontales interiores de la selección"),
+        ("inner_v", "Cols. int.", "Aplicar o quitar los bordes verticales interiores de la selección"),
+        ("all", "Todos", "Aplicar o quitar todos los bordes de las celdas seleccionadas"),
+    ):
+        eb = _button(edge_lbl, lambda e=edge_key: apply_cell_border(e, toggle=True))
+        eb.setFixedHeight(26)
+        eb.setStyleSheet("padding: 0 6px;")
+        eb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        eb.setToolTip(edge_tip)
+        border_edge_btns[edge_key] = eb
+    reset_cell_borders_btn = _button("Restablecer", lambda: apply_cell_border("reset"))
+    reset_cell_borders_btn.setFixedSize(border_diagram.width(), 24)
+    reset_cell_borders_btn.setStyleSheet("padding: 0 4px;")
+    reset_cell_borders_btn.setToolTip("Devuelve las celdas seleccionadas al borde por defecto de la tabla")
+
     borders_tab = QWidget()
-    borders_grid = QGridLayout(borders_tab)
-    borders_grid.setContentsMargins(0, 10, 0, 2)
+    borders_col = QVBoxLayout(borders_tab)
+    borders_col.setContentsMargins(0, 8, 0, 2)
+    borders_col.setSpacing(8)
+    borders_col.addLayout(_row(_label("Aplicar a", "muted"), scope_table_btn, scope_cells_btn, 1, border_sel_label, spacing=6))
+
+    border_stack = QStackedWidget()
+
+    global_borders_page = QWidget()
+    borders_grid = QGridLayout(global_borders_page)
+    borders_grid.setContentsMargins(0, 2, 0, 0)
     borders_grid.setHorizontalSpacing(10)
     borders_grid.setVerticalSpacing(8)
     borders_grid.addWidget(_label("Preajustes", "muted"), 0, 0)
@@ -850,11 +1192,58 @@ def show(ed, found=None):
     sides.setColumnStretch(3, 1)
     borders_grid.addLayout(sides, 1, 1)
     borders_grid.addWidget(_label("Trazo", "muted"), 2, 0)
-    borders_grid.addLayout(_row(border_style_box, 1), 2, 1)
+    borders_grid.addLayout(_row(border_style_box, clear_custom_btn, 1, spacing=8), 2, 1)
     borders_grid.setColumnStretch(1, 1)
+
+    cell_borders_page = QWidget()
+    cell_b_row = QHBoxLayout(cell_borders_page)
+    cell_b_row.setContentsMargins(0, 2, 0, 0)
+    cell_b_row.setSpacing(10)
+    diag_col = QVBoxLayout()
+    diag_col.setContentsMargins(0, 0, 0, 0)
+    diag_col.setSpacing(4)
+    diag_col.addWidget(border_diagram, 0, Qt.AlignmentFlag.AlignTop)
+    diag_col.addWidget(reset_cell_borders_btn, 0, Qt.AlignmentFlag.AlignTop)
+    diag_col.addStretch(1)
+    cell_b_row.addLayout(diag_col)
+
+    cell_b_controls = QVBoxLayout()
+    cell_b_controls.setContentsMargins(0, 0, 0, 0)
+    cell_b_controls.setSpacing(6)
+    cell_b_controls.addLayout(_row(_label("Trazo", "muted"), cell_bstyle_box, cell_bwidth_box, cell_bcolor_btn, 1, spacing=6))
+    edges_grid = QGridLayout()
+    edges_grid.setContentsMargins(0, 0, 0, 0)
+    edges_grid.setHorizontalSpacing(4)
+    edges_grid.setVerticalSpacing(4)
+    for col_i, key in enumerate(("top", "bottom", "left", "right")):
+        edges_grid.addWidget(border_edge_btns[key], 0, col_i)
+    for col_i, key in enumerate(("outer", "inner_h", "inner_v", "all")):
+        edges_grid.addWidget(border_edge_btns[key], 1, col_i)
+    cell_b_controls.addLayout(edges_grid)
+    cell_b_controls.addStretch(1)
+    cell_b_row.addLayout(cell_b_controls, 1)
+
+    border_stack.addWidget(global_borders_page)
+    border_stack.addWidget(cell_borders_page)
+    borders_col.addWidget(border_stack)
+
+    def set_border_scope(idx):
+        border_stack.setCurrentIndex(idx)
+        (scope_cells_btn if idx == 1 else scope_table_btn).setChecked(True)
+        refresh_border_panel()
+
+    border_scope.idClicked.connect(set_border_scope)
+    set_border_scope(1 if start_border_scope == 1 else 0)
+    grid.itemSelectionChanged.connect(refresh_border_panel)
+    grid.currentCellChanged.connect(lambda *_: refresh_border_panel())
+    border_style_box.currentIndexChanged.connect(lambda *_: refresh_border_panel())
+    for box in borders.values():
+        box.toggled.connect(lambda *_: refresh_border_panel())
 
     props_tabs.addTab(design_tab, "Diseño y celdas")
     props_tabs.addTab(borders_tab, "Bordes")
+    if start_tab in (0, 1):
+        props_tabs.setCurrentIndex(start_tab)
     props_col.addWidget(props_tabs)
 
     preview_card = QFrame(objectName="card")
@@ -882,6 +1271,7 @@ def show(ed, found=None):
     split.setStretchFactor(1, 10)
     split.setSizes([560, 480])
     split.setChildrenCollapsible(False)
+    split.splitterMoved.connect(lambda *_: shiboken6.isValid(redraw) and redraw.start())
 
     column = QVBoxLayout(win)
     column.setContentsMargins(14, 12, 14, 12)
@@ -905,7 +1295,14 @@ def show(ed, found=None):
                  "render": render, "aligns": aligns, "borders": borders, "preset": preset, "options": options,
                  "letters": letters, "align": align_chosen, "valigns": valigns, "vletters": vletters,
                  "valign": valign_chosen, "join": merge_chosen, "unjoin": split_chosen, "spans": row_spans,
+                 "props_tabs": props_tabs, "border_scope": border_scope, "set_border_scope": set_border_scope,
+                 "cell_border_style": cell_bstyle_box, "cell_border_width": cell_bwidth_box,
+                 "cell_border_color": cell_bcolor_btn, "pick_cell_border_color": pick_cell_bcolor,
+                 "apply_cell_border": apply_cell_border, "clear_cell_borders": clear_all_cell_borders,
+                 "read_cell_borders": read_cell_borders, "border_diagram": border_diagram,
+                 "border_edge_btns": border_edge_btns, "reset_cell_borders": reset_cell_borders_btn,
                  "ok": ok, "cancel": cancel, "remove": drop_btn}
+    refresh_border_panel()
     fit_rows()
     QTimer.singleShot(0, fit_rows)
     render()
@@ -919,6 +1316,7 @@ def show(ed, found=None):
             vcodes, spans = [vletters(r) for r in range(grid.rowCount())], [row_spans(r) for r in range(grid.rowCount())]
             heights = [row_heights(r) for r in range(grid.rowCount())]
             cell_bgs = read_cell_bgs()
+            cell_borders = read_cell_borders()
             ed.on_sheet(lambda: ed.sheet.set_table(data, head=has_head, replace=found[:2] if found else None,
                                                    options=chosen, aligns=codes, valigns=vcodes, spans=spans,
-                                                   heights=heights, cell_bgs=cell_bgs))
+                                                   heights=heights, cell_bgs=cell_bgs, cell_borders=cell_borders))
