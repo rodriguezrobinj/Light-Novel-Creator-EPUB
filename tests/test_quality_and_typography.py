@@ -390,6 +390,38 @@ def test_quality_report_fixes_fansub_typos():
                                                   "<i>¿Qué haces?</i>", "«¿Qué?» ¡Ven aquí!"], [b.html for b in book.blocks]
 
 
+def test_quality_report_flags_dialogue_merged_into_a_paragraph():
+    """Una raya de diálogo que abre frase a media línea, tras un punto, suele ser otro párrafo que el PDF unió
+    (Kage 6, Roku 2 antes de la puntuación de párrafos; Farming 1, Eminence 5, Re Zero 3). Solo en párrafos de
+    narración: en uno de diálogo, la raya tras el punto puede ser el narrador. El inciso en minúscula y la raya
+    dentro de la prosa son español correcto y no avisan."""
+    texts = ["Él la miró sin decir nada. —¿Vienes conmigo?",
+             "Rem interrumpió la pregunta del joven. ―Parece bueno que estemos aquí.",
+             "<i>Estaba solo.</i> ―Nadie vendrá —pensó.",
+             # Mitsuha 1: narrador tras la pregunta, con rayas espaciadas; igual que otro hablante, no se distingue
+             "— ¿Dónde estoy? — Mitsuha miró a su alrededor.",
+             "—Hola, ¿qué tal? —Adiós.",
+             # Strange Grief 3: diálogo entre comillas; Mitsuha 1: la raya del narrador tras el habla de otra raya
+             "“¡¿Hay más en esto?!” —Tino lloró.",
+             "Un amigo le había dicho: —Sólo piensas después, ¿eh? — Esto hizo que se riera.",
+             "—¿Vienes? —preguntó ella.",
+             "Era tarde —demasiado tarde— para volver.",
+             "Leyó el cartel. «Prohibido el paso», decía.",
+             # La cursiva abierta antes del corte y cerrada después: el arreglo no puede partirla
+             "<i>Lo pensó. —Nunca más.</i>"]
+    blocks = [convert.Block("heading", 1, "Capítulo 1")] + [convert.Block("p", 1, t) for t in texts]
+    book = convert.Book("Libro", "", b"", blocks, [0])
+    report = [i for i in convert.quality_report(book) if i.kind == "merged"]
+    assert [(i.block, i.level, bool(i.edit)) for i in report] == [
+        (1, "Revisar", True), (2, "Revisar", True), (3, "Revisar", True), (11, "Revisar", False)], report
+    for issue in sorted((i for i in report if i.edit), key=lambda i: -i.edit[0]):
+        convert.edit_section(book, *issue.edit)
+    assert [b.html for b in book.blocks[1:7]] == [
+        "Él la miró sin decir nada.", "—¿Vienes conmigo?", "Rem interrumpió la pregunta del joven.",
+        "―Parece bueno que estemos aquí.", "<i>Estaba solo.</i>", "―Nadie vendrá —pensó."], \
+        [b.html for b in book.blocks]
+
+
 def test_quality_report_flags_english_title_case():
     """Nageki 1: títulos en español con mayúsculas al estilo inglés («La Guarida Del Lobo Blanco») avisan y su
     arreglo pone en minúscula solo las palabras funcionales conservando cursiva y negrita; los títulos en mayúsculas,
