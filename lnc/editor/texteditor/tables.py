@@ -830,7 +830,7 @@ def show(ed, found=None, start_tab=0, start_border_scope=0):
 
     # La vista previa sitúa la tabla entre los párrafos de alrededor.
     cursor_block = ed.sheet.textCursor().block()
-    before, after = (found[0].previous(), found[1].next()) if found else (cursor_block, cursor_block.next())
+    before, following = (found[0].previous(), found[1].next()) if found else (cursor_block, cursor_block.next())
 
     def around(block):
         text = block.text().replace(chr(0xFFFC), "").strip() if block.isValid() else ""  # sin las ilustraciones
@@ -846,7 +846,7 @@ def show(ed, found=None, start_tab=0, start_border_scope=0):
         "body { font-family: Georgia, serif; color: #1a1a1a; }"
         "p { text-indent: 1.5em; text-align: justify; margin: 0.6em 0; color: #9a9a9a; }"
         "td, th { text-align: left; vertical-align: top; }")
-    context = {"before": around(before), "after": around(after)}
+    context = {"before": around(before), "after": around(following)}
 
     def render():
         data, has_head, chosen = read_grid(), head.isChecked(), options()
