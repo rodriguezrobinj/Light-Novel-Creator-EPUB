@@ -176,7 +176,8 @@ def _paragraph_break(previous, row, room, *, indented, centered=False, spaced=Fa
     opens = row.text.startswith(DIALOGUE_OPEN)
     closes = ended and previous.endswith(DIALOGUE_CLOSE)
     dialogue = (opens and (ended or not across and previous.endswith(':'))
-                or closes and (room > 0.3 * row.size or opens or row.text[:1].isupper()))
+                # «¿Qué…?» y «¡No…!» tras cerrar un diálogo abren párrafo como una mayúscula
+                or closes and (room > 0.3 * row.size or opens or row.text.lstrip('¡¿')[:1].isupper()))
     score = (INDENT_WEIGHT * indented + WORD_FIT_WEIGHT * fits + SPACING_WEIGHT * spaced
              + DIALOGUE_WEIGHT * dialogue + STYLE_WEIGHT * style + PAGE_WEIGHT * page_start
              + DROP_CAP_WEIGHT * row.drop_cap

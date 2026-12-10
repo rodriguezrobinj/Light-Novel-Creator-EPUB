@@ -173,6 +173,22 @@ def test_pdf_caption_is_separate_from_following_prose():
         assert blocks[3].align == ("center" if font == "cour" else "")
 
 
+
+def test_pdf_two_line_caption_stays_one_caption():
+    """Un pie de dos líneas centradas es un solo pie: la segunda línea no se une a la prosa siguiente."""
+    doc = pymupdf.open()
+    page = _figure_page(doc, after=640)
+    page.insert_image(pymupdf.Rect(100, 220, 500, 580), pixmap=painted(60, 60, (30, 90, 150)),
+                      keep_proportion=False)
+    for y, text in ((601, "Mapa del valle"), (615, "y sus caminos")):
+        page.insert_text((300 - 11 * 0.6 * len(text) / 2, y), text, fontname="cour", fontsize=11)
+    path = TMP / "pie-dos-lineas.pdf"
+    doc.save(path)
+    blocks = convert.analyze(path).blocks
+    assert [(b.kind, plain(b.html), b.align) for b in blocks[2:]] == [
+        ("image", "", ""), ("p", "Mapa del valle y sus caminos", "center"),
+        ("p", "La marcha continuo al amanecer.", "")], [(b.kind, plain(b.html), b.align) for b in blocks]
+
 def test_pdf_clipped_or_rotated_illustration_matches_page():
     """El recorte del flujo PDF y el giro de su matriz cambian lo que se ve, aunque el xref sea el mismo."""
     rect = pymupdf.Rect(80, 200, 520, 600)

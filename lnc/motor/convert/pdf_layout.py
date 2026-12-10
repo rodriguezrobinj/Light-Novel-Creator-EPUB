@@ -696,7 +696,9 @@ def _table_header(rows):
     filled = [cell for cell in first.cells if cell]
     bold = len(filled) >= 2 and all(r.bold for cell in filled for r in cell)
     body_bold = all(r.bold for row in rest for cell in row.cells for r in cell)
-    shaded = len(set(first.backgrounds)) == 1 and all(row.backgrounds != first.backgrounds for row in rest)
+    # Una primera fila sin fondo sobre filas sombreadas (totales) no es cabecera
+    shaded = (None not in first.backgrounds and len(set(first.backgrounds)) == 1
+              and all(row.backgrounds != first.backgrounds for row in rest))
     return bold and not body_bold or shaded
 
 
