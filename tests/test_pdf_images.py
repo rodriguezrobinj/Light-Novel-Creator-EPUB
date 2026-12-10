@@ -61,6 +61,142 @@ def test_inline_image_is_noted_as_discarded():
     assert images == [(2, False)], images
 
 
+def test_pdf_repeated_logo_with_distinct_xrefs_is_omitted():
+    """Un logotipo copiado a un objeto distinto por página conserva la misma huella comprimida."""
+    logo = painted(50, 50, (60, 80, 100))
+    doc = pymupdf.open()
+    xrefs = []
+    rect = pymupdf.Rect(100, 200, 500, 600)
+    for _ in range(4):
+        page = _figure_page(doc)
+        if xrefs:
+            xref = doc.get_new_xref()
+            doc.update_object(xref, "<<>>")
+            doc.xref_copy(xrefs[0], xref)
+            page.insert_image(rect, xref=xref, keep_proportion=False)
+        else:
+            xref = page.insert_image(rect, pixmap=logo, keep_proportion=False)
+        xrefs.append(xref)
+    assert len(set(xrefs)) == 4 and len({doc.xref_stream_raw(xref) for xref in xrefs}) == 1
+    path = TMP / "logotipos-xrefs-distintos.pdf"
+    doc.save(path)
+    assert not [b for b in convert.analyze(path).blocks if b.kind == "image"]
+
+
+def _figure_page(doc, after=680):
+    page = doc.new_page(width=600, height=800)
+    if len(doc) == 1:
+        page.insert_text((72, 75), "Capitulo 1: Inicio", fontsize=20)
+        doc.set_toc([[1, "Capitulo 1: Inicio", 1]])
+    page.insert_text((72, 125), "El grupo cruzo el valle.", fontname="cour", fontsize=11)
+    page.insert_text((72, after), "La marcha continuo al amanecer.", fontname="cour", fontsize=11)
+    return page
+
+
+def test_pdf_contiguous_strips_are_one_illustration():
+    """Como en Re Zero 7–8, toda la ilustración sale en una pieza aunque el PDF la corte en tiras."""
+    doc = pymupdf.open()
+    page = _figure_page(doc)
+    for n, value in enumerate((30, 90, 150, 210)):
+        strip = painted(50, 20, (value, value, value))
+        y = 150 + n * 120
+        page.insert_image(pymupdf.Rect(0, y, 600, y + 120), pixmap=strip, keep_proportion=False)
+    path = TMP / "cuatro-tiras.pdf"
+    doc.save(path)
+    blocks = convert.analyze(path).blocks
+    assert [b.kind for b in blocks] == ["heading", "p", "image", "p"]
+    assert blocks[2].keep
+    pix = pymupdf.Pixmap(blocks[2].image)
+    assert [pix.pixel(pix.width // 2, int(pix.height * (n + 0.5) / 4))[0] for n in range(4)] == [30, 90, 150, 210]
+
+
+def test_pdf_prose_starts_in_white_margin_of_illustration():
+    """Re Zero 6: la última tira tiene un margen blanco donde empieza el texto."""
+    doc = pymupdf.open()
+    page = _figure_page(doc, after=585)
+    first_line = line("El grupo hablo durante el camino y acampo en el valle", 64)
+    page.insert_text((92, 570), first_line, fontname="cour", fontsize=11)
+    top = painted(80, 40, (40, 70, 90))
+    bottom = painted(80, 40, (255, 255, 255), (0, 0, 80, 22, (40, 70, 90)))
+    for y, pix in ((150, top), (390, bottom)):
+        page.insert_image(pymupdf.Rect(0, y, 600, y + 240), pixmap=pix, keep_proportion=False, overlay=False)
+    path = TMP / "tiras-con-margen.pdf"
+    doc.save(path)
+    blocks = convert.analyze(path).blocks
+    assert [b.kind for b in blocks] == ["heading", "p", "image", "p"]
+    assert blocks[2].keep and blocks[2].rect[3] < blocks[3].rect[3]
+    assert plain(blocks[3].html) == first_line + " La marcha continuo al amanecer."
+
+
+def test_pdf_full_page_plate_with_illustration_section_label_is_kept():
+    """Strongest Exorcist: la primera lámina tapa la etiqueta de su sección, que se guarda como título."""
+    doc = pymupdf.open()
+    _figure_page(doc)
+    page = doc.new_page(width=600, height=800)
+    heading = "Ilustraciones Adicionales Sin Texto"
+    page.insert_text((120, 115), heading, fontsize=20)
+    art = painted(60, 80, (30, 90, 150))
+    page.insert_image(page.rect, pixmap=art)
+    path = TMP / "lamina-con-etiqueta.pdf"
+    doc.save(path)
+    blocks = [b for b in convert.analyze(path).blocks if b.page == 2]
+    assert [(b.kind, plain(b.html), b.keep) for b in blocks] == [("heading", heading, True), ("image", "", True)]
+
+
+def test_pdf_midpage_illustration_stays_between_paragraphs():
+    doc = pymupdf.open()
+    page = _figure_page(doc)
+    art = painted(60, 60, (30, 90, 150))
+    page.insert_image(pymupdf.Rect(100, 220, 500, 580), pixmap=art, keep_proportion=False)
+    path = TMP / "ilustracion-entre-parrafos.pdf"
+    doc.save(path)
+    blocks = convert.analyze(path).blocks
+    assert [(b.kind, plain(b.html), b.keep) for b in blocks[1:]] == [
+        ("p", "El grupo cruzo el valle.", True), ("image", "", True),
+        ("p", "La marcha continuo al amanecer.", True)]
+    pix = pymupdf.Pixmap(blocks[2].image)
+    assert (pix.width, pix.height) == (60, 60)  # se conserva la imagen original
+
+
+def test_pdf_caption_is_separate_from_following_prose():
+    for font, x in (("cour", 300 - 11 * 0.6 * len("Mapa del valle") / 2), ("coit", 110)):
+        doc = pymupdf.open()
+        page = _figure_page(doc, after=615)
+        page.insert_image(pymupdf.Rect(100, 220, 500, 580), pixmap=painted(60, 60, (30, 90, 150)),
+                          keep_proportion=False)
+        page.insert_text((x, 601), "Mapa del valle", fontname=font, fontsize=11)
+        path = TMP / f"pie-{font}.pdf"
+        doc.save(path)
+        blocks = convert.analyze(path).blocks
+        assert [b.kind for b in blocks] == ["heading", "p", "image", "p", "p"]
+        assert [plain(b.html) for b in blocks[3:]] == ["Mapa del valle", "La marcha continuo al amanecer."]
+        assert blocks[3].align == ("center" if font == "cour" else "")
+
+
+def test_pdf_clipped_or_rotated_illustration_matches_page():
+    """El recorte del flujo PDF y el giro de su matriz cambian lo que se ve, aunque el xref sea el mismo."""
+    rect = pymupdf.Rect(80, 200, 520, 600)
+    art = painted(80, 40, (240, 20, 20), (40, 0, 80, 40, (20, 20, 240)))
+    for rotate, box in ((0, pymupdf.Rect(170, 240, 460, 560)), (90, rect)):
+        doc = pymupdf.open()
+        page = _figure_page(doc)
+        page.insert_image(rect, pixmap=art, keep_proportion=False, rotate=rotate)
+        if not rotate:
+            xref = page.get_contents()[-1]
+            clip = f"q {box.x0} {page.rect.height - box.y1} {box.width} {box.height} re W n\n".encode()
+            doc.update_stream(xref, clip + doc.xref_stream(xref) + b"\nQ")
+        path = TMP / f"ilustracion-transformada-{rotate}.pdf"
+        doc.save(path)
+        block = next(b for b in convert.analyze(path).blocks if b.kind == "image")
+        shown = page.get_pixmap(dpi=150, clip=box)
+        pix = pymupdf.Pixmap(block.image)
+        assert block.keep and block.rect == tuple(box)
+        assert (pix.width, pix.height) == (shown.width, shown.height)
+        for x, y in ((0.25, 0.25), (0.75, 0.75)):
+            point = int(x * pix.width), int(y * pix.height)
+            assert max(abs(a - b) for a, b in zip(pix.pixel(*point), shown.pixel(*point))) <= 8
+
+
 def test_transparent_image_keeps_its_transparency():
     """Un logo con transparencia (color negro y la forma en el canal alfa) no debe salir como un
     rectángulo negro: se guarda en PNG con su transparencia, y el EPUB lo declara como PNG."""
@@ -355,11 +491,12 @@ def test_title_made_of_images_is_read_with_ocr():
     assert titles == [(1, "Capítulo 1 - El nuevo reino"), (3, "Capítulo 2 - Una batalla muy larga"),
                       (5, "Palabras del autor")], titles
     assert not any(b.kind == "break" for b in book.blocks), [b.page for b in book.blocks if b.kind == "break"]
-    # Con marcadores, los títulos salen de ellos: el OCR no se usa (Mitsuha 7)
+    # La página con marcador toma su título de él, sin OCR (Mitsuha 7); las que no tienen marcador se leen por OCR
     doc.set_toc([[1, "Uno", 1]])
     doc.save(TMP / "titulo-imagen-marcadores.pdf")
     book = convert.analyze(TMP / "titulo-imagen-marcadores.pdf")
-    assert "Palabras del autor" not in [book.blocks[k].html for k in book.candidates]
+    titles = [(book.blocks[k].page, book.blocks[k].html) for k in book.candidates]
+    assert titles == [(1, "Uno"), (3, "Capítulo 2 - Una batalla muy larga"), (5, "Palabras del autor")], titles
 
 
 def test_section_number_at_top_band_is_not_a_page_number():

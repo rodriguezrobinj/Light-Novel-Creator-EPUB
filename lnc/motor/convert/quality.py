@@ -70,6 +70,40 @@ def _remojibake(text):
 
 
 
+# Raya de diálogo que abre frase a media línea, tras un fin de frase: otro párrafo que el PDF unió
+DIALOGUE_INSIDE = re.compile(r"([.!?…][»”\"’)]*)\s+([—―–])\s?(?=[¡¿A-ZÁÉÍÓÚÑ])")
+# Lo mismo en la línea del editor, con etiquetas en medio: el corte va tras el signo y sus cierres
+DIALOGUE_INSIDE_LINE = re.compile(
+    r"[.!?…][»”\"’)]*(?:</[a-z]+>)*()\s+(?=(?:<[a-z][^>]*>)*[—―–]\s?(?:<[a-z][^>]*>)*[¡¿A-ZÁÉÍÓÚÑ])")
+
+
+def _merged_dialogue(text):
+    """Cortes de DIALOGUE_INSIDE e índices de los que abren otro párrafo: solo la primera raya de un párrafo de
+    narración. Tras otra raya o en un diálogo entre comillas, «¿eh? —Mitsuha miró…» es el narrador, correcto y
+    sin forma de distinguirlo de otro hablante (Mitsuha 1: cientos de avisos falsos)."""
+    found = list(DIALOGUE_INSIDE.finditer(text))
+    if text[:1] in "—―–“«\"" or not found or re.search("[—―–]", text[:found[0].start(2)]):
+        return found, []
+    return found, [0]
+
+
+def _split_merged(line, total, valid):
+    """La línea del editor partida en los cortes válidos, o None si las etiquetas no casan o quedarían abiertas."""
+    cuts = list(DIALOGUE_INSIDE_LINE.finditer(line))
+    if len(cuts) != total:
+        return None
+    parts, start = [], 0
+    for n in valid:
+        parts.append(line[start:cuts[n].start(1)])
+        start = cuts[n].end()
+    parts.append(line[start:])
+    for part in parts:
+        opened = collections.Counter(re.findall(r"<([a-z]+)\b[^>]*(?<!/)>", part))
+        if opened != collections.Counter(re.findall(r"</([a-z]+)>", part)):
+            return None
+    return "\n\n".join(parts)
+
+
 # Cada tipo de aviso de quality_report con su título corto y su gravedad: Opciones → Informe de calidad deja
 # apagarlos o cambiarles la gravedad
 QUALITY_KINDS = [
@@ -83,8 +117,8 @@ QUALITY_KINDS = [
     ("honorific", "Honorífico escrito de varias formas", "Menor"), ("glossary", "Nombre distinto al glosario", "Menor"),
     ("capital", "Minúscula tras un punto", "Menor"), ("end", "Falta el punto final", "Menor"),
     ("name-variant", "Nombre escrito de dos formas", "Menor"), ("broken-link", "Enlace interno roto", "Revisar"),
-    ("title_case", "Mayúsculas de título al estilo inglés", "Menor"),
-] + [(kind, title, "Menor") for kind, title, _, _, _ in TYPOS]
+    ("title_case", "Mayúsculas de título al estilo inglés", "Menor"), ("merged", "Posible párrafo unido", "Revisar"),
+] +[(kind, title, "Menor") for kind, title, _, _, _ in TYPOS]
 
 
 
@@ -204,6 +238,18 @@ def quality_report(book, echoes=False, glossary=(), lang="es", titles=None):
                                 "empieza cada uno.",
                                 "Ábrelo con «Editar texto…» (tecla E) y deja una línea en blanco donde empiece "
                                 "cada párrafo.", _cut(text, 400), text=text))
+        found, valid = _merged_dialogue(text) if spanish and not (b.align or b.opening) else ([], [])
+        if valid:
+            first = found[valid[0]]
+            split = _split_merged(_line(b, k), len(found), valid)
+            report.append(Issue("merged", k, b.page, "Revisar", "Posible párrafo unido",
+                                "Una raya de diálogo abre frase tras la narración: en español cada intervención "
+                                "va en su propio párrafo, y en el PDF a menudo lo era.",
+                                "Separarlo en dos párrafos." if split else
+                                "Compáralo con la página del PDF y sepáralo con «Editar texto…» (tecla E).",
+                                _cut(text[:first.end()], tail=True) + _cut(text[first.end():]),
+                                _cut(text[:first.end(1)], tail=True) + " ¶\n" + _cut(text[first.start(2):])
+                                if split else "", (k, k + 1, split) if split else None, text))
         if number:
             report.append(Issue("number", k, b.page, "Revisar", "Número suelto",
                                 "Un párrafo que solo es un número suele ser el número de página del PDF.",

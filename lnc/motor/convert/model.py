@@ -22,6 +22,12 @@ class Row:
     heading: bool = False  # se decide en analyze, cuando ya se conoce el tamaño normal del texto
     starts: bool = False   # con esta línea empieza un marcador del PDF: abre un título nuevo
     box: tuple = ()        # rectángulo propio si la línea junta varias (etiqueta + nombre debajo)
+    lead: float = 0.0      # ancho estimado de la primera palabra
+    italic: bool = False   # cursiva en toda la línea
+    drop_cap: bool = False
+    cap_inset: bool = False  # la línea deja sitio a la capitular de arriba
+    typeface: tuple = ()    # fuente, color y énfasis del tramo dominante
+    subtitle: bool = False  # el estilo identifica un apartado sin entrada propia en el índice
 
 
 @dataclass

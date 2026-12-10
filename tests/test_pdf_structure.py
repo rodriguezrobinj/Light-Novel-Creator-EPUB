@@ -3,6 +3,7 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 import pymupdf
+import lnc
 from lnc.motor import convert
 
 from tests.helpers import (
@@ -22,6 +23,172 @@ from tests.helpers import (
 )
 
 TMP = None
+
+
+def _save_layout(doc, name):
+    path = TMP / f"{name}.pdf"
+    doc.save(path)
+    doc.close()
+    return convert.analyze(path)
+
+
+def _two_column_book(name, spanning=()):
+    doc = pymupdf.open()
+    content = [(x, y + offset, line(f"{side} {i:02d} ", 32), 11, "cour")
+               for i, y in enumerate(range(145, 682, 28))
+               for x, side, offset in ((65, "Izquierda", 0), (330, "Derecha", 2 if i % 2 else 7))]
+    add_page(doc, 1, [*spanning, *content])
+    add_page(doc, 2, [(65, 110, "Termina el libro con este parrafo.", 11, "cour")])
+    return _save_layout(doc, name)
+
+
+def test_pdf_reads_left_column_before_right():
+    book = _two_column_book("dos-columnas")
+    text = " ".join(plain(b.html) for b in book.blocks if b.page == 1)
+    assert re.findall(r"(Izquierda|Derecha) \d+", text) == ["Izquierda"] * 20 + ["Derecha"] * 20, text
+
+
+def test_pdf_keeps_spanning_title_above_both_columns():
+    title = "El titulo abarca las dos columnas"
+    footer = "Esta linea queda debajo de ambas columnas."
+    book = _two_column_book("titulo-a-lo-ancho", [(143, 106, title, 19, "cobo"), (72, 730, footer, 11, "cour")])
+    blocks = [b for b in book.blocks if b.page == 1]
+    text = " ".join(plain(b.html) for b in blocks)
+    assert blocks[0].kind == "heading" and text.startswith(title) and text.endswith(footer), text
+    assert text.index("Izquierda 19") < text.index("Derecha 00"), text
+
+
+def test_pdf_column_of_short_entries_keeps_each_entry_apart():
+    """Farming Life 2: entre fichas hay más aire que entre líneas y se repite más; no debe ser el interlineado."""
+    doc = pymupdf.open()
+    content = []
+    for x, side, offset in ((60, "L", 0), (320, "R", 3)):
+        y = 110
+        for g in range(7):
+            content.append((x, y + offset, f"Raza {side}{g}", 10, "cour"))
+            y += 20
+            for e in range(2):
+                content.append((x, y + offset, f"[Nombre {side}{g}{e}]", 10, "cour"))
+                content.append((x, y + 14 + offset, line(f"Descripcion {side}{g}{e} que llena.", 36)[:-1] + ".", 10, "cour"))
+                y += 34
+    add_page(doc, 1, content)
+    add_page(doc, 2, [(65, 110, "Termina el libro con este parrafo.", 11, "cour")])
+    book = _save_layout(doc, "fichas-en-columnas")
+    texts = [plain(b.html) for b in book.blocks if b.page == 1]
+    names = [t for t in texts if t.startswith("[Nombre")]
+    assert len(names) == 28 and not any(re.search(r"\. \[Nombre", t) for t in texts), texts
+
+
+def _grid(page, xs, ys):
+    for x in xs:
+        page.draw_line((x, ys[0]), (x, ys[-1]))
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+
+
+def test_pdf_grid_uses_native_table_with_formatted_cells():
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [
+        (80, 160, "Nombre", 11, "hebo"), (207, 160, "Raza", 11, "hebo"), (334, 160, "Nivel", 11, "hebo"),
+        (80, 185, "Ana | Luz", 11, "helv"), (207, 185, "Humana", 11, "heit"), (334, 185, "3", 11, "helv"),
+        (80, 210, "Sol", 11, "helv"), (207, 210, "Elfo", 11, "helv"), (334, 210, "7", 11, "helv"),
+    ])
+    _grid(page, [72, 199, 326, 453], [141, 166, 191, 216])
+    book = _save_layout(doc, "tabla-con-malla")
+    assert [(b.kind, b.align, b.html) for b in book.blocks if b.align.startswith("table")] == [
+        ("p", "table-head", "<b>Nombre</b> | <b>Raza</b> | <b>Nivel</b>"),
+        ("p", "table", "Ana &#124; Luz | <i>Humana</i> | 3"),
+        ("p", "table", "Sol | Elfo | 7"),
+    ]
+    assert sum("Ana" in b.html for b in book.blocks) == 1
+    out = TMP / "tabla-con-malla.epub"
+    convert.write_epub(book, [(0, "Tabla")], out)
+    text = epub_text(out)
+    assert text.count("<table") == 1 and "<th" in text and "Ana &#124; Luz" in text, text
+
+
+def test_pdf_single_cell_stays_a_frame():
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [(82, 170, "Aviso del sistema.", 11, "cour")])
+    page.draw_rect((72, 150, 440, 190))
+    book = _save_layout(doc, "recuadro-una-celda")
+    assert [b.align for b in book.blocks if "Aviso" in b.html] == ["frame"]
+    assert not any(b.align.startswith("table") for b in book.blocks)
+
+
+def test_pdf_table_continues_on_next_page_without_repeating_header():
+    doc = pymupdf.open()
+    for number, top, names in ((1, 730, ("Ana", "Luis")), (2, 58, ("Sol", "Paz"))):
+        x = 72 + number - 1
+        page = add_page(doc, number, [(x + 8, top + 17, "Nombre", 11, "hebo"),
+                                     (x + 135, top + 17, "Nivel", 11, "hebo"),
+                                     *[(col, top + 42 + i * 25, text, 11, "helv")
+                                       for i, name in enumerate(names) for col, text in ((x + 8, name), (x + 135, "4"))]])
+        _grid(page, [x, x + 127, x + 254], [top + i * 25 for i in range(4)])
+    book = _save_layout(doc, "tabla-entre-paginas")
+    assert [(b.page, b.align, plain(b.html)) for b in book.blocks if b.align.startswith("table")] == [
+        (1, "table-head", "Nombre | Nivel"), (1, "table", "Ana | 4"), (1, "table", "Luis | 4"),
+        (2, "table", "Sol | 4"), (2, "table", "Paz | 4"),
+    ]
+
+
+def test_pdf_detects_a_grid_of_colored_cells():
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [])
+    for i, row in enumerate((("Zona", "Clima"), ("Norte", "Frio"), ("Sur", "Calido"))):
+        for j, text in enumerate(row):
+            x, y = 72 + j * 120, 140 + i * 25
+            color = (0.8, 0.8, 0.8) if i == 0 else (0.9, 0.9, 0.9)
+            page.draw_rect((x, y, x + 120, y + 25), color=None, fill=color)
+            page.insert_text((x + 8, y + 18), text, fontsize=11)
+    book = _save_layout(doc, "tabla-con-fondos")
+    from lnc.motor.convert.markup import BORDER_PRESETS, table_align
+
+    tables = [b for b in book.blocks if b.align.startswith("table")]
+    assert [b.html for b in tables] == ["Zona | Clima", "Norte | Frio", "Sur | Calido"]
+    assert tables[0].align == table_align(True, (*BORDER_PRESETS["Ninguno"], "fondos-cccccc-cccccc"))
+
+
+def test_pdf_borderless_table_between_prose_paragraphs():
+    from lnc.motor.convert.markup import BORDER_PRESETS, TABLE_NEW, table_align
+
+    doc = pymupdf.open()
+    add_page(doc, 1, [(72, 115, line("Antes, el viajero escribio un inventario ", 60) + ".", 11, "cour"),
+                      *[(x, 170 + 20 * i, text, 11, "cour")
+                        for i, name in enumerate(("Madera", "Piedra", "Acero", "Crin"))
+                        for x, text in ((75 + i % 2 * 2, name), (245 - i % 2, str(i + 1)))],
+                      (72, 285, line("Despues, el viajero siguio su camino ", 60) + ".", 11, "cour")])
+    book = _save_layout(doc, "tabla-sin-bordes")
+    rows = [b for b in book.blocks if b.align.startswith("table")]
+    assert [b.html for b in rows] == ["Madera | 1", "Piedra | 2", "Acero | 3", "Crin | 4"]
+    borders = BORDER_PRESETS["Ninguno"]
+    assert [b.align for b in rows] == [table_align(options=(*borders, TABLE_NEW))] + [table_align(options=borders)] * 3
+    first, last = book.blocks.index(rows[0]), book.blocks.index(rows[-1])
+    assert book.blocks[first - 1].html.startswith("Antes,") and book.blocks[last + 1].html.startswith("Despues,")
+
+
+def test_pdf_index_with_aligned_page_numbers_stays_an_index():
+    doc = pymupdf.open()
+    add_page(doc, 1, [(72, 100, "Contenido", 20, "hebo"),
+                      *[(x, 160 + 20 * i, text, 11, "cour") for i in range(4)
+                        for x, text in ((90, f"Capitulo {i + 1}"), (390, str(15 + 10 * i)))]])
+    add_page(doc, 2, [(72, 120, "Capitulo 1", 20, "hebo"), (72, 155, "Aqui empieza la historia.", 11, "cour")])
+    book = _save_layout(doc, "indice-alineado")
+    assert not any(b.page == 1 or b.align.startswith("table") for b in book.blocks)
+    assert any(page == 1 for page, _, _ in book.skipped)
+
+
+def test_pdf_large_gaps_in_two_prose_paragraphs_do_not_make_a_table():
+    doc = pymupdf.open()
+    add_page(doc, 1, [(72, 120, line("La historia comienza al pie de la montana ", 60) + ".", 11, "cour"),
+                      (72, 175, line("El viajero se alejo de la aldea sin despedirse", 32), 11, "cour"),
+                      (330, 175, "porque estaba a punto de anochecer.", 11, "cour"),
+                      (72, 225, line("El caballo siguio su camino por el bosque", 32), 11, "cour"),
+                      (330, 225, "sin detenerse junto al rio.", 11, "cour")])
+    book = _save_layout(doc, "huecos-en-prosa")
+    text = " ".join(plain(b.html) for b in book.blocks)
+    assert "porque estaba a punto de anochecer." in text and "sin detenerse junto al rio." in text
+    assert not any(b.align.startswith("table") for b in book.blocks)
 
 
 def test_analyze():
@@ -487,6 +654,116 @@ def test_distant_heading_lines_are_separate_titles():
                         "Capitulo 2: Un titulo tan largo que ocupa dos lineas"], headings
 
 
+def test_body_size_subtitles_use_the_document_style():
+    """Maryoku 8 enseña el estilo con marcadores; Maryoku 1 deja una historia extra sin marcar."""
+    doc = pymupdf.open()
+    for n, title in enumerate(("El lado de Beretta", "El lado de la bruja", "El lado de Selene",
+                               "Historia extra: La aldea pionera"), 1):
+        color = (0.2, 0.3, 0.6) if n < 4 else (0, 0, 0)
+        page = doc.new_page()
+        page.insert_text((72, 115), f"Capítulo {n}: El viaje", fontsize=20, fontname="hebo")
+        page.insert_text((72, 140), title, fontsize=11, fontname="hebo", color=color)
+        for y in (173, 188, 203):
+            page.insert_text((72, y), line("Un párrafo sigue contando la historia de la aldea", 62),
+                             fontsize=11, fontname="cour")
+        if n == 3:
+            page.insert_text((72, 218), "Una frase destacada", fontsize=11, fontname="hebo", color=color)
+            page.insert_text((72, 233), line("El párrafo sigue en el mismo bloque de texto", 62),
+                             fontsize=11, fontname="cour")
+    doc.set_toc([[1, "Capítulo 1: El viaje", 1], [2, "El lado de Beretta", 1],
+                 [1, "Capítulo 2: El viaje", 2], [2, "El lado de la bruja", 2],
+                 [1, "Capítulo 3: El viaje", 3], [1, "Capítulo 4: El viaje", 4]])
+    book = _save_layout(doc, "subtitulos-tipograficos")
+    heads = [(plain(b.html), k in book.candidates) for k, b in enumerate(book.blocks) if b.kind == "heading"]
+    assert heads == [
+        ("Capítulo 1: El viaje", True), ("El lado de Beretta", False),
+        ("Capítulo 2: El viaje", True), ("El lado de la bruja", False),
+        ("Capítulo 3: El viaje", True), ("El lado de Selene", False),
+        ("Capítulo 4: El viaje", True), ("Historia extra: La aldea pionera", False),
+    ], heads
+
+
+def test_loud_prose_and_framed_status_are_not_headings():
+    """Mitsuha 7 destaca un estruendo; The World's Strongest Witch enmarca las ventanas de estado."""
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "hebo"),
+                             (72, 150, line("La roca caía con gran velocidad", 60), 11, "cour"),
+                             (72, 180, "¡BOOOM!", 20, "hebo"),
+                             (72, 210, line("La roca se partió contra el suelo", 60), 11, "cour"),
+                             (72, 225, "Y la tierra tembló.", 11, "cour"),
+                             (85, 280, "ESTADO", 20, "hebo"),
+                             (85, 305, "Nivel actual: 2", 11, "cour"),
+                             (72, 365, line("Después siguieron caminando hacia la aldea", 60), 11, "cour")])
+    page.draw_rect(pymupdf.Rect(72, 250, 395, 320))
+    page = add_page(doc, 2, [(85, 140, "Capitulo 2: Final", 20, "hebo"),
+                             (72, 220, line("Ahora la historia continuaba por otro camino", 60), 11, "cour")])
+    page.draw_rect(pymupdf.Rect(72, 110, 395, 160))
+    book = _save_layout(doc, "estruendo-y-estado")
+    assert [convert._plain(b) for b in book.blocks if b.kind == "heading"] == [
+        "Capitulo 1: Inicio", "Capitulo 2: Final"]
+    assert any(b.kind == "p" and "¡BOOOM!" in convert._plain(b) for b in book.blocks)
+    assert any(b.kind == "p" and "ESTADO" in convert._plain(b) and b.align.startswith("frame")
+               for b in book.blocks)
+
+
+def test_multiline_bookmark_recovers_unreadable_small_caps_label():
+    """Eminence 7 A5: el marcador da la etiqueta de versalitas que el PDF extrae con letras erróneas."""
+    from lnc.motor.convert.pdf_ocr import FONT_DIR
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    font = pymupdf.Font(fontfile=str(FONT_DIR / "liberation-400-normal.ttf"))
+    writer = pymupdf.TextWriter(page.rect)
+    corrupt = "CĵǙƘǵǼƯǈ 3"
+    writer.append(((page.rect.width - font.text_length(corrupt, fontsize=11)) / 2, 85), corrupt, font, 11)
+    writer.write_text(page)
+    for y, text in ((108, "La guerra de"), (128, "sucesión")):
+        x = (page.rect.width - pymupdf.get_text_length(text, fontname="hebo", fontsize=14)) / 2
+        page.insert_text((x, y), text, fontsize=14, fontname="hebo")
+    for y in (169, 184, 199):
+        page.insert_text((72, y), line("La ciudad se extendía delante de nosotros", 62), fontsize=11, fontname="cour")
+    doc.set_toc([[1, "Capítulo 3: La guerra de sucesión", 1]])
+    book = _save_layout(doc, "titulo-versalitas-multilinea")
+    heads = [convert._plain(b) for b in book.blocks if b.kind == "heading"]
+    assert heads == ["Capítulo 3: La guerra de sucesión"], heads
+    assert all(corrupt not in convert._plain(b) for b in book.blocks)
+
+
+def test_image_title_uses_ocr_only_where_bookmark_is_missing():
+    """Oukoku 3 tiene títulos rasterizados; el marcador de Mitsuha 7 evita leer su imagen de nuevo."""
+    from tests.test_pdf_images import text_image
+
+    doc = pymupdf.open()
+    for n in (1, 2):
+        page = doc.new_page()
+        for y in (159, 174, 189):
+            page.insert_text((72, y), line("La historia continúa después de la ilustración", 62),
+                             fontsize=11, fontname="cour")
+        pix, w, h = text_image(f"Capítulo {n} - El nuevo reino")
+        x = (page.rect.width - w) / 2
+        page.insert_image(pymupdf.Rect(x, 90, x + w, 90 + h), pixmap=pix)
+    doc.set_toc([[1, "Capítulo 1: Texto del marcador", 1]])
+    book = _save_layout(doc, "ocr-con-marcador-parcial")
+    assert [convert._plain(book.blocks[k]) for k in book.candidates] == [
+        "Capítulo 1: Texto del marcador", "Capítulo 2 - El nuevo reino"]
+
+
+def test_contents_with_chapter_number_glued_to_prose_stays_out_of_chapters():
+    """Eminence 7 A5 mezcla entradas del índice con extractos y conserva marcadores para los capítulos."""
+    doc = pymupdf.open()
+    add_page(doc, 1, [(72, 115, "CHAPTER 5Was it a certain anime?", 18, "hebo"),
+                      (72, 150, "CHAPTER 6Who was waiting there?", 18, "hebo")])
+    add_page(doc, 2, [(72, 115, "Chapter 5: The war begins", 18, "hebo"),
+                      (72, 155, line("The war had just begun in the old city", 60), 11, "cour"),
+                      (72, 170, line("The noise filled the streets of the capital", 60), 11, "cour"),
+                      (72, 185, "We walked on.", 11, "cour")])
+    doc.set_toc([[1, "Chapter 5: The war begins", 2]])
+    book = _save_layout(doc, "indice-pegado-a-prosa")
+    heads = [convert._plain(b) for b in book.blocks if b.kind == "heading"]
+    assert heads == ["Chapter 5: The war begins"], heads
+    assert any("CHAPTER 5Was" in convert._plain(b) for b in book.blocks if b.kind == "p")
+
+
 def test_heading_that_is_not_a_chapter_is_written_as_subtitle():
     """Un título que no es capítulo (p. ej. "El lado de la bruja") se ve como subtítulo, no como texto normal."""
     book = convert.analyze(make_novel())
@@ -756,6 +1033,368 @@ def test_blank_line_in_short_dialogue_book_splits_paragraphs():
     assert breaks == [], breaks
     k = next(k for k, b in enumerate(book.blocks) if "Sí, ya voy 25" in b.html)
     assert book.blocks[k - 1].html.endswith("se marcho 24."), (book.blocks[k - 1].html, book.blocks[k].html)
+
+
+def test_slightly_wider_gap_without_indent_splits_paragraphs():
+    """Rendatsu no Kyoushitsu 2: sin sangría, las líneas de un párrafo van a 19 pt y los párrafos a 22. Un párrafo
+    cuya última línea llega al margen se unía al siguiente: el corte pedía 1,3 veces el paso más común (22)."""
+    doc = pymupdf.open()
+    for number in (1, 2):
+        lines, y = [(72, 100, "Capitulo 1: Inicio", 20, "helv")] if number == 1 else [], 130
+        for n in range(9):
+            lines.append((72, y, line(f"Parrafo {number}{n} que ocupa", 60), 11, "cour"))
+            lines.append((72, y + 19, line(f"todo el ancho {number}{n}", 59) + ".", 11, "cour"))
+            lines.append((72, y + 41, f"“Dialogo {number}{n}.”", 11, "cour"))
+            y += 63
+        add_page(doc, number, lines)
+    path = TMP / "aire-entre-parrafos.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    texts = [b.html for b in book.blocks if b.kind == "p"]
+    assert len(texts) == 36, texts[:4]
+    assert texts[0].startswith("Parrafo 10") and texts[0].endswith("."), texts[0]
+    assert texts[2].startswith("Parrafo 11"), texts[2]
+    # Re Zero 3: líneas a 12,5 pt (pasos de 12 y 13 al redondear) y párrafos a 24: el párrafo sigue entero
+    doc = pymupdf.open()
+    lines, y = [(72, 100, "Capitulo 1: Inicio", 20, "helv")], 130.0
+    for n in range(9):
+        for k in range(4):
+            lines.append((72, y, line(f"Linea {k} del parrafo {n}", 60) + ("." if k == 3 else ""), 11, "cour"))
+            y += 12.4 if k % 2 else 12.6
+        y += 24 - 12.4
+    add_page(doc, 1, lines)
+    path = TMP / "paso-medio.pdf"
+    doc.save(path)
+    texts = [b.html for b in convert.analyze(path).blocks if b.kind == "p" and b.html.startswith("Linea")]
+    assert len(texts) == 9, [t[:30] for t in texts]
+
+
+def test_protruding_dash_does_not_move_body_margins():
+    """Una raya fuera de caja no convierte todas las líneas de prosa en líneas sangradas."""
+    doc = pymupdf.open()
+    first = line("La expedición siguió bajo la tormenta", 59) + "x"
+    second = line("Nadie quiso mirar hacia atrás", 59) + "x"
+    end = line("Solo se oía el viento", 50) + "."
+    start = line("Al alba el camino volvió a abrirse", 59) + "."
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"),
+                      (42, 140, line("-Volvamos antes de que anochezca", 70), 11, "cour"),
+                      (72, 154, first, 11, "cour"), (72, 168, second, 11, "cour"),
+                      (72, 182, end, 11, "cour"), (72, 196, start, 11, "cour")])
+    path = TMP / "raya-fuera-de-caja.pdf"
+    doc.save(path)
+    paras = [b.html for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert any(p.endswith(f"{first} {second} {end}") for p in paras), paras
+    assert start in paras, paras
+
+
+def test_word_fit_splits_short_paragraph_and_joins_long_proper_name():
+    """Al 85 % cabía «Otro»; al 75 % no cabía el nombre partido en dos spans."""
+    doc = pymupdf.open()
+    full = line("Primera línea hasta el borde", 59) + "x"
+    end = line("Aquí termina el primer párrafo", 50) + "."
+    wrap = line("Otro párrafo comienza con el nombre", 44) + "x"
+    name, tail = "Constantino", line("politano y sus compañeros en el camino", 48) + "x"
+    last = line("Siguieron juntos hasta la ciudad", 59) + "."
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"),
+                      (72, 140, full, 11, "cour"), (72, 154, end, 11, "cour"),
+                      (72, 168, wrap, 11, "cour"), (72, 182, name, 11, "coit"),
+                      (72 + 6.6 * len(name), 182, tail, 11, "cour"), (72, 196, last, 11, "cour")])
+    path = TMP / "ajuste-de-palabra.pdf"
+    doc.save(path)
+    paras = [convert._plain(b) for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert f"{full} {end}" in paras, paras
+    assert f"{wrap} {name}{tail} {last}" in paras, paras
+
+
+def test_dialogue_opens_paragraph_at_the_same_margin_and_spacing():
+    """La raya, las comillas de apertura y el cierre de un diálogo marcan el cambio de voz."""
+    doc = pymupdf.open()
+    prose = line("Les contó lo que había pasado", 59) + "."
+    dash = line("—Falta alguien en el campamento", 59) + "."
+    quote = line("«Volveré antes que nadie», prometió al salir", 58) + ".»"
+    after = line("Nadie volvió a saber de ella", 59) + "."
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"), (72, 140, prose, 11, "cour"),
+                      (72, 154, "—", 11, "china-s"), (83, 154, dash[1:], 11, "cour"),
+                      (72, 168, quote, 11, "cour"), (72, 182, after, 11, "cour")])
+    path = TMP / "dialogo-sin-sangria.pdf"
+    doc.save(path)
+    paras = [b.html for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert [p for p in paras if p in (prose, dash, quote, after)] == [prose, dash, quote, after], paras
+
+
+def test_horizontal_bar_after_a_full_line_opens_dialogue():
+    """Re Zero 3: la raya «―» (U+2015) tras una pregunta que llena la línea abre otra intervención."""
+    doc = pymupdf.open()
+    first = line("―Querido huesped, querido huesped. Hay algo", 58) + "?"
+    second = line("―Querido huesped. Se encuentra enfermo", 58) + "?"
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"),
+                      (72, 140, "―", 11, "china-s"), (83, 140, first[1:], 11, "cour"),
+                      (72, 154, "―", 11, "china-s"), (83, 154, second[1:], 11, "cour")])
+    path = TMP / "raya-horizontal.pdf"
+    doc.save(path)
+    paras = [convert._plain(b) for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert [p for p in paras if p in (first, second)] == [first, second], paras
+
+
+def test_wider_spacing_inside_a_letter_is_local():
+    """Una carta intercalada a doble espacio conserva juntas sus líneas de 26,8 pt."""
+    doc = pymupdf.open()
+    prose = [line(f"Línea {i} del capítulo", 59) + "." for i in range(6)]
+    letter = [line(f"Línea {i} de la carta", 59) + "." for i in range(4)]
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv")]
+             + [(72, 140 + 13.4 * i, t, 11, "cour") for i, t in enumerate(prose)]
+             + [(72, 245 + 26.8 * i, t, 11, "cour") for i, t in enumerate(letter)]
+             + [(72, 365, "Guardó la carta.", 11, "cour")])
+    path = TMP / "carta-doble-espacio.pdf"
+    doc.save(path)
+    paras = [b.html for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert " ".join(prose) in paras and " ".join(letter) in paras and "Guardó la carta." in paras, paras
+
+
+def test_short_replies_do_not_set_the_right_margin_of_ragged_text():
+    """Kage 6: texto sin justificar con réplicas cortas («─Ah...») que acaban en el mismo x. Ese x no es el margen
+    derecho: la narración que sigue a cada réplica es otro párrafo."""
+    doc = pymupdf.open()
+    rows, y = [(72, 100, "Capitulo 1: Inicio", 20, "helv")], 140
+    for n in range(4):
+        reply = f"Ah{n}..."
+        story = line(f"Cuando levanto la vista vio la mascara {n}", 50 + 3 * n) + "."
+        rows += [(72, y, "─", 11, "china-s"), (83, y, reply, 11, "cour"), (72, y + 14, story, 11, "cour")]
+        y += 28
+    add_page(doc, 1, rows)
+    path = TMP / "replicas-sin-justificar.pdf"
+    doc.save(path)
+    paras = [convert._plain(b) for b in convert.analyze(path).blocks if b.kind == "p"]
+    stories = [line(f"Cuando levanto la vista vio la mascara {n}", 50 + 3 * n) + "." for n in range(4)]
+    assert [p for p in paras if p in stories] == stories, paras
+
+
+def test_page_of_short_paragraphs_keeps_the_book_line_step():
+    """Re Zero 2: líneas a 17 pt y párrafos a 24. En una página de párrafos cortos el paso de 24 es el más
+    frecuente; tomado como interlineado de la página, el corte subía a 31 pt y los párrafos se unían."""
+    doc = pymupdf.open()
+    rows, y = [(72, 100, "Capitulo 1: Inicio", 20, "helv")], 130
+    for n in range(8):
+        for k in range(4):
+            rows.append((72, y, line(f"Prosa {n}{k} del capitulo", 60) + ("." if k == 3 else ""), 11, "cour"))
+            y += 17
+        y += 7
+    add_page(doc, 1, rows)
+    shorts = [line(f"Un mundo {n} que acaba en punto cerca del borde", 57) + "." for n in range(8)]
+    rows, y = [], 130
+    for n, t in enumerate(shorts):
+        if n in (2, 5):  # dos párrafos de dos líneas: el paso de 17 también sale en la página
+            rows.append((72, y, line(f"Parrafo largo {n} que sigue", 60), 11, "cour"))
+            y += 17
+        rows.append((72, y, t, 11, "cour"))
+        y += 24
+    add_page(doc, 2, rows)
+    path = TMP / "pagina-de-parrafos-cortos.pdf"
+    doc.save(path)
+    paras = [b.html for b in convert.analyze(path).blocks if b.kind == "p"]
+    wanted = [(line(f"Parrafo largo {n} que sigue", 60) + " " if n in (2, 5) else "") + t for n, t in enumerate(shorts)]
+    assert [p for p in paras if p in wanted] == wanted, paras
+
+
+def test_one_line_paragraphs_separated_by_air_stay_apart():
+    """Re Zero 4: párrafos de una línea que no llegan al margen, con aire entre ellos. No son una carta a doble
+    espacio: el aire los separa aunque la palabra siguiente no quepa al final."""
+    doc = pymupdf.open()
+    prose = [line(f"Linea {i} del parrafo de prosa", 59) for i in range(6)]
+    shorts = [line(f"Frase {i} corta que acaba en punto", 52) + "." for i in range(4)]
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv")]
+             + [(72, 140 + 13.4 * i, t, 11, "cour") for i, t in enumerate(prose)]
+             + [(72, 245 + 20.7 * i, t, 11, "cour") for i, t in enumerate(shorts)])
+    path = TMP / "parrafos-de-una-linea.pdf"
+    doc.save(path)
+    paras = [b.html for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert [p for p in paras if p in shorts] == shorts, paras
+
+
+def test_only_whole_line_italics_signal_a_style_change():
+    """En una línea que llega al margen, un cambio de cursiva por sí solo conserva el párrafo."""
+    doc = pymupdf.open()
+    prose = line("Leyó la nota y volvió al escritorio", 59) + "."
+    letter = line("Recordarás todo lo que hablamos", 59) + "."
+    inline = line("de la carta antes de seguir", 51) + "."
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"),
+                      (72, 140, "Releyó ", 11, "cour"), (72 + 7 * 6.6, 140, "todo el " + inline, 11, "coit"),
+                      (72, 154, prose, 11, "cour"), (72, 168, letter, 11, "coit"),
+                      (72, 182, "Volvió a doblar la carta.", 11, "cour")])
+    path = TMP / "cursiva-de-linea.pdf"
+    doc.save(path)
+    paras = [b.html for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert f"Releyó <i>todo el {inline}</i> {prose} <i>{letter}</i> Volvió a doblar la carta." in paras, paras
+
+
+def test_page_break_uses_previous_room_and_margins_by_parity():
+    """La página impar de una fila toma su margen de otra impar, no de la par enfrentada."""
+    doc = pymupdf.open()
+    full = line("El camino siguió junto al río", 59) + "x"
+    end = line("Así acabó el día sin que nadie lo viera", 51).rstrip()
+    first = line("Otro día abrió el camino de vuelta", 59) + "x"
+    indent = line("De nuevo pasó frente a la aldea", 59) + "."
+    dialogue = "—Vuelve aquí."
+    add_page(doc, 1, [(50, 100, "Capitulo 1: Inicio", 20, "helv"), (50, 140, full, 11, "cour"),
+                      (50, 154, full, 11, "cour"), (50, 168, end, 11, "cour")])
+    add_page(doc, 2, [(110, 140, first, 11, "cour"), (110, 154, full, 11, "cour")])
+    add_page(doc, 3, [(70, 140, indent, 11, "cour")])
+    add_page(doc, 4, [(110, 140, dialogue, 11, "china-s")])
+    path = TMP / "margenes-pares-e-impares.pdf"
+    doc.save(path)
+    paras = [(b.page, b.html) for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert paras == [(1, f"{full} {full} {end}"), (2, f"{first} {full}"), (3, indent), (4, dialogue)], paras
+
+
+def test_mid_sentence_quotes_and_lowercase_keep_their_paragraph():
+    """Strange Grief: «lo siento» no cierra la oración. Una acotación gana incluso con aire y sangría."""
+    samples = (
+        ('Sólo desearía que "lo siento"', 'fuera suficiente para compensarlo.'),
+        ('Su líder (el maestro del clan de las Grieving Souls)', 'llegó al anochecer.'),
+        ('Una cosa quedaba por hacer:', 'compensar todo el daño.'),
+        ('"¡Eso es imposible!"', 'dijo sin cambiar de expresión.'),
+    )
+    doc = pymupdf.open()
+    for i, (start, end) in enumerate(samples, 1):
+        add_page(doc, i, [(72, 100, f"Capitulo {i}: Inicio", 20, "helv"),
+                          (72, 140, start, 11, "cour"), (92, 171, end, 11, "coit")])
+    path = TMP / "cierres-a-media-frase.pdf"
+    doc.save(path)
+    paras = [convert._plain(b) for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert all(any(f"{start} {end}" in p for p in paras) for start, end in samples), paras
+
+
+def test_speech_tag_after_ellipsis_and_quote_joins_its_paragraph():
+    """Kage 7: «“…ya no puedo ocultarlo…”» y debajo «dijo Nazono con voz resignada.»: los puntos suspensivos dentro de
+    la comilla dejan la frase abierta, como la coma. Tras «."», no (test_dialogue_tag_after_quote_with_comma…)."""
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv")])
+    font = str(lnc.ROOT / "fonts" / "literata-400-normal.ttf")
+    prose = "La arena cubrió el valle entero y nadie supo decir cuánto tiempo pasó hasta que volvió la calma."
+    lines = [prose] * 4 + ["“Supongo que ya no puedo ocultarlo…”", "dijo Nazono con voz resignada.", prose]
+    for n, text in enumerate(lines):
+        page.insert_text((72, 140 + 15 * n), text, fontsize=11, fontname="lit", fontfile=font)
+    path = TMP / "acotacion-tras-puntos.pdf"
+    doc.save(path)
+    paras = [convert._plain(b) for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert "“Supongo que ya no puedo ocultarlo…” dijo Nazono con voz resignada." in paras, paras
+
+
+def test_quote_before_uppercase_continuation_at_the_margin():
+    """Una palabra citada puede ir justo antes de un nombre propio en la misma frase."""
+    doc = pymupdf.open()
+    full = line("El maestro de la academia iba a llamar", 59) + "x"
+    short = line("Necesitábamos un supuesto", 50) + ' "héroe"'
+    end = "Constantinopolitano que se atreviera a entrar."
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"), (72, 140, full, 11, "cour"),
+                      (72, 154, short, 11, "cour"), (72, 168, end, 11, "cour"), (72, 182, full, 11, "cour")])
+    closed = line("«No se atrevería ni por todo el oro", 58) + ".»"
+    lower = "murmuró sin darse cuenta."
+    add_page(doc, 2, [(72, 100, "Capitulo 2: Final", 20, "helv"), (72, 140, closed, 11, "cour"),
+                      (72, 154, lower, 11, "cour")])
+    path = TMP / "comillas-antes-de-nombre.pdf"
+    doc.save(path)
+    paras = [convert._plain(b) for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert any(f"{short} {end}" in p for p in paras), paras
+    assert f"{closed} {lower}" in paras, paras
+
+
+def test_centered_lowercase_continues_the_previous_sentence():
+    """Maryoku y Eminence centran el remate de una lista o una frase sin abrir otro párrafo."""
+    doc = pymupdf.open()
+    full = line("Segunda línea con el borde del texto", 59) + "."
+    start = line("Figuraban entre los requisitos", 59) + ","
+    end = "varios otros..."
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"), (72, 140, full, 11, "cour"),
+                      (72, 154, full, 11, "cour"), (72, 182, start, 11, "cour"),
+                      (270 - 3.3 * len(end), 196, end, 11, "cour")])
+    path = TMP / "continuacion-centrada.pdf"
+    doc.save(path)
+    paras = [b.html for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert f"{start} {end}" in paras, paras
+
+
+def test_opening_quote_after_colon_inside_paragraph_and_across_page():
+    """Los dos puntos dan paso al diálogo en una página; al cruzarla hace falta un cierre de frase."""
+    doc = pymupdf.open()
+    full = line("La pregunta que dejó sin contestar", 59) + ":"
+    dialogue = '"Nadie lo sabe."'
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"), (72, 140, full, 11, "cour"),
+                      (72, 154, dialogue, 11, "cour"), (72, 168, full, 11, "cour")])
+    add_page(doc, 2, [(72, 140, dialogue, 11, "cour")])
+    path = TMP / "apertura-tras-dos-puntos.pdf"
+    doc.save(path)
+    paras = [(b.page, b.html) for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert (1, dialogue) in paras and (1, f"{full} {dialogue}") in paras, paras
+    assert (2, dialogue) not in paras, paras
+
+
+def test_word_fit_uses_the_width_of_a_proportional_first_word():
+    """Megami: «Demonio» ocupa más que siete letras medias y no cabía después de «el Rey»."""
+    doc = pymupdf.open()
+    full = line("Texto que alcanza el borde de la página", 59) + "x"
+    previous = line("Estaban esperando que regresara", 47) + " el Rey"
+    following = "Demonio iba allí, y allí vivía."
+    add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 24, "helv"), (72, 140, full, 14, "cour"),
+                      (72, 159, full, 14, "cour"), (72, 178, previous, 14, "cour"),
+                      (72, 197, following, 14, "helv")])
+    path = TMP / "ancho-real-de-demonio.pdf"
+    doc.save(path)
+    paras = [b.html for b in convert.analyze(path).blocks if b.kind == "p"]
+    assert any(p.endswith(f"{previous} {following}") for p in paras), paras
+
+
+def test_drop_cap_joins_first_word_with_either_baseline():
+    """La capitular comparte línea base o baja hasta la segunda línea sin convertirse en capítulo."""
+    for dy in (0, 14):
+        doc = pymupdf.open()
+        start = line("ra una vez en un pueblo muy lejano", 55) + "x"
+        end = "donde todos se conocían.»"
+        add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv"),
+                          (72, 150 + dy, "«E", 24, "cobo"), (103, 150, start, 11, "cour"),
+                          (103 if dy else 72, 164, end, 11, "cour")])
+        path = TMP / f"capitular-{dy}.pdf"
+        doc.save(path)
+        book = convert.analyze(path)
+        texts = [(b.kind, convert._plain(b)) for b in book.blocks]
+        assert ("p", f"«E{start} {end}") in texts, texts
+        assert [t for kind, t in texts if kind == "heading"] == ["Capitulo 1: Inicio"], texts
+        assert [book.blocks[i].html for i in book.candidates] == ["Capitulo 1: Inicio"], texts
+
+
+def test_large_initial_stays_in_its_row_when_it_cannot_join_the_body():
+    """Mitsuha: una inicial sobre texto de otro tamaño conserva su fila y una letra sola no titula."""
+    doc = pymupdf.open()
+    prose = line("El pasillo se volvió más estrecho", 56) + "."
+    add_page(doc, 1, [(72, 100, "Capitulo 1", 25, "hebo"), (55, 130, "F", 25, "hebo"),
+                      (72, 165, "H", 23, "cobo"), (86.5, 165, "ola desde el pie.", 8, "cour"),
+                      (72, 200, prose, 12, "cour"), (72, 216, prose, 12, "cour")])
+    path = TMP / "inicial-en-su-fila.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    assert [b.html for b in book.blocks if b.kind == "heading"] == ["Capitulo 1"], book.blocks
+    assert any("Hola desde el pie." in convert._plain(b) for b in book.blocks if b.kind == "p"), book.blocks
+
+
+def test_unbookmarked_author_afterword_remains_a_chapter():
+    """Roku: el PDF marca los capítulos numerados pero omite las palabras del autor."""
+    doc = pymupdf.open()
+    chapter_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "helv")])
+    chapter_page(doc, 2, [(72, 100, "Palabras del autor", 20, "helv")])
+    doc.set_toc([[1, "Capitulo 1: Inicio", 1]])
+    path = TMP / "palabras-del-autor-sin-marcador.pdf"
+    doc.save(path)
+    book = convert.analyze(path)
+    assert [(book.blocks[i].page, book.blocks[i].html) for i in book.candidates] == [
+        (1, "Capitulo 1: Inicio"), (2, "Palabras del autor")]
+
+
+def test_large_spans_with_three_point_baseline_offset_share_a_row():
+    """Dos spans de 20 pt separados 3 pt en vertical siguen formando una sola línea."""
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [(72, 150, "Una línea ", 20, "cour"), (192, 153, "con cursiva.", 20, "coit")])
+    rows = [r for r in convert._rows(page, []) if 140 < r.y < 160]
+    assert [r.html for r in rows] == ["Una línea <i>con cursiva.</i>"], rows
 
 
 def test_footnotes_leave_body_and_keep_reference_place():
