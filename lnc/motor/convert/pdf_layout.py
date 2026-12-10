@@ -100,7 +100,8 @@ def _row(spans):
                 break
     return Row(" ".join(raw.split()), "".join(parts).strip(),
                spans[0]["bbox"][0], spans[-1]["bbox"][2], spans[0]["origin"][1],
-               round(main["size"], 1), all(_bold(s) for s in spans), lead=lead, italic=bool(raw) and italic)
+               round(main["size"], 1), all(_bold(s) for s in spans), lead=lead, italic=bool(raw) and italic,
+               typeface=(main["font"], main.get("color", 0), main["flags"] & 18))
 
 
 CAP_DECOR = ' \t«»“”‘’"\'「」—–-'
@@ -374,6 +375,10 @@ def _is_heading(r, body):
     return r.size >= body * 1.3 or (r.bold and (r.size >= body * 1.1 or bool(KEYWORDS.match(r.text))))
 
 
+# Mitsuha 7, pág. 54: «¡BOOOOOOM!» en negrita entre dos párrafos.
+SHOUT = re.compile(r'^["“«—¡¿!?]*[^\W\d_]*([^\W\d_])\1{2,}[^\W\d_]*[!?…]+["”»]*$', re.I)
+
+
 LABEL_DECOR = "»«-–—|·*~ "  # adornos alrededor de una etiqueta de capítulo: "» Capítulo 1 «", "«Prólogo»"
 HEADING_DECOR = "◆◇♦■□●○◈❖✦✧★☆ "  # símbolos que adornan un título por delante o detrás: «◆Prólogo»
 CHAPTER_LABEL = re.compile(
@@ -416,6 +421,7 @@ def _join_labels(rows):
             # El hueco se mide con la letra mayor: entre líneas base crece con la de abajo (Making Magic: «Chapter 3»
             # en 11 pt y el nombre en 16,5, 27 pt más abajo)
             if (len(nxt.text) > 120 or _initial(nxt.text) or not (nxt.bold or nxt.heading) or (nxt.starts and names)
+                    or nxt.subtitle or SHOUT.fullmatch(nxt.text)
                     or SUBPART.fullmatch(nxt.text.strip())
                     or nxt.y - last.y >= 2.2 * max(last.size, nxt.size)
                     or (names and abs(nxt.size - names[0].size) >= 0.5)):

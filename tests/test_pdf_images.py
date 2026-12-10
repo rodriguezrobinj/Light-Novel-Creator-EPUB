@@ -491,11 +491,12 @@ def test_title_made_of_images_is_read_with_ocr():
     assert titles == [(1, "Capítulo 1 - El nuevo reino"), (3, "Capítulo 2 - Una batalla muy larga"),
                       (5, "Palabras del autor")], titles
     assert not any(b.kind == "break" for b in book.blocks), [b.page for b in book.blocks if b.kind == "break"]
-    # Con marcadores, los títulos salen de ellos: el OCR no se usa (Mitsuha 7)
+    # La página con marcador toma su título de él, sin OCR (Mitsuha 7); las que no tienen marcador se leen por OCR
     doc.set_toc([[1, "Uno", 1]])
     doc.save(TMP / "titulo-imagen-marcadores.pdf")
     book = convert.analyze(TMP / "titulo-imagen-marcadores.pdf")
-    assert "Palabras del autor" not in [book.blocks[k].html for k in book.candidates]
+    titles = [(book.blocks[k].page, book.blocks[k].html) for k in book.candidates]
+    assert titles == [(1, "Uno"), (3, "Capítulo 2 - Una batalla muy larga"), (5, "Palabras del autor")], titles
 
 
 def test_section_number_at_top_band_is_not_a_page_number():

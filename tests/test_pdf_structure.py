@@ -654,6 +654,116 @@ def test_distant_heading_lines_are_separate_titles():
                         "Capitulo 2: Un titulo tan largo que ocupa dos lineas"], headings
 
 
+def test_body_size_subtitles_use_the_document_style():
+    """Maryoku 8 enseña el estilo con marcadores; Maryoku 1 deja una historia extra sin marcar."""
+    doc = pymupdf.open()
+    for n, title in enumerate(("El lado de Beretta", "El lado de la bruja", "El lado de Selene",
+                               "Historia extra: La aldea pionera"), 1):
+        color = (0.2, 0.3, 0.6) if n < 4 else (0, 0, 0)
+        page = doc.new_page()
+        page.insert_text((72, 115), f"Capítulo {n}: El viaje", fontsize=20, fontname="hebo")
+        page.insert_text((72, 140), title, fontsize=11, fontname="hebo", color=color)
+        for y in (173, 188, 203):
+            page.insert_text((72, y), line("Un párrafo sigue contando la historia de la aldea", 62),
+                             fontsize=11, fontname="cour")
+        if n == 3:
+            page.insert_text((72, 218), "Una frase destacada", fontsize=11, fontname="hebo", color=color)
+            page.insert_text((72, 233), line("El párrafo sigue en el mismo bloque de texto", 62),
+                             fontsize=11, fontname="cour")
+    doc.set_toc([[1, "Capítulo 1: El viaje", 1], [2, "El lado de Beretta", 1],
+                 [1, "Capítulo 2: El viaje", 2], [2, "El lado de la bruja", 2],
+                 [1, "Capítulo 3: El viaje", 3], [1, "Capítulo 4: El viaje", 4]])
+    book = _save_layout(doc, "subtitulos-tipograficos")
+    heads = [(plain(b.html), k in book.candidates) for k, b in enumerate(book.blocks) if b.kind == "heading"]
+    assert heads == [
+        ("Capítulo 1: El viaje", True), ("El lado de Beretta", False),
+        ("Capítulo 2: El viaje", True), ("El lado de la bruja", False),
+        ("Capítulo 3: El viaje", True), ("El lado de Selene", False),
+        ("Capítulo 4: El viaje", True), ("Historia extra: La aldea pionera", False),
+    ], heads
+
+
+def test_loud_prose_and_framed_status_are_not_headings():
+    """Mitsuha 7 destaca un estruendo; The World's Strongest Witch enmarca las ventanas de estado."""
+    doc = pymupdf.open()
+    page = add_page(doc, 1, [(72, 100, "Capitulo 1: Inicio", 20, "hebo"),
+                             (72, 150, line("La roca caía con gran velocidad", 60), 11, "cour"),
+                             (72, 180, "¡BOOOM!", 20, "hebo"),
+                             (72, 210, line("La roca se partió contra el suelo", 60), 11, "cour"),
+                             (72, 225, "Y la tierra tembló.", 11, "cour"),
+                             (85, 280, "ESTADO", 20, "hebo"),
+                             (85, 305, "Nivel actual: 2", 11, "cour"),
+                             (72, 365, line("Después siguieron caminando hacia la aldea", 60), 11, "cour")])
+    page.draw_rect(pymupdf.Rect(72, 250, 395, 320))
+    page = add_page(doc, 2, [(85, 140, "Capitulo 2: Final", 20, "hebo"),
+                             (72, 220, line("Ahora la historia continuaba por otro camino", 60), 11, "cour")])
+    page.draw_rect(pymupdf.Rect(72, 110, 395, 160))
+    book = _save_layout(doc, "estruendo-y-estado")
+    assert [convert._plain(b) for b in book.blocks if b.kind == "heading"] == [
+        "Capitulo 1: Inicio", "Capitulo 2: Final"]
+    assert any(b.kind == "p" and "¡BOOOM!" in convert._plain(b) for b in book.blocks)
+    assert any(b.kind == "p" and "ESTADO" in convert._plain(b) and b.align.startswith("frame")
+               for b in book.blocks)
+
+
+def test_multiline_bookmark_recovers_unreadable_small_caps_label():
+    """Eminence 7 A5: el marcador da la etiqueta de versalitas que el PDF extrae con letras erróneas."""
+    from lnc.motor.convert.pdf_ocr import FONT_DIR
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    font = pymupdf.Font(fontfile=str(FONT_DIR / "liberation-400-normal.ttf"))
+    writer = pymupdf.TextWriter(page.rect)
+    corrupt = "CĵǙƘǵǼƯǈ 3"
+    writer.append(((page.rect.width - font.text_length(corrupt, fontsize=11)) / 2, 85), corrupt, font, 11)
+    writer.write_text(page)
+    for y, text in ((108, "La guerra de"), (128, "sucesión")):
+        x = (page.rect.width - pymupdf.get_text_length(text, fontname="hebo", fontsize=14)) / 2
+        page.insert_text((x, y), text, fontsize=14, fontname="hebo")
+    for y in (169, 184, 199):
+        page.insert_text((72, y), line("La ciudad se extendía delante de nosotros", 62), fontsize=11, fontname="cour")
+    doc.set_toc([[1, "Capítulo 3: La guerra de sucesión", 1]])
+    book = _save_layout(doc, "titulo-versalitas-multilinea")
+    heads = [convert._plain(b) for b in book.blocks if b.kind == "heading"]
+    assert heads == ["Capítulo 3: La guerra de sucesión"], heads
+    assert all(corrupt not in convert._plain(b) for b in book.blocks)
+
+
+def test_image_title_uses_ocr_only_where_bookmark_is_missing():
+    """Oukoku 3 tiene títulos rasterizados; el marcador de Mitsuha 7 evita leer su imagen de nuevo."""
+    from tests.test_pdf_images import text_image
+
+    doc = pymupdf.open()
+    for n in (1, 2):
+        page = doc.new_page()
+        for y in (159, 174, 189):
+            page.insert_text((72, y), line("La historia continúa después de la ilustración", 62),
+                             fontsize=11, fontname="cour")
+        pix, w, h = text_image(f"Capítulo {n} - El nuevo reino")
+        x = (page.rect.width - w) / 2
+        page.insert_image(pymupdf.Rect(x, 90, x + w, 90 + h), pixmap=pix)
+    doc.set_toc([[1, "Capítulo 1: Texto del marcador", 1]])
+    book = _save_layout(doc, "ocr-con-marcador-parcial")
+    assert [convert._plain(book.blocks[k]) for k in book.candidates] == [
+        "Capítulo 1: Texto del marcador", "Capítulo 2 - El nuevo reino"]
+
+
+def test_contents_with_chapter_number_glued_to_prose_stays_out_of_chapters():
+    """Eminence 7 A5 mezcla entradas del índice con extractos y conserva marcadores para los capítulos."""
+    doc = pymupdf.open()
+    add_page(doc, 1, [(72, 115, "CHAPTER 5Was it a certain anime?", 18, "hebo"),
+                      (72, 150, "CHAPTER 6Who was waiting there?", 18, "hebo")])
+    add_page(doc, 2, [(72, 115, "Chapter 5: The war begins", 18, "hebo"),
+                      (72, 155, line("The war had just begun in the old city", 60), 11, "cour"),
+                      (72, 170, line("The noise filled the streets of the capital", 60), 11, "cour"),
+                      (72, 185, "We walked on.", 11, "cour")])
+    doc.set_toc([[1, "Chapter 5: The war begins", 2]])
+    book = _save_layout(doc, "indice-pegado-a-prosa")
+    heads = [convert._plain(b) for b in book.blocks if b.kind == "heading"]
+    assert heads == ["Chapter 5: The war begins"], heads
+    assert any("CHAPTER 5Was" in convert._plain(b) for b in book.blocks if b.kind == "p")
+
+
 def test_heading_that_is_not_a_chapter_is_written_as_subtitle():
     """Un título que no es capítulo (p. ej. "El lado de la bruja") se ve como subtítulo, no como texto normal."""
     book = convert.analyze(make_novel())

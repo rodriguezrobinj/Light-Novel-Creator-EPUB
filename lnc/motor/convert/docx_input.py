@@ -370,6 +370,12 @@ def _parse_ppr(ppr, theme):
             pass
     if _bool_prop(ppr.find(W + "pageBreakBefore")):
         out["page_break_before"] = True
+    spacing = ppr.find(W + "spacing")
+    if spacing is not None:
+        for edge in ("before", "after"):
+            value = _wattr(spacing, edge, "")
+            if value.isdecimal():
+                out[f"space_{edge}"] = int(value) / 20
     numpr = ppr.find(W + "numPr")
     if numpr is not None:
         num_id = _wattr(numpr.find(W + "numId"), "val")
@@ -1165,24 +1171,30 @@ def read_docx(docx_path, progress=None):
             elif frag:
                 # Heurística de título si el autor no usó estilos Heading de Word
                 inferred = level
+                visual_subtitle = False
                 if inferred is None and len(plain) <= 120 and not plain.endswith((".", ",", ";")):
-                    # Tamaño máximo de fuente del párrafo
-                    run_sizes = [styles.run_props(r.find(W + "rPr"), base_rpr).get("size", body_size)
-                                 for r in el.findall(W + "r") if any(t.text and t.text.strip() for t in r.findall(W + "t"))]
-                    max_sz = max(run_sizes, default=body_size)
-                    all_bold = bool(run_sizes) and all(
-                        styles.run_props(r.find(W + "rPr"), base_rpr).get("bold")
-                        for r in el.findall(W + "r") if any(t.text and t.text.strip() for t in r.findall(W + "t"))
-                    )
+                    runs = [styles.run_props(r.find(W + "rPr"), base_rpr) for r in el.findall(W + "r")
+                            if any(t.text and t.text.strip() for t in r.findall(W + "t"))]
+                    max_sz = max((r.get("size", body_size) for r in runs), default=body_size)
+                    all_bold = bool(runs) and all(r.get("bold") for r in runs)
                     kw = bool(KEYWORDS.match(plain))
                     if kw and (max_sz >= body_size * 1.15 or all_bold or ppr.get("align") == "center" or after_break):
                         inferred = 1
                     elif max_sz >= body_size * 1.35 and (all_bold or ppr.get("align") == "center" or after_break):
                         inferred = 1 if after_break or max_sz >= body_size * 1.5 else 2
+                    # El apartado lleva aire propio en Maryoku 1 y Easygoing 1.
+                    elif (heading_levels and runs and not imgs and abs(max_sz - body_size) < 0.5
+                          and (all_bold or ppr.get("align") == "center")
+                          and min(ppr.get("space_before", 0), ppr.get("space_after", 0)) >= body_size * 0.4
+                          and not (styles.list_style(ppr) or _para_frame_align(ppr))
+                          and plain[0].isupper() and not plain.endswith(("!", "?", "…", ":"))):
+                        inferred = 2
+                        visual_subtitle = True
 
                 if inferred is not None:
                     tag = f"h{min(6, max(1, inferred))}"
-                    heading_levels[len(blocks)] = inferred
+                    if not visual_subtitle:
+                        heading_levels[len(blocks)] = inferred
                     blocks.append(Block("heading", page, frag, tag=tag))
                 else:
                     lst = styles.list_style(ppr)

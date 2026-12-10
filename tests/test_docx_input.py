@@ -151,6 +151,36 @@ def test_docx_basic_structure_notes_changes_and_epub():
     assert convert.check_epub(out) == []
 
 
+def test_docx_body_size_subtitles_need_spacing_and_are_not_chapters():
+    """El aire separa los subtítulos en negrita de Maryoku 1 y los centrados de Easygoing 1."""
+    prose = "<w:p><w:r><w:t>La historia continúa durante nuestro viaje a la aldea.</w:t></w:r></w:p>"
+    spacing = '<w:spacing w:before="140" w:after="120"/>'
+    bold = "<w:rPr><w:b/></w:rPr>"
+    path = _make_docx(TMP / "subtitulos-del-tamano-del-cuerpo.docx", f"""
+      <w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Capítulo 1: Inicio</w:t></w:r></w:p>
+      {prose}
+      <w:p><w:pPr>{spacing}</w:pPr><w:r>{bold}<w:t>El lado de la bruja</w:t></w:r></w:p>
+      {prose}
+      <w:p><w:pPr>{spacing}<w:jc w:val="center"/></w:pPr><w:r><w:t>Desde la fortaleza</w:t></w:r></w:p>
+      {prose}
+      <w:p><w:r>{bold}<w:t>Solo un énfasis</w:t></w:r></w:p>
+      {prose}
+    """)
+    book = convert.analyze(path)
+    heads = [(convert._plain(b), b.tag) for b in book.blocks if b.kind == "heading"]
+    assert heads == [("Capítulo 1: Inicio", "h1"), ("El lado de la bruja", "h2"), ("Desde la fortaleza", "h2")]
+    assert [convert._plain(book.blocks[k]) for k in book.candidates] == ["Capítulo 1: Inicio"]
+    path = _make_docx(TMP / "subtitulo-bajo-tercer-nivel.docx", f"""
+      <w:p><w:pPr><w:outlineLvl w:val="2"/></w:pPr><w:r><w:t>Inicio</w:t></w:r></w:p>
+      {prose}
+      <w:p><w:pPr>{spacing}</w:pPr><w:r>{bold}<w:t>El lado de la bruja</w:t></w:r></w:p>
+      {prose}
+    """)
+    book = convert.analyze(path)
+    assert [convert._plain(book.blocks[k]) for k in book.candidates] == ["Inicio"]
+    assert any(b.tag == "h2" and convert._plain(b) == "El lado de la bruja" for b in book.blocks)
+
+
 def test_docx_errors_for_legacy_doc_and_corrupt_files():
     """Un .doc antiguo, un archivo vacío o uno dañado dan BookError claro en español."""
     old = TMP / "viejo.doc"
